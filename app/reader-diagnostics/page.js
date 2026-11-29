@@ -14,8 +14,20 @@ const differenceTypes = { PRICE: '水位不同', STATE: '開盤／鎖盤不同',
 const fields = { awayWater: '客隊水位', homeWater: '主隊水位', overWater: '大球水位', underWater: '小球水位', drawWater: '和局水位', line: '盤線', lineSide: '讓球方', marketStatus: '盤口狀態' };
 const values = { home: '主隊', away: '客隊', open: '開盤', locked: '鎖盤' };
 const display = value => value === null ? '無此盤' : values[value] || String(value);
+function downloadDiagnostic(record) {
+  const blob = new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `Tai888-Reader-${record.report_id}.json`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 export default function ReaderDiagnosticsPage() {
-  const [league, setLeague] = useState('NBA'), [device, setDevice] = useState(''), [deviceQuery, setDeviceQuery] = useState('');
+  const [league, setLeague] = useState(''), [device, setDevice] = useState(''), [deviceQuery, setDeviceQuery] = useState('');
   const [reload, setReload] = useState(0), [reports, setReports] = useState([]), [error, setError] = useState(''), [loading, setLoading] = useState(true);
   useEffect(() => {
     const controller = new AbortController();
@@ -46,6 +58,11 @@ export default function ReaderDiagnosticsPage() {
         {syncTriggers[record.payload.syncTrigger] && <>｜{syncTriggers[record.payload.syncTrigger]}</>}
         {record.payload.syncTrigger !== 'auto-setting' && <><br />分頁 {record.payload.tabCount}，未連線 {record.payload.silentTabCount}</>}
       </p>
+      <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+        <a href={`/api/reader/diagnostics?reportId=${encodeURIComponent(record.report_id)}`}>開啟本筆完整 JSON</a>
+        <button type="button" onClick={() => downloadDiagnostic(record)}>下載本筆診斷檔</button>
+        <a href={`/api/reader/diagnostics?deviceId=${encodeURIComponent(record.device_id)}`}>這台裝置最近 30 筆 JSON</a>
+      </div>
       {record.payload.exceptionCode && <p>同步例外：{reasons[record.payload.exceptionCode] || record.payload.exceptionCode}</p>}
       {Object.entries(record.payload.leagues || {}).filter(([id]) => !league || id === league).map(([id, row]) => <section key={id} style={{ borderTop: '1px solid #33465c', paddingTop: 10, marginTop: 10 }}>
         <strong>{id}｜{row.state === 'synced' && record.computedCoverage?.[id]?.status === 'PARTIAL' ? '已同步部分盤口｜缺漏待查' : states[row.state] || row.state}</strong>

@@ -179,6 +179,8 @@ function renderReport(payload) {
 const settingView = renderReport(settingReport);
 assert.match(settingView, /自動同步已暫停/); assert.match(settingView, /變更同步設定/);
 assert.doesNotMatch(settingView, /未連線|盤口已同步/);
+assert.match(settingView, /<button type="button">下載本筆診斷檔<\/button>/);
+assert.ok(settingView.includes('/api/reader/diagnostics?reportId=' + settingReport.reportId));
 const legacyView = renderReport(clean);
 assert.match(legacyView, /分頁 1，未連線 0/); assert.doesNotMatch(legacyView, /自動同步已/);
 const manualView = renderReport(requests[0].body);
