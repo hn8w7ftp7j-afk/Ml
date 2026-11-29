@@ -164,6 +164,11 @@ try {
   assert.throws(() => build(wrap(blockedLegacy)), 'legacy rows cannot bypass BLOCKED guards');
   const pricedBlocked = standard('NBA'); pricedBlocked.games[0].marketStates.firstHalfTotal = 'BLOCKED';
   assert.throws(() => build(wrap(pricedBlocked)), 'priced partial BLOCKED captures retain their existing rejection');
+  const shifted = standard('NBA');
+  shifted.games[0].fullRunline = { lineSide: 'away', line: '114平', awayWater: 0.93, homeWater: 0.91,
+    rawRows: ['大114平 0.930', '小 0.910'] };
+  await assert.rejects(save(wrap(shifted)), error => error.code === 'NBA_READER_MARKET_EVIDENCE_MISMATCH');
+  assert.equal(await count(), 7, 'source totals cannot create a canonical NBA spread archive');
   const newer = clone(bodies.MLB); newer.payload.observedAt = '2026-10-24T22:01:01.000Z';
   newer.payload.pageActivityAt = '2026-10-24T22:01:00.000Z';
   assert.notEqual(build(newer).captureId, build(bodies.MLB).captureId, 'same price with a distinct original observation has its own capture identity');

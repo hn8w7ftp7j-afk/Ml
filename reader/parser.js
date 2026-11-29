@@ -121,9 +121,12 @@ function pairLines(cell) {
   return [clean(lines.slice(0, midpoint).join(' ')), clean(lines.slice(midpoint).join(' '))];
 }
 
-function parseRunline(cell, awayIndex = 0) {
+function parseRunline(cell, awayIndex = 0, league = '') {
   // Market rows follow visual team order, not a fixed away/home order.
   const rows = pairLines(cell);
+  // These directions identify a different contract even if its number and
+  // two waters happen to look exactly like a valid basketball spread.
+  if (league === 'NBA' && rows.some(row => /[大小單单双雙]|\b(?:over|under|odd|even)\b/i.test(row))) return null;
   const awayRow = rows[awayIndex];
   const homeRow = rows[1 - awayIndex];
   const awayLine = lineTokenIn(awayRow);
@@ -178,11 +181,11 @@ function parseTotal(cell) {
 // rawRows emitted by the parser are already in away/home order for spreads.
 // The NBA intake can independently verify that the uploaded contract matches
 // these captured market rows before discarding diagnostic text.
-export function parseReaderMarketRows(key, rawRows) {
+export function parseReaderMarketRows(key, rawRows, league = '') {
   if (!Array.isArray(rawRows) || rawRows.length !== 2
     || rawRows.some(row => typeof row !== 'string' || row.length > 500)) return null;
   const cell = { pair: rawRows };
-  return key.endsWith('Total') ? parseTotal(cell) : parseRunline(cell);
+  return key.endsWith('Total') ? parseTotal(cell) : parseRunline(cell, 0, league);
 }
 
 // NHL responsive cards render 0.93/0.75 next to three-decimal quotes. Only
@@ -382,7 +385,7 @@ export function parseTai888Capture(capture, now = new Date()) {
         const index = map[headerKey];
         const cell = index >= 0 ? cells[index] : null;
         const parsed = index >= 0 ? league === 'NHL'
-          ? parseNhlReaderMarketRows(property, pairLines(cell), awayIndex) : parser(cell, awayIndex) : null;
+          ? parseNhlReaderMarketRows(property, pairLines(cell), awayIndex) : parser(cell, awayIndex, league) : null;
         const outputProperty = league === 'NBA' ? property.replace('first5', 'firstHalf') : property;
         parsedMarkets[outputProperty] = parsed;
         marketStates[league === 'NBA' ? outputProperty : marketName] = marketCellState(cell, parsed, row?.marketLocked === true);

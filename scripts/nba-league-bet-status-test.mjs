@@ -22,7 +22,7 @@ function mount(initialProps) {
   const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
   const react = {
     createContext: () => ({ Provider: 'Provider' }),
-    useContext: () => { throw Error('Unexpected child component render'); },
+    useContext: () => tree.props.value,
     useState(initial) {
       const index = cursor++;
       if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial;
@@ -76,6 +76,7 @@ function mount(initialProps) {
   return {
     requests, flush, document,
     ledger: () => tree.props.value,
+    button: props => sandbox.exports.NbaBetRecordButton(props)?.props.children.find(child => child?.type === 'button'),
     async update(patch) { props = { ...props, ...patch }; render(); await flush(); },
     async respond(request, value, ok = true) {
       assert.ok(request, 'expected a network request');
@@ -91,7 +92,7 @@ const date = '2026-10-19';
 const game = { id: 'nba:espn:game:401999001', startTime: '2026-10-20T00:00:00Z' };
 const candidate = { stableKey: 'nba:espn:game:401999001:fullTotal:over', game, marketKey: 'fullTotal', side: 'over' };
 const entry = { ...candidate, line: '216.5', water: .94, away: '客隊', home: '主隊' };
-const record = { id: 'confirmed-record', date, gameId: game.id, marketKey: candidate.marketKey, side: candidate.side, status: 'OPEN' };
+const record = { id: 'confirmed-record', line: entry.line, water: entry.water, stake: 10000, date, gameId: game.id, marketKey: candidate.marketKey, side: candidate.side, status: 'OPEN' };
 const changes = [];
 const state = mount({ date, active: false, candidates: [candidate], onHighScoreStatusChange: value => changes.push(value) });
 await state.flush();
@@ -107,7 +108,10 @@ assert.equal(changes.at(-1).state, 'unbet');
 assert.equal(changes.at(-1).label, '有高分未下注｜盤口待更新');
 await state.update({ quotesCurrent: true });
 
-let action = state.ledger().save(entry);
+assert.equal(state.button({ entry, allowNew: false }), undefined, 'an archived price with no record cannot create a new bet');
+const currentButton = state.button({ entry });
+assert.equal(currentButton.props.children, '紀錄實際下注');
+let action = currentButton.props.onClick();
 await state.flush();
 assert.equal(changes.at(-1).state, 'unbet', 'a pending save cannot claim a confirmed bet');
 assert.equal(JSON.parse(state.requests[0].options.body).stake, 10000);
@@ -123,7 +127,11 @@ assert.equal(changes.at(-1).label, '高分已全下注｜盤口待更新');
 await state.update({ quotesCurrent: true });
 
 for (const [operation, status, expected] of [['cancel', 'CANCELLED', 'unbet'], ['restore', 'OPEN', 'all_bet']]) {
-  action = state.ledger().changeStatus(record, operation);
+  const historical = state.button({ entry: { ...entry, line: '214平', water: .945 }, allowNew: false });
+  assert.equal(historical.props.children, operation === 'cancel' ? '取消下注' : '重新紀錄下注');
+  action = historical.props.onClick();
+  assert.deepEqual(JSON.parse(state.requests[0].options.body), { action: operation, id: record.id },
+    'cancellation and restoration use the saved record regardless of the currently displayed quote');
   await state.flush();
   await state.respond(state.requests.shift(), { ok: true, record: { ...record, status }, persistence: 'durable_database' });
   await action; await state.flush();

@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { canonicalReaderPayload, parseTai888Capture, readerMarketProperties } from '../reader/parser.js';
 import { assessBoardCandidate, selectAuthoritativeBoard } from '../reader/board-selector.js';
 import { normalizeNbaReaderPayload } from '../lib/nba/reader.js';
+import { deriveNbaRawSeenHistory, reassembleNbaRawSeenBatch } from '../lib/nba/raw-seen-history.js';
 
 const installedReaderVersion = JSON.parse(fs.readFileSync(new URL('../reader/manifest.json', import.meta.url), 'utf8')).version;
 const context = { globalThis: {} };
@@ -104,6 +106,69 @@ const normalizerHeaders = ['時間', '主客隊伍', '讓分', '大小盤', '獨
 const spans = normalizerHeaders.map((_, index) => [index * 100, (index + 1) * 100]);
 const rectCell = (text, index, top) => ({ text, lines: text ? [text] : [], rows: text ? [{ text, top, left: spans[index][0] }] : [], left: spans[index][0], right: spans[index][1] });
 const record = (order, top, values) => ({ order, top, bottom: top + 20, text: values.filter(Boolean).join(' '), cells: values.map((text, index) => rectCell(text, index, top)).filter(value => value.text) });
+{
+  // The archive stores source cell order and text, not pixel coordinates.
+  // Replay both layouts against the independently derived original contracts.
+  const parts = JSON.parse(gunzipSync(fs.readFileSync(new URL('./fixtures/nba/nba-seen-pregame-20261108.json.gz', import.meta.url))));
+  const { evidence } = reassembleNbaRawSeenBatch(parts);
+  const original = deriveNbaRawSeenHistory(parts);
+  const sourceTable = evidence.tables[original.games[0].markets[0].source.tableIndex];
+  function sourceRows(cell, index) {
+    if (index === 0) return cell.pair;
+    const split = index === 1 ? cell.pair.findIndex(value => value.includes('[主]')) : cell.pair.findIndex(value => /^\d\.\d{3}$/.test(value)) + 1;
+    assert.ok(split > 0);
+    return [cell.pair.slice(0, split).join(' '), cell.pair.slice(split).join(' ')];
+  }
+  function visualRecord(columns, order, gap) {
+    const top = order * 60;
+    const cells = columns.map((lines, index) => {
+      const left = (index + (gap && columns.length === 8 && index >= 5 ? 1 : 0)) * 100;
+      return { text: lines.join(' '), lines, rows: lines.map((text, row) => ({ text, top: top + 18 * row, left })), left, right: left + 100 };
+    });
+    return { order, top, bottom: top + 40, text: cells.map(cell => cell.text).join(' '), cells };
+  }
+  function replay({ gap = false, homeFirst = false, changeShortRow, headers = sourceTable.headers, league = 'NBA' } = {}) {
+    const rows = [headers.map(value => [value]), [[sourceTable.sectionTitle]]];
+    for (const game of original.games) {
+      const source = game.markets[0].source;
+      const columns = evidence.tables[source.tableIndex].rows[source.rowIndex].cells.map(sourceRows);
+      if (columns.length === 8) changeShortRow?.(columns);
+      if (homeFirst) for (const values of columns.slice(1)) values.reverse();
+      rows.push(columns);
+    }
+    const normalized = normalizer.normalizeRowRecords(rows.map((columns, order) => visualRecord(columns, order, gap)), { expectedLeague: league });
+    return parseTai888Capture({ ...capture(), league, ...normalized }, new Date(evidence.observedAt));
+  }
+  const keys = readerMarketProperties('NBA');
+  const contract = market => market.lineSide ? [market.lineSide, market.line, market.awayWater, market.homeWater] : [market.line, market.overWater, market.underWater];
+  for (const gap of [false, true]) for (const homeFirst of [false, true]) {
+    const parsed = replay({ gap, homeFirst });
+    assert.equal(parsed.games.length, 5);
+    for (const archived of original.games) {
+      const game = parsed.games.find(g => g.homeCode === archived.homeKey && g.awayCode === archived.awayKey);
+      assert.deepEqual(keys.map(key => contract(game[key])), archived.markets.map(contract), archived.homeKey);
+    }
+  }
+  const shortGame = parsed => parsed.games.find(game => game.homeCode === 'OKC');
+  const noHalfSpread = shortGame(replay({ changeShortRow: cols => { cols[5] = ['0.500', '1.620']; } }));
+  assert.equal(noHalfSpread.firstHalfRunline, null, 'two moneyline prices cannot supply a half spread');
+  assert.equal(noHalfSpread.firstHalfTotal.line, '115平');
+  for (const changeShortRow of [cols => { cols[7] = []; }, cols => { cols.pop(); }, cols => { cols[3] = []; }]) {
+    const game = shortGame(replay({ changeShortRow }));
+    assert.deepEqual([game.firstHalfRunline.line, game.firstHalfTotal.line], ['8+75', '115平']);
+  }
+  for (const middle of [[], [['1.420', '0.530']]]) {
+    const game = shortGame(replay({ changeShortRow: cols => { cols.splice(5, 2, ...middle); } }));
+    assert.deepEqual([game.fullRunline.line, game.fullTotal.line, game.firstHalfRunline, game.firstHalfTotal], ['12.5', '224.5', null, null]);
+    assert.equal(game.marketStates.firstHalfRunline, 'UNAVAILABLE');
+    assert.equal(game.marketStates.firstHalfTotal, 'UNAVAILABLE');
+  }
+  const unknownHeader = sourceTable.headers.map(label => label === '獨贏' ? '其他' : label);
+  const ambiguous = shortGame(replay({ headers: unknownHeader }));
+  assert.equal(ambiguous.firstHalfRunline, null, 'unproven alignment cannot publish a total as a spread');
+  assert.deepEqual([ambiguous.fullRunline.line, ambiguous.fullTotal.line], ['12.5', '224.5']);
+  assert.equal(replay({ league: 'MLB' }).games.length, 0);
+}
 {
   const marker = ['聯盟：NBA 美國職業籃球(1)'];
   const halfFirst = [...normalizerHeaders];

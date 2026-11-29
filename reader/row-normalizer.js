@@ -16,6 +16,7 @@
   ]);
 
   const TEAM_CODE = /(?:^|\s)([A-Z][A-Z0-9]{0,11})\s*-/g;
+  const NBA_CREDIT_HEADERS = ['時間', '主客隊伍', '讓球', '大小盤', '單雙', '獨贏', '上半讓球', '上半大小', '上半單雙'];
   const TEAM_NAME_ALIASES = Object.freeze({
     NBA: Object.freeze([
       ['ATL', ['亞特蘭大老鷹', '亚特兰大老鹰', '老鷹', '老鹰']],
@@ -126,6 +127,8 @@
       columns,
       extraColumns,
       headers: DEFINITIONS.map(definition => definition.label),
+      nbaCreditLayout: expectedLeague === 'NBA' && record.cells.length === NBA_CREDIT_HEADERS.length
+        && record.cells.every((cell, index) => clean(cell.text) === NBA_CREDIT_HEADERS[index]),
     };
   }
 
@@ -175,6 +178,30 @@
     const mapped = {};
     for (const definition of DEFINITIONS) {
       mapped[definition.key] = mergeColumn(record, profile?.columns?.[definition.key]);
+    }
+    // Tai888 can omit a moneyline cell and pack the remaining cells left.
+    // The two odd/even pairs and labelled totals locate the half markets
+    // independently of column width, including a preserved moneyline gap.
+    const cells = record.cells;
+    if (profile.nbaCreditLayout && cells.length >= 6 && cells.length <= 8) {
+      const text = index => clean(cells[index]?.text);
+      const oddEvenPair = value => /^(?:單\s+\d\.\d{3}\s+雙|雙\s+\d\.\d{3}\s+單)\s+\d\.\d{3}$/.test(value);
+      const waterOnlyPair = /^\d\.\d{3}\s+\d\.\d{3}$/.test(text(5));
+      if (oddEvenPair(text(4))) {
+        const empty = { text: '', lines: [], rows: [] };
+        if (cells.length === 6 && oddEvenPair(text(5)) || cells.length === 7 && waterOnlyPair && oddEvenPair(text(6))) {
+          // Full-game quotes only, with optional moneyline between the two
+          // odd/even anchors. The last anchor is never a half market.
+          mapped.first5Runline = empty;
+          mapped.first5Total = empty;
+        } else if (text(6).includes('大') && text(6).includes('小') && (!text(7) || oddEvenPair(text(7)))) {
+          // Only the half total follows the full odd/even column in this
+          // header. Its explicit directions survive even if half odd/even is
+          // blank. A bare pair of waters cannot provide a half spread.
+          mapped.first5Total = cells[6];
+          mapped.first5Runline = waterOnlyPair ? empty : cells[5];
+        }
+      }
     }
     return {
       order: number(record?.order),
