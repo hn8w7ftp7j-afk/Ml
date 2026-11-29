@@ -117,15 +117,16 @@ const historicalHome=(input,at=now)=>{
 };
 const home=historicalHome(changedRow);
 assert.ok(home.includes('上次分析｜') && home.includes('1.5'));
-assert.ok(home.includes('目前 Reader｜夏洛特黃蜂讓 2+50｜讓方水位 0.94'));
+assert.ok(home.includes('目前 Reader｜夏洛特黃蜂讓 2+50｜讓方水位 0.940'));
 assert.equal(home.find(node=>node?.type==='BetRecordButton').props.entry.line,'1.5');
+assert.equal(home.find(node=>node?.type==='BetRecordButton').props.allowNew,false,'a saved price can manage an existing entry but cannot create a new record');
 const half=market=>({...changedRow,quote:{...latest,firstHalfRunline:market}});
-assert.ok(historicalHome(half({...savedPrices.firstHalfRunline,homeWater:.99})).includes('目前 Reader｜夏洛特黃蜂讓 1.5｜讓方水位 0.99'));
-assert.ok(historicalHome(half({line:'2+50',lineSide:'away',homeWater:.91,awayWater:1.02})).includes('目前 Reader｜芝加哥公牛讓 2+50｜夏洛特黃蜂受讓水位 0.91'));
+assert.ok(historicalHome(half({...savedPrices.firstHalfRunline,homeWater:.99})).includes('目前 Reader｜夏洛特黃蜂讓 1.5｜讓方水位 0.990'));
+assert.ok(historicalHome(half({line:'2+50',lineSide:'away',homeWater:.91,awayWater:1.02})).includes('目前 Reader｜芝加哥公牛讓 2+50｜夏洛特黃蜂受讓水位 0.910'));
 assert.ok(historicalHome(half(null)).includes('目前 Reader｜尚未讀到此市場盤口'));
-const changedTotal={...changedRow,quote:{...latest,fullTotal:{line:'222+30',overWater:.88,underWater:1.02}}};
-assert.ok(render([changedTotal],now).includes('目前 Reader｜大分 222+30｜水位 0.88'));
-assert.ok(render([changedTotal],now).includes('目前 Reader｜小分 222+30｜水位 1.02'));
+const changedTotal={...changedRow,quote:{...latest,fullTotal:{line:'222+30',overWater:.885,underWater:1.024}}};
+assert.ok(render([changedTotal],now).includes('目前 Reader｜大分 222+30｜水位 0.885'));
+assert.ok(render([changedTotal],now).includes('目前 Reader｜小分 222+30｜水位 1.024'));
 assert.ok(historicalHome({...changedRow,canAnalyze:false,quote:{...latest,marketStatus:'locked',availabilityEvidence:'EXPLICIT_SOURCE_LOCK',firstHalfRunline:null}}).includes('目前 Reader｜來源已鎖盤'));
 assert.ok(historicalHome({...changedRow,pageActivityAt:new Date(now-180000).toISOString()}).includes('目前 Reader｜盤口待更新'));
 for(const uncertain of [{...changedRow,readOnly:true},{...changedRow,scheduleVerified:false},

@@ -102,12 +102,13 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
     {error && active && <div className="errorBox" role="alert">{error}</div>}{children}
   </Ledger.Provider>;
 }
-export function NbaBetRecordButton({ entry }) {
+export function NbaBetRecordButton({ entry, allowNew = true }) {
   const ledger = useContext(Ledger);
   const recorded = ledger.records.find(row => key(row) === key({ ...entry, gameId: entry.game.id, date: ledger.date }));
   const identity = key({ ...entry, gameId: entry.game.id, date: ledger.date });
   const saving = ledger.pending.has(identity);
   const cancelled = recorded?.status === 'CANCELLED';
+  if (!allowNew && !recorded) return null;
   return <div className="nbaRecordAction">
     {recorded && <strong className={`nbaBetStatus ${cancelled ? 'cancelled' : 'recorded'}`}>{cancelled ? '已取消' : '已下注 ✓'}</strong>}
     <button className={`mini ${recorded && !cancelled ? 'cancel' : 'green'}`} title={cancelled ? '恢復原本的 10,000 元紀錄與原盤口、水位，不會送單' : recorded ? '只取消網站紀錄，不會撤銷實際下注' : '保存你已自行完成的下注；每筆固定 10,000 元，不會送單'} disabled={ledger.status !== 'ready' || saving} onClick={() => recorded ? ledger.changeStatus(recorded, cancelled ? 'restore' : 'cancel') : ledger.save(entry)}>{saving ? '儲存中…' : ledger.status === 'loading' ? '帳本同步中…' : cancelled ? '重新紀錄下注' : recorded ? '取消下注' : ledger.failed.has(identity) ? '記錄失敗｜重試' : '紀錄實際下注'}</button>

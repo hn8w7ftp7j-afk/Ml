@@ -109,6 +109,19 @@ try {
     assert.equal(Object.hasOwn(row, 'first5Runline'), false); assert.equal(Object.hasOwn(row, 'first5Total'), false);
     rejects(payload({ games: [game({ first5Runline: null })] }), 'NBA_READER_PERIOD_INVALID');
   });
+  await test('older Reader uploads cannot bind another market’s source rows to an NBA spread', async () => {
+    for (const key of ['fullRunline', 'firstHalfRunline']) {
+      for (const [first, second] of [['大', '小'], ['單', '雙']]) {
+        const mixed = game({ [key]: { line: '114平', lineSide: 'away', awayWater: 0.92, homeWater: 0.96,
+          rawRows: [`${first}114平 0.920`, `${second} 0.960`] } });
+        const body = payload({ games: [mixed] });
+        const posted = await POST(request(body));
+        assert.equal(posted.status, 409);
+        assert.equal((await posted.json()).code, 'NBA_READER_MARKET_EVIDENCE_MISMATCH');
+        assert.equal(await loadNbaReaderSnapshot(boardDate), null);
+      }
+    }
+  });
   await test('missing half markets remain partial; unreadable and locked states fail closed', () => {
     const partial = game({ firstHalfRunline: null, firstHalfTotal: null,
       marketStates: { fullRunline: 'AVAILABLE', fullTotal: 'AVAILABLE', firstHalfRunline: 'UNAVAILABLE', firstHalfTotal: 'UNAVAILABLE' } });

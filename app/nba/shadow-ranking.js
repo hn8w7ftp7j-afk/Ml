@@ -5,7 +5,7 @@ import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder, NB
 import { NBA_TEAM_LABELS } from '../../lib/nba/labels.js';
 import { isNbaOpeningModelVersion } from '../../lib/nba/analysis-job-display.js';
 const name = team => NBA_TEAM_LABELS[team?.abbreviation] || team?.name || '球隊待核對';
-const num = value => Number.isFinite(value) ? value.toFixed(2) : '—';
+const num = (value, digits = 2) => Number.isFinite(value) ? value.toFixed(digits) : '—';
 const pct = value => Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '—';
 const time = value => new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value));
 
@@ -23,10 +23,10 @@ function readerMarketText(row, entry, now) {
   const water = quote[`${entry.side}Water`];
   if (!row.canAnalyze || board.marketStatus !== 'open' || !quote.line || !Number.isFinite(water)
     || (board.marketStates && board.marketStates[entry.marketKey] !== 'AVAILABLE')) return '目前 Reader｜此市場尚未核對';
-  if (entry.marketKey.endsWith('Total')) return `目前 Reader｜${entry.side === 'over' ? '大分' : '小分'} ${quote.line}｜水位 ${num(water)}`;
+  if (entry.marketKey.endsWith('Total')) return `目前 Reader｜${entry.side === 'over' ? '大分' : '小分'} ${quote.line}｜水位 ${num(water, 3)}`;
   if (!['home','away'].includes(quote.lineSide)) return '目前 Reader｜讓分方尚未核對';
   const side = entry.side === quote.lineSide ? '讓方' : `${name(game[entry.side])}受讓`;
-  return `目前 Reader｜${name(game[quote.lineSide])}讓 ${quote.line}｜${side}水位 ${num(water)}`;
+  return `目前 Reader｜${name(game[quote.lineSide])}讓 ${quote.line}｜${side}水位 ${num(water, 3)}`;
 }
 
 export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, readOnly = false }) {
@@ -46,10 +46,10 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
       <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis && '上次分析｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
         <div className="scoreMeta">W {num(entry.expectedNet)}%｜R {num(entry.robustExpectedNet)}%</div>
         {entry.score == null && <div className="scoreMeta">需重新分析以產生 W／R 評分</div>}
-        <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water)}</div>
+        <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water, 3)}</div>
         {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(displayRows.find(row => row.game.id === entry.game.id), entry, now)}</div>}
         <small>{time(entry.game.startTime)}（台灣）</small><details className="rankingDetails"><summary>估計明細</summary><p>盤口 {time(entry.observedAt)}｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p></details>
-      </div>{!entryReadOnly(entry) && <div className="rankActionStack"><NbaBetRecordButton entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
+      </div>{!entryReadOnly(entry) && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
     </div>;
   return <section className="panel nbaShadowRanking" aria-label="NBA 影子排名">
     <div className="rankingViewTabs" aria-label="影子排名檢視"><button className={view === 'ranking' ? 'active' : ''} onClick={() => setView('ranking')}>全部方向</button><button className={view === 'order' ? 'active' : ''} onClick={() => setView('order')}>候選順序</button></div>

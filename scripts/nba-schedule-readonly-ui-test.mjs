@@ -40,7 +40,9 @@ const scope = { React, NBA_TEAM_LABELS, nbaResultQuoteCurrent, nbaMarketDisplayS
   useEffect: () => {}, useMemo: callback => callback(), useRef: initial => ({ current: initial }),
   buildNbaBetReminder: () => ({ candidates: [], quotesCurrent: false, analysisGameCount: 0 }),
   nbaOpeningMarketCoverage: () => ({}),
-  NbaBetRecordButton: () => React.createElement('button', { 'data-test': 'record' }, '紀錄實際下注'),
+  NbaBetRecordButton: ({ entry, allowNew = true }) => React.createElement('button', { 'data-test': 'record',
+    'data-line': entry.line, 'data-side': entry.side, 'data-line-side': entry.lineSide, 'data-water': entry.water,
+    'data-allow-new': allowNew }, '紀錄實際下注'),
   NbaBetRecordProvider: ({ children }) => React.createElement(React.Fragment, null, children),
   NbaBetRecords: () => null, NbaShadowRanking: () => null, AnalysisNotificationControl: () => null, AllLeagueProgress: () => null,
 };
@@ -50,6 +52,37 @@ const freshMarkup = card(row);
 assert.match(freshMarkup, /data-test="record"/);
 assert.doesNotMatch(freshMarkup, /已保存分析｜賽程待核對/);
 assert.match(freshMarkup, /<button class="secondary">重新分析這一場<\/button>/);
+
+// A newer Reader price owns the headline and the manual record contract. The
+// previous estimates must stay attached to the earlier price in a closed detail.
+const changedMargin = { line: '3-50', lineSide: 'away', homeWater: .937, awayWater: .945 };
+const primaryMarket = (markup, label) => markup.split(`<h3>${label}｜`)[1].split('<h3>')[0].split('<summary>上次分析｜')[0];
+const moved = card({ ...row, quote: { fullRunline: changedMargin } });
+const primary = primaryMarket(moved, '全場讓分');
+assert.match(primary, /^3-50｜客隊讓分/);
+assert.match(primary, /水位 0\.945/);
+assert.match(primary, /水位 0\.937/);
+assert.doesNotMatch(primary, /2\+25|估計勝率|>W /);
+assert.match(primary, /data-line="3-50" data-side="away" data-line-side="away" data-water="0.945" data-allow-new="true"/);
+assert.match(moved, /<details class="rankingDetails"><summary>上次分析｜2\+25｜主隊讓分<\/summary>/);
+assert.match(moved.split('<summary>上次分析｜')[1], /估計勝率/);
+assert.match(moved.split('<summary>上次分析｜')[1], /水位 0\.950/);
+const changedWater = card({ ...row, quote: { fullRunline: { ...quote.fullRunline, homeWater: .951 } } });
+assert.doesNotMatch(primaryMarket(changedWater, '全場讓分'), /估計勝率/);
+assert.match(primaryMarket(changedWater, '全場讓分'), /水位 0\.951/);
+const missing = card({ ...row, quote: null });
+assert.match(primaryMarket(missing, '全場讓分'), /^—/);
+assert.doesNotMatch(missing, /data-allow-new="true"/);
+assert.match(missing, /data-allow-new="false"/);
+const legacyQuote = { line: '213平', overWater: .915, underWater: .955 };
+const legacy = { status: 'ready', quote: legacyQuote, observedAt: at, assessment: { positiveExpectedNet: 5, negativeExpectedNet: -4 } };
+const liveTotal = { line: '214+25', overWater: .885, underWater: .995 };
+const changedTotal = card({ ...row, result: legacy, quote: { fullTotal: liveTotal } });
+assert.match(primaryMarket(changedTotal, '全場大小'), /^214\+25/);
+assert.match(primaryMarket(changedTotal, '全場大小'), /data-line="214\+25" data-side="under" data-water="0.995" data-allow-new="true"/);
+assert.doesNotMatch(primaryMarket(changedTotal, '全場大小'), /每 100 元淨額/);
+assert.match(changedTotal.split('<summary>上次分析｜213平')[1], /每 100 元淨額 5.00 元/);
+assert.match(primaryMarket(card({ ...row, result: legacy, quote: { fullTotal: legacyQuote } }), '全場大小'), /每 100 元淨額 5.00 元/);
 
 // The persisted market owns a quote even when the current board has none.
 // Read-only behavior must gate those archived prices, not just row.quote.

@@ -85,3 +85,40 @@ const oneCoreUnavailable=deriveNbaRawSeenHistory(synthetic(e=>{e.tables[0].rows=
 assert.equal(oneCoreUnavailable.games[0].markets.length,3,'each core market still requires its own price proof');
 assert.equal(oneCoreUnavailable.diagnostics.unrecognizedMarkets,1);
 for(const column of [4,7])assert.throws(()=>deriveNbaRawSeenHistory(synthetic(e=>{e.tables[0].rows[0].cells[column].pair=['-'];})),e=>e.code==='RAW_SEEN_RECOVERY_NO_MARKETS',`eight cells: missing anchor ${column} remains ambiguous`);
+
+// Two distinct collapsed layouts from the 2026-11-29T10:47:28.994Z capture.
+// These are the original sports cell values, replayed in a synthetic envelope.
+const oddEvenCell = ['單','0.930','雙','0.950'];
+const collapsedRows = [
+  [['11-30','04:35'], ['MIA 熱火','滾球','CLE 騎士[主]','grade'], ['1-25','0.950','0.950'],
+    ['239平','大','0.940','小','0.940'], oddEvenCell, oddEvenCell],
+  [['11-30','05:05'], ['BOS 塞爾蒂克','滾球','SAN 馬刺[主]','grade'], ['0.950','5-25','0.950'],
+    ['214平','大','0.940','小','0.940'], oddEvenCell, ['1.420','0.530'], oddEvenCell],
+];
+function collapsedReplay(rows) {
+  return deriveNbaRawSeenHistory(synthetic(e => {
+    e.tables[0].rows = rows.map(cells => ({cells: cells.map(pair => ({pair}))}));
+  }));
+}
+const fullOnly = collapsedReplay(collapsedRows);
+assert.equal(fullOnly.games.length, 2);
+assert.deepEqual(fullOnly.games.map(g => [g.awayKey, g.homeKey, g.markets[0].lineSide, ...g.markets.map(m => m.line)]),
+  [['MIA','CLE','away','1-25','239平'],['BOS','SA','home','5-25','214平']]);
+for (const game of fullOnly.games) {
+  assert.deepEqual(game.markets.map(m => [m.period, m.kind, m.source.columnIndex]), [['FT','HANDICAP',2],['FT','TOTAL',3]]);
+}
+for (const original of collapsedRows) for (const index of [4, original.length - 1]) {
+  const invalid = structuredClone(original); invalid[index] = ['-'];
+  assert.throws(() => collapsedReplay([invalid]), e => e.code === 'RAW_SEEN_RECOVERY_NO_MARKETS');
+}
+const ambiguous = structuredClone(collapsedRows[1]);
+ambiguous[5] = ['0.950','2-50','0.950'];
+assert.throws(() => collapsedReplay([ambiguous]), e => e.code === 'RAW_SEEN_RECOVERY_NO_MARKETS');
+for (const last of [[], [[]]]) {
+  const halfTotal = ['115平','大','0.930','小','0.950'];
+  const withHalf = [...collapsedRows[0].slice(0,5), ['0.940','8+75','0.940'], halfTotal, ...last];
+  const markets = collapsedReplay([withHalf]).games[0].markets;
+  assert.deepEqual(markets.map(m => [m.period, m.line]), [['FT','1-25'],['FT','239平'],['HT','8+75'],['HT','115平']]);
+  withHalf[5] = ['1.420','0.530'];
+  assert.deepEqual(collapsedReplay([withHalf]).games[0].markets.map(m => m.line), ['1-25','239平','115平']);
+}

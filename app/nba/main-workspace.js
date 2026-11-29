@@ -21,7 +21,7 @@ import { nbaReaderSyncFailure } from '../../lib/nba/reader-sync-diagnostic.js';
 const NbaDataWorkspace = dynamic(() => import('./workspace.js'), { ssr: false });
 const NbaForwardValidationPanel = dynamic(() => import('./forward-validation-panel.js'), { ssr: false });
 const name = team => NBA_TEAM_LABELS[team?.abbreviation] || team?.name || '球隊待核對';
-const num = value => Number.isFinite(value) ? value.toFixed(2) : '—';
+const num = (value, digits = 2) => Number.isFinite(value) ? value.toFixed(digits) : '—';
 const localTime = value => Number.isFinite(Date.parse(value || '')) ? new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value)) : '—';
 const statusText = value => ({ queued: '排隊中', running: '分析中', ready: '已分析', reference: '跨季基準', insufficient: '資料不足', blocked: '核對未通過', failed: '分析失敗' }[value] || '尚未分析');
 const nbaRowReadOnly = row => row?.readOnly === true || row?.scheduleVerified === false;
@@ -114,20 +114,37 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
     <div className="nbaMarketList">{[['fullTotal', '全場大小'], ['fullRunline', '全場讓分'], ['firstHalfTotal', '上半大小'], ['firstHalfRunline', '上半讓分']].map(([key, label]) => {
       const modelMarket = result?.marketAnalyses?.[key];
       const marketDisplay = nbaMarketDisplayState(row, key);
-      const analyzed = preseason || regular || opening ? modelMarket?.status === 'ready' && modelMarket.quote : key === 'fullTotal' && result?.status === 'ready' && result.quote;
-      const market = analyzed || row.quote?.[key]; const total = key.endsWith('Total');
-      const choices = total ? [['over', '大分', market?.overWater, assessment?.positiveExpectedNet], ['under', '小分', market?.underWater, assessment?.negativeExpectedNet]] : [['away', `${name(row.game.away)}（客）${market?.lineSide === 'away' ? '讓分' : '受讓'}`, market?.awayWater], ['home', `${name(row.game.home)}（主）${market?.lineSide === 'home' ? '讓分' : '受讓'}`, market?.homeWater]];
-      return <div className={`marketBlock actualMarket ${market ? '' : 'nbaUnavailableMarket'}`} key={key}><h3>{label}｜{market?.line || '—'}{market && !total ? `｜${market.lineSide === 'home' ? '主隊' : '客隊'}讓分` : ''}</h3>
-        {marketDisplay.message && <p className="muted">{marketDisplay.message}</p>}
-        {analyzed && !current && <p className="muted">{readOnly ? '以下為保存時的盤口、水位與估計；目前 Reader 盤口尚未核對。' : <>目前 Reader 盤口：{row.quote?.[key]?.line || '等待開盤'}；以下估計對應上次分析的盤口與水位。</>}</p>}
-        {modelMarket?.status === 'insufficient' && openingValidationView(modelMarket.validationDiagnostics, key)?.status === 'FAIL' && <NbaMarketValidation diagnostics={modelMarket.validationDiagnostics} market={key}/>}
-        {market && choices.map(([side, pick, water, legacyEstimate]) => {
-          const estimate = modelMarket?.status === 'ready' ? modelMarket.sides[side] : null;
+      const analyzed = marketDisplay.analyzed;
+      const live = row.quote?.[key];
+      const market = readOnly ? analyzed || result?.quotes?.[key] : live;
+      const total = key.endsWith('Total');
+      const showHistory = !readOnly && analyzed && !marketDisplay.matches;
+      const title = price => `${price?.line || '—'}${price && !total ? `｜${price.lineSide === 'home' ? '主隊' : '客隊'}讓分` : ''}`;
+      function renderSides(price, { showEstimates, showRecord, allowNew }) {
+        if (!price) return null;
+        const choices = total ? [
+          ['over', '大分', price.overWater, assessment?.positiveExpectedNet],
+          ['under', '小分', price.underWater, assessment?.negativeExpectedNet],
+        ] : [
+          ['away', `${name(row.game.away)}（客）${price.lineSide === 'away' ? '讓分' : '受讓'}`, price.awayWater],
+          ['home', `${name(row.game.home)}（主）${price.lineSide === 'home' ? '讓分' : '受讓'}`, price.homeWater],
+        ];
+        return choices.map(([side, pick, water, legacyEstimate]) => {
+          const estimate = showEstimates && modelMarket?.status === 'ready' ? modelMarket.sides[side] : null;
           const scoring = nbaMarketScore(estimate);
-          return <div className="scoreRow" key={pick}><div className={`score ${scoring?.score >= 8.5 ? 'strongest' : 'pass'}`} title="S 分數"><small>S 分數</small>{scoring ? scoring.score.toFixed(1) : '—'}</div><div className="scoreBody"><div className="scorePick">{pick}</div><div className="scorePrice">水位 {num(water)}</div><div className="scoreMeta">{estimate ? `估計勝率 ${(estimate.winProbability * 100).toFixed(2)}%` : marketDisplay.label}</div>{estimate ? <div className="scoreMeta">W {num(estimate.expectedNet)}%｜R {num(estimate.robustExpectedNet)}%{!scoring ? '｜S 待核對' : ''}</div> : analyzed ? <div className="scoreMeta">每 100 元淨額 {num(legacyEstimate)} 元</div> : null}
+          return <div className="scoreRow" key={side}><div className={`score ${scoring?.score >= 8.5 ? 'strongest' : 'pass'}`} title="S 分數"><small>S 分數</small>{scoring ? scoring.score.toFixed(1) : '—'}</div><div className="scoreBody"><div className="scorePick">{pick}</div><div className="scorePrice">水位 {num(water, 3)}</div><div className="scoreMeta">{estimate ? `估計勝率 ${(estimate.winProbability * 100).toFixed(2)}%` : marketDisplay.label}</div>{estimate ? <div className="scoreMeta">W {num(estimate.expectedNet)}%｜R {num(estimate.robustExpectedNet)}%{!scoring ? '｜S 待核對' : ''}</div> : showEstimates ? <div className="scoreMeta">每 100 元淨額 {num(legacyEstimate)} 元</div> : null}
             {estimate && <details className="rankingDetails"><summary>估計明細</summary><p>模型估計勝率 {(estimate.winProbability * 100).toFixed(2)}%｜走水 {(estimate.pushProbability * 100).toFixed(2)}%。W／R 為每 100 元含退水淨額。{!scoring && '壓力樣本不足，暫不產生 S。'}</p></details>}
-          </div>{!readOnly && <div className="rowActions"><NbaBetRecordButton entry={{ game: row.game, marketKey: key, side, line: market.line, lineSide: total ? null : market.lineSide, water, away: name(row.game.away), home: name(row.game.home) }}/></div>}</div>;
-        })}
+          </div>{showRecord && <div className="rowActions"><NbaBetRecordButton allowNew={allowNew} entry={{ game: row.game, marketKey: key, side, line: price.line, lineSide: total ? null : price.lineSide, water, away: name(row.game.away), home: name(row.game.home) }}/></div>}</div>;
+        });
+      }
+      return <div className={`marketBlock actualMarket ${market ? '' : 'nbaUnavailableMarket'}`} key={key}><h3>{label}｜{title(market)}</h3>
+        {readOnly && market ? <p className="muted">以下為保存時的盤口與水位。</p> : marketDisplay.message && <p className="muted">{marketDisplay.message}</p>}
+        {modelMarket?.status === 'insufficient' && openingValidationView(modelMarket.validationDiagnostics, key)?.status === 'FAIL' && <NbaMarketValidation diagnostics={modelMarket.validationDiagnostics} market={key}/>}
+        {renderSides(market, { showEstimates: !!analyzed && (readOnly || marketDisplay.matches), showRecord: !readOnly, allowNew: !readOnly })}
+        {showHistory && <details className="rankingDetails"><summary>上次分析｜{title(analyzed)}</summary>
+          <p className="muted">分析盤口時間 {localTime(result.observedAt)}</p>
+          {renderSides(analyzed, { showEstimates: true, showRecord: !live, allowNew: false })}
+        </details>}
       </div>;
     })}</div>
     <button className="secondary" disabled={busy || !canAnalyze} onClick={() => onAnalyze(row.game.sourceId)}>{row.result ? '重新分析這一場' : '分析這一場'}</button>
@@ -347,7 +364,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         <button className="primary" disabled={busy || readOnlyBoard || !selected} onClick={() => start(selected)}>只分析這一場</button>
         <button className="secondary" disabled={busy || loading} onClick={() => { explicitDate.current = false; onDateChange(dateRef.current, false); void load(); }}>跟隨最新盤日</button>
         <button className="secondary" disabled={starting || !job} onClick={() => { setDate(job.date); setReconnectRevision(value => value + 1); }}>載入先前分析</button>
-        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.64-EPL-UCL.zip" download>下載 Reader v2.1.64</a>
+        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.65-EPL-UCL.zip" download>下載 Reader v2.1.65</a>
         </div></details>
         <details className="nbaMoreControls"><summary>完成通知設定</summary><AnalysisNotificationControl ref={notification}/></details>
       </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div><AllLeagueProgress run={allRun} betStatuses={allLeagueBetStatuses} onSelectSoccer={onSelectSoccer}/></section>
