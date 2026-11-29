@@ -33,6 +33,11 @@ export async function GET(request) {
   const params = new URL(request.url).searchParams;
   try {
     const filters = parseReaderDiagnosticQuery(params);
-    return reply(request, { ok: true, retentionDays: 14, filters, dateBasis: 'SERVER_RECEIPT_TAIPEI_DATE', reports: await listReaderDiagnostics(filters) });
+    const reports = await listReaderDiagnostics(filters);
+    if (filters.reportId) {
+      if (!reports.length) return reply(request, { ok: false, error: '找不到這筆診斷回報，可能已超過保留期限。' }, 404);
+      return reply(request, reports[0]);
+    }
+    return reply(request, { ok: true, retentionDays: 14, filters, dateBasis: 'SERVER_RECEIPT_TAIPEI_DATE', reports });
   } catch (error) { return reply(request, { ok: false, error: error.status === 400 ? '診斷查詢條件錯誤' : '診斷資料庫暫時無法查詢' }, error.status === 400 ? 400 : 503); }
 }
