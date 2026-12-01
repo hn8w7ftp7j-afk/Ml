@@ -67,6 +67,15 @@ const captures = ['EPL', 'UCL'].map(league => {
 });
 assertFootball(captureDesktop('EPL', { homeFirst: false }));
 assertFootball(captureDesktop('EPL', { separatedRows: true }));
+for (const [layout, textOnlyHeading] of [['split-tables', 'DIV'], ['nested-tables', 'SPAN'], ['div-grid', 'H3']]) {
+  const envelope = captureDesktop('EPL', { layout, headingCount: 45, textOnlyHeading, envelopeOnly: true });
+  assert.deepEqual(envelope.captures.map(capture => capture.league), ['EPL']);
+  assert.ok(envelope.sectionDiagnostics.some(section => section.accepted && section.league === 'EPL'));
+  assertFootball(envelope.captures[0]);
+  const isolated = captureDesktop('EPL', { layout, textOnlyHeading, foreignHeading: true });
+  assert.equal(isolated.diagnostics.gameCount, 1);
+  assert.doesNotMatch(JSON.stringify(isolated.tables), /皇家馬德里|巴塞隆納/);
+}
 for (const layout of ['table', 'split-tables', 'nested-tables', 'div-grid']) for (const malformed of [false, true]) {
   const capture = captureDesktop('UCL', { layout, malformed, malformedAlternative: !malformed, headingCount: 36 });
   const parsed = parseTai888Capture(capture, new Date(now));

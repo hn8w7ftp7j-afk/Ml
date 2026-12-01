@@ -36,7 +36,7 @@ export function desktopDocument(league, { homeFirst = true, separatedRows = fals
   lockMarket = '', lockCount = 1, fullyLocked = false, omitColumnHeader = false, layout = 'table', iconText = '★', nestedFragments = false,
   cardProp = '罰牌數', headingCount = 5, malformedCard = false, malformedAlternative = false, singleRow = false,
   precedingElements = 0, precedingRows = 0, precedingTables = 0, emptyMarket = '', invalidIdentity = '',
-  secondGame = false, multiGameWrapper = false } = {}) {
+  secondGame = false, multiGameWrapper = false, textOnlyHeading = '' } = {}) {
   const label = `聯盟：${league === 'EPL' ? '英格蘭超級聯賽' : '歐洲冠軍聯賽'}(${headingCount})`;
   const root = new RenderedElement('HTML', { height: 900 }); root.isConnected = true;
   const body = root.append(new RenderedElement('BODY', { height: 900 }));
@@ -132,13 +132,22 @@ export function desktopDocument(league, { homeFirst = true, separatedRows = fals
     // Two nested visible DIVs intentionally reproduce the repeated accepted
     // section diagnostics from the user's actual v2.1.36 report. Neither is a
     // TR or an ARIA row, and the heading belongs to the same rendered board.
-    const heading = board.append(new RenderedElement('DIV', { left: 455, top: 125, width: 650, height: 20 }));
-    const innerHeading = heading.append(new RenderedElement('DIV', { left: 458, top: 127, width: 640, height: 18 }));
-    innerHeading.append(new RenderedElement('SPAN', { left: 461, top: 129, width: 630, height: 16,
-      fragments: [{ text: label, left: 464, top: 129 }] }));
+    const heading = board.append(new RenderedElement(textOnlyHeading || 'DIV', { left: 455, top: 125, width: 650, height: 20 }));
+    if (textOnlyHeading) {
+      heading.fragments.push({ text: label, left: 458, top: 127 });
+    } else {
+      const innerHeading = heading.append(new RenderedElement('DIV', { left: 458, top: 127, width: 640, height: 18 }));
+      innerHeading.append(new RenderedElement('SPAN', { left: 461, top: 129, width: 630, height: 16,
+        fragments: [{ text: label, left: 464, top: 129 }] }));
+    }
     const outerTable = layout === 'nested-tables'
       ? board.append(new RenderedElement('TABLE', { left: 455, top: 155, width: 650, height: 400 })) : null;
     for (const row of matches) {
+      if (textOnlyHeading && foreignHeading && row.innerText === '西班牙甲級聯賽') {
+        board.append(new RenderedElement(textOnlyHeading, { left: 455, top: row.top, width: 650,
+          fragments: [{ text: '聯盟：西班牙甲級聯賽', left: 458, top: row.top }] }));
+        continue;
+      }
       if (layout === 'div-grid') {
         row.tagName = 'DIV'; for (const child of row.children) child.tagName = 'DIV'; board.append(row);
       } else if (layout === 'split-tables') {

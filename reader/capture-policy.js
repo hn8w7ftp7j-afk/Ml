@@ -26,6 +26,13 @@
 
   function shouldKeepRecord(cellCount, text) {
     const count = Number(cellCount) || 0;
+    // A standalone league divider can be a DIV containing a text node.
+    // The content collector measures that DIV as the section's single cell.
+    if (!count) {
+      const label = clean(text);
+      return label.length <= 240 && /^(?:聯盟|联盟)\s*[:：]\s*\S/.test(label)
+        && !/\d{1,2}[/-]\d{1,2}|\d{1,2}:\d{2}|\d+\.\d/.test(label);
+    }
     if (isHeaderText(text) || isLeagueMarkerText(text)) return count >= 1;
     // A locked split game can render its home row with only the team cell;
     // pairing still requires an adjacent away date row and a home clock row.
