@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.65';
+  const READER_VERSION = '2.1.66';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -98,6 +98,7 @@
   const fingerprintByLeague = {};
   let sectionDiagnostics = [];
   let soccerLayouts = [];
+  let frameEvidence = null;
 
   // Never read or forward the full document URL.  The Reader only needs a
   // route hint, so retain the Tai888 origin/pathname and one fixed board marker.
@@ -345,6 +346,19 @@
       const childCount = [...element.children].filter(child => visible(child) && clean(child.innerText || child.textContent || '')).length;
       if (!policy.shouldInspectFallback({ text, childCount, hasRowDescendant })) continue;
       candidates.add(element);
+    }
+
+    // Some desktop boards put the entire divider in a bare heading or span
+    // next to a table. Only read leaf labels that satisfy the standalone
+    // league policy. A captured parent already owns the same nested label.
+    for (const element of queryAcrossRoots(roots, 'span,h1,h2,h3,h4,h5,h6,p,strong')) {
+      if (element.children.length || !policy.shouldKeepRecord(0, element.textContent) || !visible(element)) continue;
+      const label = clean(element.textContent);
+      let parent = element.parentElement;
+      while (parent && !(candidates.has(parent) && clean(parent.innerText || parent.textContent) === label)) {
+        parent = parent.parentElement;
+      }
+      if (!parent) candidates.add(element);
     }
 
     return [...candidates].sort((left, right) => {
@@ -612,6 +626,13 @@
   }
 
   function captureAll({ updateActivity = true, verifiedBoardRefreshAt = 0, captureReason = 'SCAN' } = {}) {
+    sectionDiagnostics = [];
+    soccerLayouts = [];
+    frameEvidence = {
+      rowModule: liveNormalizerAvailable,
+      tableModule: Boolean(globalThis.Tai888SoccerTableNormalizer),
+      cardModule: Boolean(globalThis.Tai888SoccerCardNormalizer),
+    };
     seenCaptureReason = captureReason;
     captureSeenMutation(captureReason);
     if (!liveNormalizerAvailable) return [];
@@ -620,7 +641,9 @@
     const soccerTableRecords = collectSoccerTableRecords(elements);
     const soccerGeometryRecords = collectSoccerGeometryRecords(elements);
     const geometryGroups = globalThis.Tai888SoccerTableNormalizer?.geometryGroups(soccerGeometryRecords) || [];
-    soccerLayouts = [];
+    Object.assign(frameEvidence, {
+      recordCount: records.length, physicalGroups: soccerTableRecords.length, geometryGroups: geometryGroups.length,
+    });
     // Only bounded league-heading evidence, never document/body/account text.
     sectionDiagnostics = records.filter(record => {
       const text = clean(record.text);
@@ -706,7 +729,7 @@
       ...(globalThis.Tai888SeenEvidence ? { seenCaptureVersion: 'READER-SEEN-CAPTURE-v1' } : {}),
       captures,
       sectionDiagnostics,
-      soccerLayouts,
+      soccerLayouts, frameEvidence,
     };
   }
 

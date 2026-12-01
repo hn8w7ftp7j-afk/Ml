@@ -11,6 +11,11 @@ assert.ok(policy);
 assert.equal(policy.version, 'TAI888-DOM-CAPTURE-POLICY-v2.1.0');
 
 assert.equal(policy.shouldKeepRecord(1, '聯盟：MLB 美國職棒(8)'), true);
+assert.equal(policy.shouldKeepRecord(0, '聯盟：英格蘭超級聯賽(45)'), true);
+assert.equal(policy.shouldKeepRecord(0, '聯盟：西班牙甲級聯賽(3)'), true);
+assert.equal(policy.shouldKeepRecord(0, '時間 主客隊伍 讓球 大小盤'), false);
+assert.equal(policy.shouldKeepRecord(0, '聯盟：英格蘭超級聯賽(45) 12-02 04:00'), false);
+assert.equal(policy.shouldKeepRecord(0, '高雲地利[主]'), false);
 assert.equal(policy.shouldKeepRecord(1, '聯盟：MLB 美國職棒-主隊總得分(9)'), true);
 assert.equal(policy.shouldKeepRecord(1, 'BAL-金鶯[主] 投手[右]'), true);
 assert.equal(policy.shouldKeepRecord(2, '08-13 BAL-金鶯 投手[右] 0.950'), true);

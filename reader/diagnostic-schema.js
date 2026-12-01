@@ -140,6 +140,33 @@ function sanitizeConflictRecovery(input, league) {
     refreshedTabCount: input.refreshedTabCount,
     ...(nba ? { attemptCount: input.attemptCount, maxAutomaticAttempts: input.maxAutomaticAttempts } : {}) };
 }
+// Only per-scan ordinal positions, known outcomes, counters and fixed issue codes cross devices.
+function sanitizeFrameScan(scan) {
+  if (!scan || !Array.isArray(scan.details)) return null;
+  const countsFor = (object, keys) => Object.fromEntries(keys.map(key => [key, diagnosticCount(object?.[key])]));
+  const counters = countsFor(scan, ['attempted', 'replied', 'versionMismatch', 'noReply', 'rejected', 'enumerationFailures', 'processingErrors']);
+  const outcomes = ['replied', 'versionMismatch', 'noReply', 'rejected'];
+  const details = scan.details.slice(0, 24).filter(item => outcomes.includes(item?.outcome)).map(item => ({
+    ...countsFor(item, ['tab', 'frame']), outcome: item.outcome,
+    ...(item.outcome === 'replied' && item.evidence ? { evidence: {
+      rowModule: item.evidence.rowModule === true, tableModule: item.evidence.tableModule === true,
+      cardModule: item.evidence.cardModule === true,
+      ...(item.evidence.rowModule === true ? countsFor(item.evidence, ['recordCount', 'physicalGroups', 'geometryGroups']) : {}),
+    } } : {}),
+  }));
+  const soccer = {};
+  for (const league of ['EPL', 'UCL']) {
+    const layout = scan.soccer?.[league];
+    if (!layout) continue;
+    soccer[league] = countsFor(layout, ['acceptedHeadings', 'rejectedHeadings', 'layouts']);
+    for (const name of ['physical', 'geometry', 'cards']) {
+      const path = layout[name];
+      const issues = Array.isArray(path?.issues) ? path.issues.slice(0, 16).filter(issue => SOCCER_CODES.has(issue)) : [];
+      soccer[league][name] = { ...countsFor(path, ['markers', 'tables']), issues: [...new Set(issues)] };
+    }
+  }
+  return { ...counters, details, soccer };
+}
 export function sanitizeDiagnosticReport(input) {
   const created = typeof input?.createdAt === 'string' ? Date.parse(input.createdAt) : NaN;
   if (input?.schema !== DIAGNOSTIC_SCHEMA || !diagnosticIdValid(input?.reportId)
@@ -163,11 +190,13 @@ export function sanitizeDiagnosticReport(input) {
         issues: codes(board?.issues),
       })), ...(authority ? { authority } : {}), ...(conflictRecovery ? { conflictRecovery } : {}) };
   }
+  const frameScan = sanitizeFrameScan(input.frameScan);
   const seenCaptureDelivery=sanitizeSeenCaptureDelivery(input.seenCaptureDelivery);
   return { ...identity,
     silentTabCount: diagnosticCount(input.silentTabCount), tabCount: diagnosticCount(input.tabCount),
     exceptionCode: input.exceptionCode ? diagnosticCode(input.exceptionCode) : '', leagues,
     ...(seenCaptureDelivery?{seenCaptureDelivery}:{}),
+    ...(frameScan ? { frameScan } : {}),
     ...(typeof input.autoEnabled === 'boolean' ? { autoEnabled: input.autoEnabled } : {}),
     ...(['alarm', 'tab-loaded', 'mutation', 'frame-ready', 'paired', 'manual'].includes(input.syncTrigger)
       ? { syncTrigger: input.syncTrigger } : {}) };

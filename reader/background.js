@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.65';
+const VERSION = '2.1.66';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -286,7 +286,7 @@ function sanitizeCapture(raw) {
   };
 }
 
-// Layout diagnostics are kept in the downloaded report only. Never copy a
+// Layout samples are kept in the downloaded report only. Never copy a
 // content-script object wholesale: a malformed page must not turn this into a
 // DOM/account-text export or add arbitrary keys to a saved report.
 const SOCCER_LAYOUT_ISSUES = new Set([
@@ -397,48 +397,90 @@ async function collectCandidates(tabs) {
   const candidates = [];
   const silentTabIds = [];
   const sections = [], emptyCaptures = [], soccerLayouts = [];
-  for (const tab of tabs) {
+  const frameScan = { attempted: 0, replied: 0, versionMismatch: 0, noReply: 0, rejected: 0,
+    enumerationFailures: 0, processingErrors: 0, details: [] };
+  for (const [tabIndex, tab] of tabs.entries()) {
     let responded = false;
-    const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => [{ frameId: 0, url: tab.url }]);
-    for (const frame of frames || []) try {
-      const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_CAPTURE_BASEBALL_TABLE');
-      // Legacy content may not have direct pre-normalization storage. Preserve
-      // its returned sport cells before version, parse or authority rejection.
-      if(answer?.capture?.seenCaptureVersion!=='READER-SEEN-CAPTURE-v1') {
-        const raws=Array.isArray(answer?.capture?.captures)?answer.capture.captures:answer?.capture?[answer.capture]:[];
-        for(const raw of raws) if(LEAGUES.includes(raw?.league)&&Array.isArray(raw.tables)) {
-          const evidence={version:raw.version,league:raw.league,readerVersion:answer.capture.readerVersion,
-            sourceHost:raw.sourceHost,pageUrl:raw.pageUrl,observedAt:raw.observedAt,
-            ...(raw.pageActivityAt?{pageActivityAt:raw.pageActivityAt}:{}),
-            captureReasons:['BEFORE_SELECTION','SOURCE_PARTIAL'],completeCapture:false,
-            tables:raw.tables.map(table=>({...(typeof table.sectionTitle==='string'?{sectionTitle:table.sectionTitle}:{}),
-              ...(Array.isArray(table.headers)?{headers:table.headers}:{}),
-              rows:(table.rows||[]).map(row=>({marketLocked:row.marketLocked===true,
-                cells:(row.cells||[]).map(cell=>({pair:Array.isArray(cell.pair)?cell.pair:[]}))}))}))};
-          await getSeenOutbox().enqueue(evidence);
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => {
+      frameScan.enumerationFailures++;
+      return [{ frameId: 0 }];
+    });
+    if (!frames?.length) frameScan.enumerationFailures++;
+    for (const [frameIndex, frame] of (frames || []).entries()) {
+      const detail = { tab: tabIndex + 1, frame: frameIndex + 1, outcome: 'noReply' };
+      frameScan.attempted++;
+      try {
+        const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_CAPTURE_BASEBALL_TABLE');
+        if (answer) {
+          if (answer.ok !== true) detail.outcome = 'rejected';
+          else if (answer.capture?.readerVersion !== VERSION) detail.outcome = 'versionMismatch';
+          else {
+            detail.outcome = 'replied';
+            const evidence = answer.capture.frameEvidence;
+            if (evidence) detail.evidence = {
+              rowModule: evidence.rowModule === true, tableModule: evidence.tableModule === true,
+              cardModule: evidence.cardModule === true,
+              ...(evidence.rowModule === true ? { recordCount: integer(evidence.recordCount),
+                physicalGroups: integer(evidence.physicalGroups), geometryGroups: integer(evidence.geometryGroups) } : {}),
+            };
+          }
         }
+        // Legacy content may not have direct pre-normalization storage. Preserve
+        // its returned sport cells before version, parse or authority rejection.
+        if(answer?.capture?.seenCaptureVersion!=='READER-SEEN-CAPTURE-v1') {
+          const raws=Array.isArray(answer?.capture?.captures)?answer.capture.captures:answer?.capture?[answer.capture]:[];
+          for(const raw of raws) if(LEAGUES.includes(raw?.league)&&Array.isArray(raw.tables)) {
+            const evidence={version:raw.version,league:raw.league,readerVersion:answer.capture.readerVersion,
+              sourceHost:raw.sourceHost,pageUrl:raw.pageUrl,observedAt:raw.observedAt,
+              ...(raw.pageActivityAt?{pageActivityAt:raw.pageActivityAt}:{}),
+              captureReasons:['BEFORE_SELECTION','SOURCE_PARTIAL'],completeCapture:false,
+              tables:raw.tables.map(table=>({...(typeof table.sectionTitle==='string'?{sectionTitle:table.sectionTitle}:{}),
+                ...(Array.isArray(table.headers)?{headers:table.headers}:{}),
+                rows:(table.rows||[]).map(row=>({marketLocked:row.marketLocked===true,
+                  cells:(row.cells||[]).map(cell=>({pair:Array.isArray(cell.pair)?cell.pair:[]}))}))}))};
+            await getSeenOutbox().enqueue(evidence);
+          }
+        }
+        if (answer?.capture?.readerVersion !== VERSION) continue;
+        responded = responded || answer?.ok === true;
+        if (answer?.ok === true) for (const input of (Array.isArray(answer.capture.soccerLayouts) ? answer.capture.soccerLayouts : []).slice(0, 2)) {
+          const layout = sanitizeSoccerLayout(input);
+          if (layout) soccerLayouts.push({ tabId: tab.id, frameId: frame.frameId, ...layout });
+        }
+        for (const item of (Array.isArray(answer?.capture?.sectionDiagnostics) ? answer.capture.sectionDiagnostics : []).slice(0, 24)) {
+          if (!LEAGUES.includes(item?.league) || typeof item.label !== 'string' || !/^(?:聯盟|联盟)\s*[:：]?/.test(item.label)
+            || item.label.length > 100 || /[<>\u0000-\u001f]/.test(item.label)) continue;
+          sections.push({ tabId: tab.id, frameId: frame.frameId, league: item.league, label: item.label, accepted: item.accepted === true });
+        }
+        const rawCaptures = Array.isArray(answer?.capture?.captures) ? answer.capture.captures : answer?.capture ? [answer.capture] : [];
+        for (const rawCapture of rawCaptures) {
+          const capture = sanitizeCapture(rawCapture);
+          if (answer?.ok && capture.league && !capture.tables.length) emptyCaptures.push({ tabId: tab.id, frameId: frame.frameId, league: capture.league, diagnostics: capture.diagnostics });
+          if (answer?.ok && capture.league && capture.tables.length) candidates.push({ tabId: tab.id, frameId: frame.frameId, active: Boolean(tab.active), lastAccessed: Number(tab.lastAccessed || 0), capture, parsed: parseTai888Capture(capture, new Date()) });
+        }
+      } catch {
+        if (detail.outcome !== 'noReply') frameScan.processingErrors++;
+      } finally {
+        frameScan[detail.outcome]++;
+        if (frameScan.details.length < 24) frameScan.details.push(detail);
       }
-      if (answer?.capture?.readerVersion !== VERSION) continue;
-      responded = responded || answer?.ok === true;
-      if (answer?.ok === true) for (const input of (Array.isArray(answer.capture.soccerLayouts) ? answer.capture.soccerLayouts : []).slice(0, 2)) {
-        const layout = sanitizeSoccerLayout(input);
-        if (layout) soccerLayouts.push({ tabId: tab.id, frameId: frame.frameId, ...layout });
-      }
-      for (const item of (Array.isArray(answer?.capture?.sectionDiagnostics) ? answer.capture.sectionDiagnostics : []).slice(0, 24)) {
-        if (!LEAGUES.includes(item?.league) || typeof item.label !== 'string' || !/^(?:聯盟|联盟)\s*[:：]?/.test(item.label)
-          || item.label.length > 100 || /[<>\u0000-\u001f]/.test(item.label)) continue;
-        sections.push({ tabId: tab.id, frameId: frame.frameId, league: item.league, label: item.label, accepted: item.accepted === true });
-      }
-      const rawCaptures = Array.isArray(answer?.capture?.captures) ? answer.capture.captures : answer?.capture ? [answer.capture] : [];
-      for (const rawCapture of rawCaptures) {
-        const capture = sanitizeCapture(rawCapture);
-        if (answer?.ok && capture.league && !capture.tables.length) emptyCaptures.push({ tabId: tab.id, frameId: frame.frameId, league: capture.league, diagnostics: capture.diagnostics });
-        if (answer?.ok && capture.league && capture.tables.length) candidates.push({ tabId: tab.id, frameId: frame.frameId, active: Boolean(tab.active), lastAccessed: Number(tab.lastAccessed || 0), capture, parsed: parseTai888Capture(capture, new Date()) });
-      }
-    } catch {}
+    }
     if (!responded) silentTabIds.push(tab.id);
   }
-  return { candidates, silentTabIds, sections, emptyCaptures, soccerLayouts };
+  frameScan.soccer = {};
+  for (const league of ['EPL', 'UCL']) {
+    const layouts = soccerLayouts.filter(layout => layout.league === league);
+    const observed = sections.filter(section => section.league === league);
+    frameScan.soccer[league] = { acceptedHeadings: observed.filter(section => section.accepted).length,
+      rejectedHeadings: observed.filter(section => !section.accepted).length, layouts: layouts.length };
+    for (const name of ['physical', 'geometry', 'cards']) {
+      const paths = layouts.map(layout => layout.paths[name]);
+      frameScan.soccer[league][name] = { markers: paths.filter(path => path.sawLeagueMarker).length,
+        tables: paths.reduce((sum, path) => sum + path.tableCount, 0),
+        issues: [...new Set(paths.flatMap(path => path.issues))] };
+    }
+  }
+  return { candidates, silentTabIds, sections, emptyCaptures, soccerLayouts, frameScan };
 }
 
 function diagnosticTableText(value, league) {
@@ -614,7 +656,7 @@ async function performSync(reason, preferredTabId) {
         await getDiagnosticOutbox().enqueue({ schema: DIAGNOSTIC_SCHEMA, reportId: crypto.randomUUID(),
           readerVersion: VERSION, extensionManifestVersion: extensionManifestVersion(),
           createdAt: new Date().toISOString(), autoEnabled: stored.autoEnabled !== false, syncTrigger: reason, tabCount: context.tabCount,
-          silentTabCount: context.silentTabCount, exceptionCode, leagues,
+          silentTabCount: context.silentTabCount, exceptionCode, leagues, frameScan: context.frameScan,
           seenCaptureDelivery:await getSeenOutbox().status() });
         await getDiagnosticOutbox().flush();
       }
@@ -636,6 +678,7 @@ async function performSyncAttempt(reason, preferredTabId, context) {
   let scan = await collectCandidates(tabs);
   if (scan.silentTabIds.length && await recoverTabs(tabs, scan.silentTabIds, { force: reason === 'manual' })) scan = await collectCandidates(tabs);
   context.silentTabCount = scan.silentTabIds.length;
+  context.frameScan = scan.frameScan;
   if (reason === 'manual' && scan.silentTabIds.length) {
     let reloaded = 0;
     for (const tabId of scan.silentTabIds) {

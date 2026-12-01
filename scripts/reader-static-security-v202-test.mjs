@@ -5,8 +5,8 @@ import vm from 'node:vm';
 const manifest = JSON.parse(fs.readFileSync('reader/manifest.json', 'utf8'));
 assert.equal(manifest.manifest_version, 3);
 assert.equal(manifest.name, 'Tai888 Reader');
-assert.equal(manifest.version, '2.1.65');
-assert.equal(manifest.version_name, '2.1.65 EPL-UCL');
+assert.equal(manifest.version, '2.1.66');
+assert.equal(manifest.version_name, '2.1.66 EPL-UCL');
 assert.deepEqual(
   [...manifest.permissions].sort(),
   ['alarms', 'storage', 'unlimitedStorage', 'webNavigation'].sort(),
@@ -112,4 +112,4 @@ assert.match(status, /requestIsAuthenticated\(request\)/, 'Reader status must ac
 assert.match(auth, /60 \* 60 \* 24 \* 30/, 'Reader token lifetime must be limited to 30 days');
 assert.match(ingest, /allRequiredWritesSucceeded|Runtime Cache/);
 
-console.log('Reader 2.1.65 static security audit: minimal permissions, verified live rescan, self-heal, single-frame board selection, no credential storage, signed device token and strict origins PASS');
+console.log('Reader 2.1.66 static security audit: minimal permissions, verified live rescan, self-heal, single-frame board selection, no credential storage, signed device token and strict origins PASS');
