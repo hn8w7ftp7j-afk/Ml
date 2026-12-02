@@ -177,6 +177,14 @@ function sanitizeFrameScan(scan) {
   return { ...counters, ...(hasBreakdown ? { noReplyBySource: countsFor(sourceCounts, FRAME_SOURCE_KINDS) } : {}),
     details, soccer };
 }
+function sanitizeForeground(input, tabCount) {
+  if (['OUTSIDE', 'UNKNOWN', 'CHANGED'].includes(input?.state)) return { state: input.state };
+  if (!Number.isSafeInteger(input?.tab) || input.tab < 1 || input.tab > tabCount) return null;
+  if (input.state === 'NO_REPLY') return { state: input.state, tab: input.tab };
+  const allowed = ['QUOTES', 'GAMES', 'HEADING', 'NOT_DETECTED'];
+  if (input.state !== 'SCANNED' || !['EPL', 'UCL'].every(league => allowed.includes(input.soccer?.[league]))) return null;
+  return { state: input.state, tab: input.tab, soccer: { EPL: input.soccer.EPL, UCL: input.soccer.UCL } };
+}
 export function sanitizeDiagnosticReport(input) {
   const created = typeof input?.createdAt === 'string' ? Date.parse(input.createdAt) : NaN;
   if (input?.schema !== DIAGNOSTIC_SCHEMA || !diagnosticIdValid(input?.reportId)
@@ -201,12 +209,13 @@ export function sanitizeDiagnosticReport(input) {
       })), ...(authority ? { authority } : {}), ...(conflictRecovery ? { conflictRecovery } : {}) };
   }
   const frameScan = sanitizeFrameScan(input.frameScan);
+  const foreground = input.syncTrigger === 'manual' ? sanitizeForeground(input.foreground, diagnosticCount(input.tabCount)) : null;
   const seenCaptureDelivery=sanitizeSeenCaptureDelivery(input.seenCaptureDelivery);
   return { ...identity,
     silentTabCount: diagnosticCount(input.silentTabCount), tabCount: diagnosticCount(input.tabCount),
     exceptionCode: input.exceptionCode ? diagnosticCode(input.exceptionCode) : '', leagues,
     ...(seenCaptureDelivery?{seenCaptureDelivery}:{}),
-    ...(frameScan ? { frameScan } : {}),
+    ...(frameScan ? { frameScan } : {}), ...(foreground ? { foreground } : {}),
     ...(typeof input.autoEnabled === 'boolean' ? { autoEnabled: input.autoEnabled } : {}),
     ...(['alarm', 'tab-loaded', 'mutation', 'frame-ready', 'paired', 'manual'].includes(input.syncTrigger)
       ? { syncTrigger: input.syncTrigger } : {}) };

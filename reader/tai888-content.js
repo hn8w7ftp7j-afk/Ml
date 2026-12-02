@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.67';
+  const READER_VERSION = '2.1.68';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -256,6 +256,46 @@
     };
   }
 
+  // A divider is one rendered label even when the SPA mixes inline elements
+  // and bare text. Reading its children as independent market cells can drop
+  // text or introduce spaces inside a competition name.
+  function soccerDividerText(element) {
+    if (!element || /^(BODY|HTML|FORM|INPUT|TEXTAREA|SELECT)$/i.test(element.tagName)) return '';
+    const source = element.textContent || '';
+    if (source.length > 320 || !/(?:英|歐|欧|EPL|UCL|Premier|Champions)/i.test(source)) return '';
+    const rendered = element.innerText?.trim() || '';
+    if (!rendered || rendered.length > 240 || /[\r\n\t]|\d{1,2}[/-]\d{1,2}|\d{1,2}:\d{2}|\d+\.\d/.test(rendered)) return '';
+    const registry = globalThis.Tai888LeagueRegistry;
+    const league = globalThis.Tai888SeenEvidence?.headingLeague({ text: rendered });
+    return league === 'EPL' || league === 'UCL' || registry?.excludedSoccerCompetition(rendered) ? rendered : '';
+  }
+
+  // undefined means an ordinary row. null suppresses an invisible divider
+  // or a nested fragment of a full label such as "英超" followed by "角球".
+  function scopedSoccerDivider(element) {
+    const label = soccerDividerText(element);
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      const owner = soccerDividerText(parent);
+      if (owner && owner !== label) return null;
+      if (!owner && !/^(SPAN|STRONG|B|I|EM|SMALL|FONT)$/i.test(parent.tagName)) break;
+    }
+    if (!label) {
+      const source = element.textContent?.trim();
+      if (source && source.length <= 240 && !element.innerText?.trim()
+        && ['EPL', 'UCL'].includes(globalThis.Tai888SeenEvidence?.headingLeague({ text: source }))) return null;
+      return undefined;
+    }
+    if (element.closest?.('form,input,textarea,select,[contenteditable="true"]')) return null;
+    const visibleLabel = node => node.checkVisibility
+      ? node.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true }) : visible(node);
+    if (!visibleLabel(element)) return null;
+    for (const node of element.querySelectorAll('*')) {
+      const fragment = node.textContent?.trim();
+      if (fragment && label.includes(fragment) && !visibleLabel(node)) return null;
+    }
+    return label;
+  }
+
   function hasExplicitMarketLock(element) {
     const text = clean(element?.innerText || element?.textContent || '');
     if (/(?:未開盤|未开盘|封盤|封盘|鎖盤|锁盘|暫停受注|暂停受注|🔒)/u.test(text)) return true;
@@ -303,6 +343,13 @@
 
   function rowRecord(element, order, { preserveSoccerCells = false } = {}) {
     if (!visible(element)) return null;
+    const divider = scopedSoccerDivider(element);
+    if (divider === null) return null;
+    if (divider) {
+      const { top, bottom, left, right } = element.getBoundingClientRect();
+      const cell = { text: divider, lines: [divider], rows: [{ text: divider, top, left }], top, bottom, left, right };
+      return { order, text: divider, cells: [cell], top, bottom, left, right, tag: element.tagName };
+    }
     let cells = rowCellElements(element).map(cellRecord)
       .filter(cell => cell.text && cell.right > cell.left);
     let text = clean(cells.map(cell => cell.text).join(' '));
@@ -410,6 +457,12 @@
     function rawRecord(element) {
       if (!visible(element) || /^(BODY|HTML|FORM|INPUT|TEXTAREA|SELECT|SCRIPT|STYLE)$/i.test(element.tagName)
         || element.closest?.('form,input,textarea,select,[contenteditable="true"]')) return null;
+      const divider = scopedSoccerDivider(element);
+      if (divider === null) return null;
+      if (divider) {
+        const { top, left, right } = element.getBoundingClientRect();
+        return { text: divider, cells: [{ pair: [divider], left, right }], top, left, right };
+      }
       let cells = [...element.children].filter(cell => visible(cell) && (/^(TD|TH)$/i.test(cell.tagName)
         || /^(cell|columnheader|rowheader)$/i.test(cell.getAttribute?.('role') || '')));
       if (!cells.length) cells = rowCellElements(element);
@@ -479,7 +532,8 @@
     for (const heading of queryAcrossRoots(openRoots(), 'div,span,h1,h2,h3,h4,p,strong,button')) {
       if (!visible(heading) || heading.closest?.('form,input,textarea,select,[contenteditable="true"]')) continue;
       const label = clean(heading.innerText || heading.textContent || '');
-      if (adapter.headingLeague({ text: label }) !== league) continue;
+      if (adapter.headingLeague({ text: label }) !== league
+        || (league === 'EPL' || league === 'UCL') && !scopedSoccerDivider(heading)) continue;
       for (let section = heading.parentElement; section && !/^(BODY|HTML|FORM)$/i.test(section.tagName); section = section.parentElement) {
         const value = clean(section.innerText || section.textContent || '');
         if (!/(?:讓分|让分|讓球|让球|大小|獨贏|独赢)/.test(value)
@@ -545,7 +599,7 @@
     for (const heading of queryAcrossRoots(openRoots(), 'div,span,h1,h2,h3,h4,p,strong,button')) {
       if (!visible(heading)) continue;
       const label=clean(heading.innerText||heading.textContent||'');
-      if(label.length>140||!globalThis.Tai888LeagueRegistry.standardMarker(label,league))continue;
+      if(label.length>140||!globalThis.Tai888LeagueRegistry.standardMarker(label,league)||!scopedSoccerDivider(heading))continue;
       let section=heading;
       for(let depth=0;section&&depth<8;depth++,section=section.parentElement){
         if(/^(BODY|HTML)$/i.test(section.tagName))break;
