@@ -25,8 +25,9 @@ jobs:
       - name: Verify soccer league headings and prices in Chromium
         run: |
           python -m pip install playwright==1.62.0
-          python -m playwright install --with-deps --only-shell chromium
+          python -m playwright install --with-deps chromium
           python scripts/reader-soccer-inline-heading-browser.py
+          python scripts/reader-installed-soccer-browser.py
   settlement-database:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -91,7 +92,7 @@ jobs:
           node scripts/reader-diagnostic-postgres-test.mjs --sql | docker exec -i "$POSTGRES_CONTAINER" psql -U postgres -d reader_diagnostics_test -v ON_ERROR_STOP=1
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

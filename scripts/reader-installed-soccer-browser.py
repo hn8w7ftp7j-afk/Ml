@@ -1,0 +1,87 @@
+"""Test the downloadable Reader ZIP as a real unpacked extension in full Chromium."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from playwright.sync_api import sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = runpy.run_path(str(ROOT / "scripts/reader-soccer-inline-heading-browser.py"))
+URL = FIXTURE["URL"]
+CAPTURE = """async url => {
+  const [tab] = await chrome.tabs.query({url});
+  if (!tab) throw Error('Reader could not see the fixture tab');
+  const options = {frameId: 0};
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      const ping = await chrome.tabs.sendMessage(tab.id, {type:'TAI888_READER_PING'}, options);
+      const reply = await chrome.tabs.sendMessage(tab.id, {type:'TAI888_CAPTURE_BASEBALL_TABLE'}, options);
+      return {ping, reply};
+    } catch (error) {
+      if (!String(error).includes('Receiving end does not exist') || attempt === 49) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium", help="Optional full Chromium executable with extension support")
+    args = parser.parse_args()
+    version = json.loads((ROOT / "reader/manifest.json").read_text())["version"]
+    archive = ROOT / f"public/downloads/Tai888-Reader-v{version}-EPL-UCL.zip"
+    digest = Path(str(archive) + ".sha256").read_text().split()[0]
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest, archive
+    with TemporaryDirectory() as temp, sync_playwright() as playwright:
+        extension = Path(temp) / "Tai888-Reader"
+        with ZipFile(archive) as package:
+            package.extractall(temp)
+        # The proxy also blocks network requests made by the extension worker,
+        # which are not necessarily intercepted by browser page routes.
+        context = playwright.chromium.launch_persistent_context(
+            str(Path(temp) / "profile"), channel="chromium", executable_path=args.chromium,
+            ignore_default_args=["--disable-extensions"],
+            args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}",
+                  "--disable-background-networking", "--proxy-server=http://127.0.0.1:9",
+                  "--host-resolver-rules=MAP * ~NOTFOUND"],
+        )
+        try:
+            worker = (context.service_workers or [None])[0] or context.wait_for_event("serviceworker", timeout=15000)
+            assert worker.url.startswith("chrome-extension://") and worker.url.endswith("/background.js"), worker.url
+            assert worker.evaluate("chrome.runtime.getManifest().version") == version
+            context.route("**/*", lambda route: route.abort())
+            label = FIXTURE["LABEL"]
+            cases = [
+                (label + "<span hidden>(45)</span>", True),
+                ("<b>聯盟：英格蘭超級聯賽</b><br>角球(2)", False),
+            ]
+            for heading, expected_game in cases:
+                with context.new_page() as page:
+                    page.route(URL, lambda route: route.fulfill(
+                        content_type="text/html; charset=utf-8", body=FIXTURE["market_board"](heading)))
+                    page.goto(URL)
+                    result = worker.evaluate(CAPTURE, URL)
+                    assert result["ping"]["ok"] and result["ping"]["readerVersion"] == version, result["ping"]
+                    assert result["reply"]["ok"], result["reply"]
+                    live = [item for item in result["reply"]["capture"]["captures"] if item["tables"]]
+                    if expected_game:
+                        assert [item["league"] for item in live] == ["EPL"] and live[0]["diagnostics"]["gameCount"] == 1, live
+                        table = live[0]["tables"][0]
+                        assert table["sectionTitle"] == label and len(table["rows"]) == 1, table
+                        quote = table["rows"][0]["cells"]
+                        assert quote[2]["pair"] == ["1.020", "1+50 0.840"] and quote[3]["pair"] == ["大3平 1.040", "小 0.800"], quote
+                    else:
+                        assert not live, live
+        finally:
+            context.close()
+    print(f"PASS installed ZIP {version}: manifest, service worker, content script, EPL prices and corner exclusion")
+
+
+if __name__ == "__main__":
+    main()
