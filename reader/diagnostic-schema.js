@@ -140,7 +140,8 @@ function sanitizeConflictRecovery(input, league) {
     refreshedTabCount: input.refreshedTabCount,
     ...(nba ? { attemptCount: input.attemptCount, maxAutomaticAttempts: input.maxAutomaticAttempts } : {}) };
 }
-// Only per-scan ordinal positions, known outcomes, counters and fixed issue codes cross devices.
+// Reports retain source categories only, never frame URLs, hosts or browser identifiers.
+const FRAME_SOURCE_KINDS = ['tai888', 'inherited', 'other', 'unknown'];
 function sanitizeFrameScan(scan) {
   if (!scan || !Array.isArray(scan.details)) return null;
   const countsFor = (object, keys) => Object.fromEntries(keys.map(key => [key, diagnosticCount(object?.[key])]));
@@ -148,6 +149,8 @@ function sanitizeFrameScan(scan) {
   const outcomes = ['replied', 'versionMismatch', 'noReply', 'rejected'];
   const details = scan.details.slice(0, 24).filter(item => outcomes.includes(item?.outcome)).map(item => ({
     ...countsFor(item, ['tab', 'frame']), outcome: item.outcome,
+    ...(['top', 'child'].includes(item.level) ? { level: item.level } : {}),
+    ...(FRAME_SOURCE_KINDS.includes(item.sourceKind) ? { sourceKind: item.sourceKind } : {}),
     ...(item.outcome === 'replied' && item.evidence ? { evidence: {
       rowModule: item.evidence.rowModule === true, tableModule: item.evidence.tableModule === true,
       cardModule: item.evidence.cardModule === true,
@@ -165,7 +168,14 @@ function sanitizeFrameScan(scan) {
       soccer[league][name] = { ...countsFor(path, ['markers', 'tables']), issues: [...new Set(issues)] };
     }
   }
-  return { ...counters, details, soccer };
+  // Older Readers do not classify frames. Only preserve a complete breakdown
+  // of this scan; omitted details beyond the per-report limit still count.
+  const sourceCounts = scan.noReplyBySource;
+  const hasBreakdown = scan.noReply === counters.noReply
+    && FRAME_SOURCE_KINDS.every(key => sourceCounts?.[key] === diagnosticCount(sourceCounts?.[key]))
+    && FRAME_SOURCE_KINDS.reduce((total, key) => total + sourceCounts[key], 0) === scan.noReply;
+  return { ...counters, ...(hasBreakdown ? { noReplyBySource: countsFor(sourceCounts, FRAME_SOURCE_KINDS) } : {}),
+    details, soccer };
 }
 export function sanitizeDiagnosticReport(input) {
   const created = typeof input?.createdAt === 'string' ? Date.parse(input.createdAt) : NaN;

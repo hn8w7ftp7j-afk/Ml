@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.66';
+const VERSION = '2.1.67';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -383,40 +383,67 @@ function wait(milliseconds) { return new Promise(resolve => setTimeout(resolve, 
 
 // A frozen renderer can keep the message port open without ever replying.
 // Ignore a late reply once the frame is recorded as unresponsive for this scan.
-async function messageFrame(tabId, frameId, type) {
+async function messageFrame(tabId, frameId, type, documentId) {
   let timer;
   try {
     return await Promise.race([
-      chrome.tabs.sendMessage(tabId, { type }, { frameId }),
+      chrome.tabs.sendMessage(tabId, { type }, documentId ? { documentId } : { frameId }),
       new Promise(resolve => { timer = setTimeout(() => resolve(null), 8_000); }),
     ]);
   } finally { clearTimeout(timer); }
 }
 
+function frameSourceKind(value) {
+  if (!value) return 'unknown';
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port
+      && (url.hostname === 'tai888.in' || url.hostname.endsWith('.tai888.in'))) return 'tai888';
+    if (['data:', 'blob:', 'filesystem:'].includes(url.protocol)
+      || (url.protocol === 'about:' && ['blank', 'srcdoc'].includes(url.pathname))) return 'inherited';
+    return 'other';
+  } catch { return 'unknown'; }
+}
+
 async function collectCandidates(tabs) {
   const candidates = [];
   const silentTabIds = [];
+  const partialTabs = [];
   const sections = [], emptyCaptures = [], soccerLayouts = [];
   const frameScan = { attempted: 0, replied: 0, versionMismatch: 0, noReply: 0, rejected: 0,
-    enumerationFailures: 0, processingErrors: 0, details: [] };
+    enumerationFailures: 0, processingErrors: 0, details: [],
+    noReplyBySource: { tai888: 0, inherited: 0, other: 0, unknown: 0 } };
   for (const [tabIndex, tab] of tabs.entries()) {
     let responded = false;
+    let emptyShell = false, sawRecords = false;
+    let topDocumentId;
+    const candidateStart = candidates.length;
+    const missingChildren = [];
     const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => {
       frameScan.enumerationFailures++;
       return [{ frameId: 0 }];
     });
     if (!frames?.length) frameScan.enumerationFailures++;
     for (const [frameIndex, frame] of (frames || []).entries()) {
-      const detail = { tab: tabIndex + 1, frame: frameIndex + 1, outcome: 'noReply' };
+      const level = frame.frameId === 0 ? 'top' : 'child';
+      const sourceKind = frameSourceKind(frame.url);
+      const detail = { tab: tabIndex + 1, frame: frameIndex + 1, level, sourceKind, outcome: 'noReply' };
       frameScan.attempted++;
       try {
-        const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_CAPTURE_BASEBALL_TABLE');
+        const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_CAPTURE_BASEBALL_TABLE', frame.documentId);
         if (answer) {
           if (answer.ok !== true) detail.outcome = 'rejected';
           else if (answer.capture?.readerVersion !== VERSION) detail.outcome = 'versionMismatch';
           else {
             detail.outcome = 'replied';
             const evidence = answer.capture.frameEvidence;
+            if (evidence?.rowModule === true) {
+              if (evidence.recordCount > 0) sawRecords = true;
+              if (level === 'top' && sourceKind === 'tai888' && evidence.recordCount === 0) {
+                emptyShell = true;
+                topDocumentId = frame.documentId;
+              }
+            }
             if (evidence) detail.evidence = {
               rowModule: evidence.rowModule === true, tableModule: evidence.tableModule === true,
               cardModule: evidence.cardModule === true,
@@ -462,10 +489,16 @@ async function collectCandidates(tabs) {
         if (detail.outcome !== 'noReply') frameScan.processingErrors++;
       } finally {
         frameScan[detail.outcome]++;
+        if (detail.outcome === 'noReply') {
+          frameScan.noReplyBySource[sourceKind]++;
+          if (level === 'child' && sourceKind === 'tai888') missingChildren.push(frame);
+        }
         if (frameScan.details.length < 24) frameScan.details.push(detail);
       }
     }
     if (!responded) silentTabIds.push(tab.id);
+    if (emptyShell && !sawRecords && candidates.length === candidateStart && missingChildren.length
+      && frameSourceKind(tab.url) === 'tai888') partialTabs.push({ tabId: tab.id, topDocumentId, missingChildren });
   }
   frameScan.soccer = {};
   for (const league of ['EPL', 'UCL']) {
@@ -480,7 +513,7 @@ async function collectCandidates(tabs) {
         issues: [...new Set(paths.flatMap(path => path.issues))] };
     }
   }
-  return { candidates, silentTabIds, sections, emptyCaptures, soccerLayouts, frameScan };
+  return { candidates, silentTabIds, partialTabs, sections, emptyCaptures, soccerLayouts, frameScan };
 }
 
 function diagnosticTableText(value, league) {
@@ -576,17 +609,24 @@ async function readerDiagnostics() {
       ...tableEvidence,
     };
   });
-  return { ok: true, report: { readerVersion: VERSION, extensionManifestVersion: extensionManifestVersion(), createdAt: new Date(now).toISOString(), silentTabIds: scan.silentTabIds, sections: scan.sections, emptyCaptures: scan.emptyCaptures, soccerLayouts: scan.soccerLayouts, boards, authority: diagnosticAuthority(scan.candidates, now) } };
+  return { ok: true, report: { readerVersion: VERSION, extensionManifestVersion: extensionManifestVersion(), createdAt: new Date(now).toISOString(), silentTabIds: scan.silentTabIds, frameScan: scan.frameScan, sections: scan.sections, emptyCaptures: scan.emptyCaptures, soccerLayouts: scan.soccerLayouts, boards, authority: diagnosticAuthority(scan.candidates, now) } };
 }
 
-async function recoverTabs(tabs, tabIds, { force = false } = {}) {
+async function recoverTabs(tabs, tabIds, { force = false, partialTabs = [] } = {}) {
   const targets = new Set(tabIds);
   let requested = false;
   for (const tab of tabs) {
-    if (!targets.has(tab.id)) continue;
+    const partial = partialTabs.find(item => item.tabId === tab.id);
+    if (!targets.has(tab.id) && !partial) continue;
     const last = Number(recoveryCooldownByTab.get(tab.id) || 0);
-    if (!force && Date.now() - last < RECOVERY_COOLDOWN_MS) continue;
+    if ((!force || partial) && Date.now() - last < RECOVERY_COOLDOWN_MS) continue;
     recoveryCooldownByTab.set(tab.id, Date.now());
+    if (partial) {
+      const replies = await Promise.all(partial.missingChildren.filter(frame => frame.documentId).map(frame =>
+        messageFrame(tab.id, frame.frameId, 'TAI888_READER_RECOVER', frame.documentId).catch(() => null)));
+      requested ||= replies.some(answer => answer?.ok && answer.capture?.readerVersion === VERSION);
+      continue;
+    }
     const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => [{ frameId: 0 }]);
     for (const frame of frames || []) try {
       const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_READER_RECOVER');
@@ -676,12 +716,14 @@ async function performSyncAttempt(reason, preferredTabId, context) {
     return { ok: false, message };
   }
   let scan = await collectCandidates(tabs);
-  if (scan.silentTabIds.length && await recoverTabs(tabs, scan.silentTabIds, { force: reason === 'manual' })) scan = await collectCandidates(tabs);
+  if ((scan.silentTabIds.length || scan.partialTabs?.length) && await recoverTabs(tabs, scan.silentTabIds,
+    { force: reason === 'manual', partialTabs: scan.partialTabs })) scan = await collectCandidates(tabs);
   context.silentTabCount = scan.silentTabIds.length;
   context.frameScan = scan.frameScan;
   if (reason === 'manual' && scan.silentTabIds.length) {
     let reloaded = 0;
     for (const tabId of scan.silentTabIds) {
+      if (preferredTabId != null && tabId !== preferredTabId) continue;
       try { await chrome.tabs.reload(tabId); reloaded += 1; } catch {}
     }
     if (reloaded && !scan.candidates.length) {
@@ -698,11 +740,13 @@ async function performSyncAttempt(reason, preferredTabId, context) {
       const disconnected = scan.silentTabIds.length > 0;
       const empty = scan.emptyCaptures.some(item => item.league === league);
       const rejected = scan.sections.find(item => item.league === league && !item.accepted);
+      const partial = scan.partialTabs?.length && ['EPL', 'UCL'].includes(league);
       statuses[league] = { ok: false, state: empty || rejected ? 'error' : disconnected ? 'disconnected' : 'missing', league,
         diagnosticCode: empty ? 'no-parsed-games' : rejected ? 'no-board-table' : '',
         message: empty ? `${LABELS[league]}已偵測到聯盟標題，但無法組成賽事列；診斷將自動回傳，不代表未開盤`
           : rejected ? `${LABELS[league]}已看到盤面，但區段未通過辨識；診斷將自動回傳`
           : disconnected ? `${LABELS[league]} Reader 未連線，無法連上頁面讀取程式；請按「修復讀取」或在該分頁按 F5`
+          : partial ? `尚未讀到${LABELS[league]}；有 Tai888 子框架未回應，可在顯示該聯盟的分頁按「修復讀取」。`
           : `未偵測到${LABELS[league]}標準盤；請確認該聯盟分頁已開啟（不能據此判定未開盤）`, readerVersion: VERSION };
       context.leagues[league] = scan.emptyCaptures.filter(item => item.league === league).map(item => ({ diagnostics: item.diagnostics, parsedGameCount: 0, issues: ['no-parsed-games'] }));
       continue;
@@ -830,18 +874,32 @@ async function performSyncAttempt(reason, preferredTabId, context) {
 }
 async function readerStatus() { const stored = await chrome.storage.local.get(['readerToken', 'deviceId', 'autoEnabled', 'readerStatuses', 'pairError', 'pairedAt', 'diagnosticDelivery', 'marketArchiveDelivery']); return { ok: true, paired: Boolean(stored.readerToken), deviceId: stored.deviceId || null, autoEnabled: stored.autoEnabled !== false, pairedAt: stored.pairedAt || null, statuses: stored.readerStatuses || {}, diagnosticDelivery: stored.diagnosticDelivery || null, marketArchiveDelivery: stored.marketArchiveDelivery || null,seenCaptureDelivery:await getSeenOutbox().status(), error: stored.pairError || '', readerVersion: VERSION }; }
 
-// A missing content script cannot receive RECOVER. Reload only after the user
-// explicitly clicks repair, only on allowlisted tabs that did not respond.
+// A missing listener cannot acknowledge RECOVER. Only the explicit repair
+// action may reload a partially responsive tab, and only while it is selected.
+const repairTabQuery = { active: true, lastFocusedWindow: true, url: PATTERNS };
+let lastRepairReload = {};
 async function repairReader() {
   if (running) await running.catch(() => {});
-  const tabs = await chrome.tabs.query({ url: PATTERNS });
-  const scan = await collectCandidates(tabs);
-  const failed = [];
-  let reloaded = 0;
-  for (const tabId of scan.silentTabIds) {
-    try { await chrome.tabs.reload(tabId); reloaded += 1; }
-    catch { failed.push(tabId); }
+  const [tab] = await chrome.tabs.query(repairTabQuery);
+  if (!tab || frameSourceKind(tab.url) !== 'tai888') return { ok: false, message: '請在要修復的 Tai888 盤口分頁開啟 Reader。' };
+  const scan = await collectCandidates([tab]);
+  const partial = scan.partialTabs[0];
+  if (!partial && !scan.silentTabIds.length) return syncNow('manual', tab.id);
+  if (partial) {
+    const live = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+    const sameShell = partial.topDocumentId && live?.some(frame => frame.frameId === 0 && frame.documentId === partial.topDocumentId
+      && frameSourceKind(frame.url) === 'tai888');
+    const sameChild = live?.some(frame => frame.documentId && frameSourceKind(frame.url) === 'tai888'
+      && partial.missingChildren.some(child => child.frameId === frame.frameId && child.documentId === frame.documentId));
+    if (!sameShell || !sameChild) return { ok: false, message: '無法確認原分頁框架，請等畫面載入後再同步。' };
   }
-  if (reloaded) return { ok: failed.length === 0, message: `已重新整理 ${reloaded} 個未連線分頁，載入完成後請按「立即同步」。${failed.length ? '部分分頁無法重新整理，請手動按 F5。' : ''}` };
-  return syncNow('manual');
+  const [current] = await chrome.tabs.query(repairTabQuery);
+  if (current?.id !== tab.id || current.url !== tab.url) return { ok: false, message: '盤口分頁已切換，請在目前要修復的分頁再按一次。' };
+  if (lastRepairReload.tabId === tab.id && Date.now() - lastRepairReload.at < RECOVERY_COOLDOWN_MS) {
+    return { ok: true, message: '已要求重新整理這個分頁，請等待盤面載入後再同步。' };
+  }
+  lastRepairReload = { tabId: tab.id, at: Date.now() };
+  try { await chrome.tabs.reload(tab.id); }
+  catch { lastRepairReload = {}; return { ok: false, message: '這個盤口分頁無法重新整理，請在原分頁按 F5。' }; }
+  return { ok: true, message: '已重新整理目前的盤口分頁，載入完成後會再讀取。' };
 }
