@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.67';
+const VERSION = '2.1.68';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -156,7 +156,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     getSeenOutbox().failure(message.code,'capture',message.evidence).then(()=>reply({ok:true})).catch(()=>reply({ok:false}));return true;
   }
   if (message?.type === 'PAIR_READER') { pair(message.password, message.deviceName).then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
-  if (message?.type === 'SYNC_NOW') { syncNow('manual').then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
+  if (message?.type === 'SYNC_NOW') { syncFromPopup().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'GET_READER_STATUS') { readerStatus().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'GET_READER_DIAGNOSTICS') { readerDiagnostics().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'REPAIR_READER') { repairReader().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
@@ -405,6 +405,39 @@ function frameSourceKind(value) {
   } catch { return 'unknown'; }
 }
 
+// Match only an already permitted top-level page. The foreground observation
+// is independent of authority selection, freshness, and upload receipts.
+async function focusedReaderTabId() {
+  try {
+    const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true, url: PATTERNS });
+    if (!tabs.length) return null;
+    if (tabs.length === 1 && tabs[0].active === true && Number.isInteger(tabs[0].id)
+      && frameSourceKind(tabs[0].url) === 'tai888') return tabs[0].id;
+  } catch {}
+  return undefined;
+}
+
+function describeForegroundScan(before, after, tabs, scan) {
+  if (before === undefined || after === undefined) return { state: 'UNKNOWN' };
+  if (before !== after) return { state: 'CHANGED' };
+  if (before === null) return { state: 'OUTSIDE' };
+  const index = tabs.findIndex(tab => tab.id === before);
+  if (index < 0 || !scan) return { state: 'UNKNOWN' };
+  const tab = index + 1; // Per-scan ordinal, never a browser ID.
+  if (scan.silentTabIds.includes(before)) return { state: 'NO_REPLY', tab };
+  const soccer = {};
+  for (const league of ['EPL', 'UCL']) {
+    const own = scan.candidates.filter(item => item.tabId === before && item.parsed.league === league);
+    const games = own.flatMap(item => item.parsed.games || []);
+    const heading = own.length || [...(scan.emptyCaptures || []), ...(scan.sections || []), ...(scan.soccerLayouts || [])]
+      .some(item => item.tabId === before && item.league === league);
+    if (games.some(game => game.markets?.length)) soccer[league] = 'QUOTES';
+    else if (games.length) soccer[league] = 'GAMES';
+    else soccer[league] = heading ? 'HEADING' : 'NOT_DETECTED';
+  }
+  return { state: 'SCANNED', tab, soccer };
+}
+
 async function collectCandidates(tabs) {
   const candidates = [];
   const silentTabIds = [];
@@ -646,33 +679,47 @@ async function pair(password, deviceName) {
   await ensureAlarm();
   try { return { ok: true, paired: true, syncOk: true, message: data.message, sync: await syncNow('paired') }; } catch (error) { return { ok: true, paired: true, syncOk: false, message: `配對完成，但首次讀盤未成功：${error.message}` }; }
 }
-async function syncNow(reason, preferredTabId = null) {
+async function syncFromPopup() {
+  // A manual request may wait behind a heartbeat. Bind the eventual scan to
+  // the page that opened the popup without changing market-source priority.
+  return syncNow('manual', null, { id: await focusedReaderTabId() });
+}
+
+async function syncNow(reason, preferredTabId = null, foregroundRequest) {
   if (running) {
     if (!pendingRerun) {
       let resolve;
       const result = new Promise(done => { resolve = done; });
-      pendingRerun = { reason, preferredTabId, result, resolve };
+      pendingRerun = { reason, preferredTabId, foregroundRequest, result, resolve };
     } else if (reason === 'manual' || pendingRerun.reason !== 'manual') {
+      if (foregroundRequest) {
+        const previous = pendingRerun.foregroundRequest;
+        pendingRerun.foregroundRequest = previous && (previous.changed || previous.id !== foregroundRequest.id)
+          ? { changed: true } : foregroundRequest;
+      }
       pendingRerun.reason = reason;
       if (reason === 'manual' || preferredTabId != null) pendingRerun.preferredTabId = preferredTabId;
     }
     return pendingRerun.result;
   }
-  running = performSync(reason, preferredTabId).finally(() => {
+  running = performSync(reason, preferredTabId, foregroundRequest).finally(() => {
     running = null;
     if (pendingRerun) {
       const next = pendingRerun;
       pendingRerun = null;
-      next.resolve(syncNow(next.reason, next.preferredTabId));
+      next.resolve(syncNow(next.reason, next.preferredTabId, next.foregroundRequest));
     }
   });
   return running;
 }
 
-async function performSync(reason, preferredTabId) {
+async function performSync(reason, preferredTabId, foregroundRequest) {
   const context = { tabCount: 0, silentTabCount: 0, leagues: {}, authority: {} };
   let exceptionCode = '';
-  try { return await performSyncAttempt(reason, preferredTabId, context); }
+  try {
+    const result = await performSyncAttempt(reason, preferredTabId, context, foregroundRequest);
+    return context.foreground ? { ...result, foreground: context.foreground } : result;
+  }
   catch (error) { exceptionCode = syncExceptionCode(error); throw error; }
   finally {
     // The historical outbox does not need any open source tab. Its endpoint
@@ -696,7 +743,7 @@ async function performSync(reason, preferredTabId) {
         await getDiagnosticOutbox().enqueue({ schema: DIAGNOSTIC_SCHEMA, reportId: crypto.randomUUID(),
           readerVersion: VERSION, extensionManifestVersion: extensionManifestVersion(),
           createdAt: new Date().toISOString(), autoEnabled: stored.autoEnabled !== false, syncTrigger: reason, tabCount: context.tabCount,
-          silentTabCount: context.silentTabCount, exceptionCode, leagues, frameScan: context.frameScan,
+          silentTabCount: context.silentTabCount, exceptionCode, leagues, frameScan: context.frameScan, foreground: context.foreground,
           seenCaptureDelivery:await getSeenOutbox().status() });
         await getDiagnosticOutbox().flush();
       }
@@ -704,13 +751,17 @@ async function performSync(reason, preferredTabId) {
   }
 }
 
-async function performSyncAttempt(reason, preferredTabId, context) {
+async function performSyncAttempt(reason, preferredTabId, context, foregroundRequest) {
   const stored = await chrome.storage.local.get(['readerToken', 'deviceId', 'autoEnabled', 'readerStatuses', 'lastSuccessfulPayloadHashes', 'lastSuccessfulSyncAts']);
   if (!stored.readerToken) throw new Error('尚未配對，請先輸入一次 Reader 配對密碼。');
   if (reason !== 'manual' && stored.autoEnabled === false) { context.skipped = true; return { ok: true, skipped: true, message: '自動同步已關閉' }; }
   const tabs = [...new Map((await chrome.tabs.query({ url: PATTERNS })).map(tab => [tab.id, tab])).values()];
+  const manual = reason === 'manual';
+  const focusedBefore = manual ? await focusedReaderTabId() : undefined;
+  const focusChanged = foregroundRequest && (foregroundRequest.changed || foregroundRequest.id !== focusedBefore);
   context.tabCount = tabs.length;
   if (!tabs.length) {
+    if (manual) context.foreground = focusChanged ? { state: 'CHANGED' } : describeForegroundScan(focusedBefore, focusedBefore, tabs, null);
     const message = '找不到 Tai888 分頁，請確認網站存取權限，並開啟 tai888.in 的「讓分＆大小」頁。';
     await chrome.storage.local.set({ readerStatuses: Object.fromEntries(LEAGUES.map(league => [league, { ok: false, state: 'missing', league, message, readerVersion: VERSION }])) });
     return { ok: false, message };
@@ -718,6 +769,7 @@ async function performSyncAttempt(reason, preferredTabId, context) {
   let scan = await collectCandidates(tabs);
   if ((scan.silentTabIds.length || scan.partialTabs?.length) && await recoverTabs(tabs, scan.silentTabIds,
     { force: reason === 'manual', partialTabs: scan.partialTabs })) scan = await collectCandidates(tabs);
+  if (manual) context.foreground = focusChanged ? { state: 'CHANGED' } : describeForegroundScan(focusedBefore, await focusedReaderTabId(), tabs, scan);
   context.silentTabCount = scan.silentTabIds.length;
   context.frameScan = scan.frameScan;
   if (reason === 'manual' && scan.silentTabIds.length) {
@@ -870,7 +922,7 @@ async function performSyncAttempt(reason, preferredTabId, context) {
   }
   await chrome.storage.local.set({ readerStatuses: statuses, lastSuccessfulPayloadHashes: hashes, lastSuccessfulSyncAts: times, pairError: '' });
   const successes = LEAGUES.filter(league => statuses[league]?.ok === true && statuses[league]?.state === 'synced').length;
-  return { ok: successes > 0, results, message: `各聯盟檢查完成｜${successes} 個分頁同步成功` };
+  return { ok: successes > 0, results, message: `全部分頁共同步 ${successes} 個聯盟` };
 }
 async function readerStatus() { const stored = await chrome.storage.local.get(['readerToken', 'deviceId', 'autoEnabled', 'readerStatuses', 'pairError', 'pairedAt', 'diagnosticDelivery', 'marketArchiveDelivery']); return { ok: true, paired: Boolean(stored.readerToken), deviceId: stored.deviceId || null, autoEnabled: stored.autoEnabled !== false, pairedAt: stored.pairedAt || null, statuses: stored.readerStatuses || {}, diagnosticDelivery: stored.diagnosticDelivery || null, marketArchiveDelivery: stored.marketArchiveDelivery || null,seenCaptureDelivery:await getSeenOutbox().status(), error: stored.pairError || '', readerVersion: VERSION }; }
 

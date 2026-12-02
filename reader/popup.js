@@ -43,7 +43,7 @@ pairButton.addEventListener('click', async () => {
 });
 syncButton.addEventListener('click', async () => {
   syncButton.disabled = true; syncButton.textContent = '正在檢查各聯盟…'; show('依聯盟分開讀取，不會互相覆蓋。');
-  try { const result = await send({ type: 'SYNC_NOW' }); await refresh(); show(result?.message || '檢查完成', result?.ok ? 'ok' : 'error'); }
+  try { const result = await send({ type: 'SYNC_NOW' }); await refresh(); showSyncResult(result); }
   catch (error) { show(error.message, 'error'); } finally { syncButton.disabled = false; syncButton.textContent = '立即同步'; }
 });
 autoToggle.addEventListener('change', async () => {
@@ -130,6 +130,22 @@ async function refresh() {
   renderDiagnosticDelivery(result.diagnosticDelivery);
 }
 function age(value) { if (!value) return '尚未同步'; const seconds = Math.floor((Date.now() - value) / 1000); return seconds < 60 ? `${seconds}秒前` : `${Math.floor(seconds / 60)}分鐘前`; }
+function showSyncResult(result) {
+  const summary = result?.message || result?.error || '偵測未完成';
+  const foreground = result?.foreground;
+  if (!foreground) return show(summary, result?.ok ? 'ok' : 'error');
+  let detail;
+  if (foreground.state === 'SCANNED') {
+    const labels = { QUOTES: '讀到盤口', GAMES: '讀到賽事，無價格', HEADING: '只讀到標題', NOT_DETECTED: '未辨識到' };
+    detail = `目前分頁：英超${labels[foreground.soccer.EPL]}，歐冠${labels[foreground.soccer.UCL]}`;
+  } else {
+    detail = { OUTSIDE: '目前分頁不在 Reader 可讀的 Tai888 分頁內',
+      NO_REPLY: '目前 Tai888 分頁沒有回應，頁內盤口未確認',
+      CHANGED: '掃描期間已切換分頁，目前頁面的盤口未確認',
+      UNKNOWN: '無法確認目前分頁的讀取結果' }[foreground.state];
+  }
+  show(`${detail}。${summary}`, result.ok ? '' : 'error');
+}
 function show(value, type = '') { message.textContent = value; message.className = `message ${type}`.trim(); }
 async function initialize() {
   await refresh();
@@ -137,7 +153,7 @@ async function initialize() {
     show('正在偵測 Tai888 分頁…');
     const result = await send({ type: 'SYNC_NOW' });
     await refresh();
-    show(result.message || result.error || '偵測未完成', result.ok ? 'ok' : 'error');
+    showSyncResult(result);
   } else if (!statusPanel.classList.contains('hidden')) show('自動同步已暫停，可按立即同步手動偵測。');
 }
 chrome.storage.onChanged.addListener((changes, area) => {
