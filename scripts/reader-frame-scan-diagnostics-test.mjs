@@ -30,7 +30,13 @@ const worker = vm.createContext({
     runtime: { onInstalled: listener, onStartup: listener, onMessage: listener }, alarms: { onAlarm: listener },
     webNavigation: { async getAllFrames({ tabId }) {
       if (tabId === 80246) throw Error(privateText);
-      return [0, 80241, 80242, 80243, 80244].map(frameId => ({ frameId }));
+      return [
+        { frameId: 0, parentFrameId: -1, url: 'https://tai888.in/' },
+        { frameId: 80241, parentFrameId: 0, url: 'https://tai888.in/' },
+        { frameId: 80242, parentFrameId: 0, url: 'https://example.invalid/' },
+        { frameId: 80243, parentFrameId: 0, url: 'https://odds.tai888.in/' + privateText },
+        { frameId: 80244, parentFrameId: 0, url: 'about:srcdoc' },
+      ];
     } },
     tabs: { onUpdated: listener, async sendMessage(tabId, message, { frameId }) {
       assert.equal(message.type, 'TAI888_CAPTURE_BASEBALL_TABLE');
@@ -67,6 +73,10 @@ assert.equal(frameScan.soccer.UCL.layouts, 0);
 
 const report = { schema: DIAGNOSTIC_SCHEMA, createdAt: new Date().toISOString(), readerVersion, reportId: randomUUID(), syncTrigger: 'alarm' };
 assert.equal(Object.hasOwn(sanitizeDiagnosticReport(report), 'frameScan'), false);
+const oldScan = { noReply: 1, details: [{ tab: 1, frame: 2, outcome: 'noReply' }] };
+const previous = sanitizeDiagnosticReport({ ...report, readerVersion: '2.1.66', frameScan: oldScan }).frameScan;
+assert.deepEqual(previous.details, oldScan.details);
+assert.equal(Object.hasOwn(previous, 'noReplyBySource'), false);
 const stored = { readerToken: 'fixture', deviceId: 'test' };
 let persisted;
 const storage = { async get() { return structuredClone(stored); }, async set(updates) { Object.assign(stored, updates); } };
@@ -77,14 +87,34 @@ const outbox = createDiagnosticOutbox({ storage, async upload(input) {
 frameScan.details[0].url = privateText;
 frameScan.details[0].evidence.body = privateText;
 frameScan.soccer.EPL.geometry.issues.push(privateText);
-await outbox.enqueue({ ...report, frameScan });
+const measured = { tai888: 1, inherited: 1, other: 0, unknown: 0 };
+assert.deepEqual({ ...frameScan.noReplyBySource }, measured);
+assert.equal(frameScan.details[0].level, 'top');
+assert.equal(frameScan.details[4].sourceKind, 'inherited');
+const classified = structuredClone(frameScan);
+classified.noReplyBySource[privateText] = 20;
+classified.details[1].level = privateText;
+classified.details[1].sourceKind = privateText;
+await outbox.enqueue({ ...report, frameScan: classified });
 await outbox.flush();
 assert.equal(stored.diagnosticDelivery.state, 'sent');
 assert.equal(persisted.frameScan.replied, 2);
 assert.equal(persisted.frameScan.soccer.EPL.geometry.markers, 1);
+assert.deepEqual(persisted.frameScan.noReplyBySource, measured);
+assert.deepEqual(persisted.frameScan.details.map(({ level, sourceKind }) => [level, sourceKind]),
+  [['top', 'tai888'], [undefined, undefined], ['child', 'other'], ['child', 'tai888'],
+    ['child', 'inherited'], ['top', 'unknown']]);
 assert.ok(!JSON.stringify(persisted.frameScan).includes(privateText));
 assert.ok(!JSON.stringify(persisted.frameScan).includes('8024'));
-const bounded = sanitizeDiagnosticReport({ ...report, frameScan: { ...frameScan, details: Array(60).fill(frameScan.details[0]) } });
+const bounded = sanitizeDiagnosticReport({ ...report, frameScan: { attempted: 60, noReply: 60,
+  noReplyBySource: { tai888: 24, inherited: 0, other: 36, unknown: 0 },
+  details: Array.from({ length: 60 }, (_, i) => ({ tab: 1, frame: i + 1, level: 'child',
+    outcome: 'noReply', sourceKind: i < 24 ? 'tai888' : 'other' })) } });
 assert.equal(bounded.frameScan.details.length, 24);
+assert.equal(bounded.frameScan.noReplyBySource.other, 36);
+for (const invalid of [{ tai888: -1, inherited: 3, other: 0, unknown: 0 }, { ...measured, unknown: 2 }, {}]) {
+  const clean = sanitizeDiagnosticReport({ ...report, frameScan: { ...classified, noReplyBySource: invalid } });
+  assert.equal(Object.hasOwn(clean.frameScan, 'noReplyBySource'), false);
+}
 assert.equal(Object.hasOwn(sanitizeDiagnosticReport({ ...report, frameScan, syncTrigger: 'auto-setting', autoEnabled: true }), 'frameScan'), false);
 console.log('Reader automatic frame scan coverage and privacy regression passed');
