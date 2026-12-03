@@ -178,6 +178,63 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
     assert.doesNotMatch(render({...props, historicalPrediction: {...archive,...bad}}), /歷史賽前預測/);
   }
 }
+
+// The list of earlier prices can contain a perfectly valid prediction for
+// another observation. Only the matching stale card may carry that score.
+if (!producerOnly) for (const [league, period, slot] of [['epl', 'FT', 'TOTAL_OVER'], ['ucl', 'HT', 'HANDICAP_AWAY']]) {
+  const { game, result } = marketFixture(league, period, slot, 'repeated-quote');
+  const direction = result.directions[0], quote = direction.quotes[0];
+  const observedAt = new Date(now - 180000).toISOString();
+  const savedPrice = { key: quote.key, kind: quote.kind, side: quote.side, line: quote.line,
+    lineSide: quote.lineSide, period, water: quote.water, label: '合成原盤', observedAt, calculatedAt: observedAt,
+    S: 8.9, W: .12, R: .08 };
+  const archive = { status: 'HISTORICAL_PREDICTION', league, gameId: game.id, date: game.date,
+    startTime: game.startTime, homeId: game.home.sourceId, awayId: game.away.sourceId,
+    neutralSite: false, eligible: false, executable: false, revision: sha('f'), observedAt, quotes: [savedPrice] };
+  const props = { game, result, directions: result.directions, historicalPrediction: archive, now };
+  const render = input => renderToStaticMarkup(marketContext.SoccerMarketDirections(input));
+  const scores = html => Array.from(html.matchAll(/class="soccerQuoteScore [^"]+" aria-label="([^"]+)"/g), m => m[1]);
+  const unavailable = '尚未產生 S 分數';
+  assert.deepEqual(scores(render(props)), ['預測 S 8.0'], 'a scored current quote keeps its own score');
+
+  const live = structuredClone(quote);
+  quote.provenance.observedAt = observedAt;
+  quote.predictionScore = { status: 'PREDICTION_SCORE_UNAVAILABLE', reason: 'SOCCER_SCORE_READER_TIME_INVALID' };
+  const untouched = JSON.stringify(props);
+  const expired = render(props);
+  assert.deepEqual(scores(expired), ['歷史預測 S 8.9'], 'the same original price at the 3-minute cutoff shows its archive score');
+  assert.match(expired, /<span>歷史預測 S<\/span><strong>8\.9<\/strong>/);
+  assert.equal(JSON.stringify(props), untouched);
+  assert.equal(rank({ game, result, now }).entries.length, 0);
+  for (const [field, change] of Object.entries({
+    key: sha('7'), period: period === 'FT' ? 'HT' : 'FT', kind: quote.kind === 'TOTAL' ? 'HANDICAP' : 'TOTAL',
+    side: quote.side === 'over' ? 'under' : 'home', line: '3.5', water: .78,
+    observedAt: new Date(now - 180001).toISOString(), ...(quote.kind === 'HANDICAP' ? { lineSide: 'home' } : {}),
+  })) {
+    const other = { ...archive, quotes: [{ ...savedPrice, [field]: change }] };
+    assert.deepEqual(scores(render({ ...props, historicalPrediction: other })), [unavailable], `another ${field} cannot supply the card's score`);
+  }
+  for (const other of [{ ...archive, gameId: 'soccer:epl:999' }, { ...archive, revision: result.revision },
+    { ...archive, quotes: [savedPrice, { ...savedPrice, S: 8.0, W: .0435, R: .024 }] }]) {
+    assert.deepEqual(scores(render({ ...props, historicalPrediction: other })), [unavailable]);
+  }
+  assert.deepEqual(scores(render({ ...props, directions: [], unassignedQuotes: [quote] })), [unavailable]);
+  const wrongSlot = { ...direction, direction: slot === 'TOTAL_OVER' ? 'TOTAL_UNDER' : 'HANDICAP_HOME' };
+  assert.deepEqual(scores(render({ ...props, directions: [wrongSlot] })), [unavailable]);
+  quote.sourceQuoteKey = sha('7');
+  assert.deepEqual(scores(render(props)), [unavailable], 'a different source quote cannot borrow the archive score');
+  quote.sourceQuoteKey = quote.key;
+
+  result.analysisCutoff = new Date(now - 1).toISOString();
+  assert.deepEqual(scores(render(props)), [unavailable], 'a quote under 3 minutes old at calculation cannot borrow a score');
+  result.analysisCutoff = at;
+  quote.predictionScore.reason = 'SOCCER_SCORE_READER_QUOTE_HASH_MISMATCH';
+  assert.deepEqual(scores(render(props)), [unavailable], 'an integrity failure cannot borrow the historical score');
+  quote.predictionScore.reason = 'SOCCER_SCORE_READER_TIME_INVALID';
+  direction.quotes.push(live);
+  assert.deepEqual(scores(render(props)), ['歷史預測 S 8.9', '預測 S 8.0'],
+    'a new observation of the same key retains its own score alongside an expired observation');
+}
 const rankingSource = fs.readFileSync('app/soccer/workspace.js', 'utf8').replace(/^import .*?;\n/gm, '').replace(/export default function|export function/g, 'function');
 const rankingCode = await transform(rankingSource, { filename: 'prediction-ranking.jsx', jsc: { parser: { syntax: 'ecmascript', jsx: true }, transform: { react: { runtime: 'classic' } } } });
 let stateIndex = 0, rankingView = 'ranking';
