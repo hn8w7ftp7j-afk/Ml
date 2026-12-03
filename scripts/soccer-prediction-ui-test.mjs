@@ -11,6 +11,8 @@ import { soccerScoringReadiness, soccerQuoteScoringBlockers } from '../lib/socce
 import { buildSoccerRanking, SOCCER_RANK_MARKETS } from '../lib/soccer/ranking.js';
 import { soccerHighScoreCandidates, summarizeSoccerHighScoreBets } from '../lib/soccer/league-bet-status.js';
 import { soccerQuoteIdentity } from '../lib/soccer/candidate-qualification.js';
+import { soccerRecordKey } from '../lib/soccer/manual-record.js';
+import { soccerReaderIdentityVerified } from '../lib/soccer/reader-identity-proof.js';
 import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
 import { soccerMatchCard } from '../lib/soccer/match-card-transport.js';
 import { candidateFixture } from './helpers/soccer-candidate-fixture.mjs';
@@ -237,10 +239,25 @@ if (!producerOnly) for (const [league, period, slot] of [['epl', 'FT', 'TOTAL_OV
 }
 const rankingSource = fs.readFileSync('app/soccer/workspace.js', 'utf8').replace(/^import .*?;\n/gm, '').replace(/export default function|export function/g, 'function');
 const rankingCode = await transform(rankingSource, { filename: 'prediction-ranking.jsx', jsc: { parser: { syntax: 'ecmascript', jsx: true }, transform: { react: { runtime: 'classic' } } } });
+// Capture the shipped button's handler during React rendering. The only test
+// double in the click path is the ledger, so clicks cannot change real records.
+const recordSource = fs.readFileSync('app/soccer/bet-records.js', 'utf8').replace(/^import .*?;\n/gm, '').replace(/export function/g, 'function');
+const recordCode = await transform(recordSource, { filename: 'ranking-records.jsx', jsc: { parser: { syntax: 'ecmascript', jsx: true }, transform: { react: { runtime: 'classic' } } } });
+const recordButtons = [], requests = [];
+const ledger = {status:'ready', records:[], pending:new Set(), mutate:(body, key) => requests.push({body, key})};
+const recordReact = {...React, createElement(type, props, ...children) {
+  if (type === 'button') recordButtons.push(props);
+  return React.createElement(type, props, ...children);
+}};
+const recordContext = vm.createContext({React:recordReact, Date, createContext:React.createContext,
+  useContext:React.useContext, soccerReaderIdentityVerified, soccerRecordKey});
+vm.runInContext(recordCode.code, recordContext);
+const recordLedger = vm.runInContext('Ledger', recordContext);
 let stateIndex = 0, rankingView = 'ranking';
 const rankingContext = vm.createContext({ React, Date, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel,
   useState: initial => [stateIndex++ === 0 ? rankingView : initial, () => {}],
-  SoccerRecordButtonGroup:({children})=>children,SoccerRecordButton: () => React.createElement('button', null, '紀錄實際下注') });
+  SoccerRecordButtonGroup:({children})=>children, SoccerRecordButton: props => React.createElement(recordLedger.Provider,
+    {value:ledger}, React.createElement(recordContext.SoccerRecordButton, props)) });
 vm.runInContext(rankingCode.code, rankingContext);
 const analysisSource = fs.readFileSync('app/soccer/analysis-panel.js', 'utf8').replace(/^import .*?;\n/gm, '').replace(/export default function|export function/g, 'function');
 const analysisCode = await transform(analysisSource, { filename: 'prediction-analysis.jsx', jsc: { parser: { syntax: 'ecmascript', jsx: true }, transform: { react: { runtime: 'classic' } } } });
@@ -273,8 +290,8 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
 
 }
 
-// An expired original price may be reviewed, but must never flow into the
-// current list, current count, reminder or record controls.
+// Recording an already placed bet against its original revision must leave
+// the current ranking, current count, and high-score reminder unaffected.
 if (!producerOnly) for (const league of ['epl', 'ucl']) {
   const value = fixture(league, .08, .05, 'original-over');
   const { game, result } = value;
@@ -299,14 +316,14 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   assert.equal(history(saved, { market: 'HT:TOTAL' }).previousEntries.length, 0);
   const pending = history({ status: 'loading', data: { ...result, publishedCurrent: false } }, { now });
   assert.equal(pending.entries.length, 0);
-  assert.equal(pending.previousEntries[0]?.quote.key, original.key, 'a recheck retains the verified original price in read-only history');
+  assert.equal(pending.previousEntries[0]?.quote.key, original.key, 'a recheck retains the verified original price in history');
   assert.equal(history(saved, { now: Date.parse(game.startTime) }).previousEntries.length, 0);
   assert.equal(history({ ...saved, data: { ...result, persisted: false } }).previousEntries.length, 0);
 
   // Head retrieval carries compact immutable history separately after a later
   // attempt loses usable prices. Old findings are visible again after reload.
   const priorAt = new Date(now - 240000).toISOString();
-  const archivedQuote = { key: sha('7'), kind: 'TOTAL', side: 'over', line: '3.5', lineSide: null,
+  const archivedQuote = { key: sha('7'), unit: 'GOALS', kind: 'TOTAL', side: 'over', line: '3.5', lineSide: null,
     period: 'FT', label: '大 3.5', water: .78, S: original.predictionScore.S,
     W: original.predictionScore.W, R: original.predictionScore.R_model, observedAt: priorAt, calculatedAt: priorAt };
   const archive = { status: 'HISTORICAL_PREDICTION', league, date: game.date, gameId: game.id, startTime: game.startTime,
@@ -333,18 +350,52 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   low.status = 'RESEARCH_ONLY';
   assert.equal(history({ ...saved, data: low, historicalPrediction: archive }, { now }).previousEntries.length, 0,
     'a freshly priced below-threshold market supersedes an older high score');
+  function renderHistory(state, clock) {
+    stateIndex = 0;
+    recordButtons.length = 0;
+    return renderToStaticMarkup(rankingContext.SoccerRanking({ games: [game],
+      states: { [game.id]: state }, run: () => {}, onShowResults: () => {}, now:clock }));
+  }
+  function clickRecord() {
+    assert.equal(recordButtons.length, 1);
+    assert.equal(recordButtons[0].disabled, false);
+    requests.length = 0;
+    recordButtons[0].onClick();
+    assert.equal(requests.length, 1);
+    return requests[0];
+  }
   for (const view of ['ranking', 'order']) {
-    rankingView = view; stateIndex = 0;
-    const html = renderToStaticMarkup(rankingContext.SoccerRanking({ games: [game],
-      states: { [game.id]: restored }, run: () => {}, onShowResults: () => {}, now }));
-    const heading = html.indexOf('上次分析｜盤口待更新');
-    assert.ok(heading >= 0, 'the historical section is visible in both sort orders');
-    const section = html.slice(heading, html.indexOf('</section>', heading));
-    assert.match(section, /3\.5/); assert.match(section, /0\.78/); assert.match(section, /8\.00%/);
-    assert.match(section, /5\.00%/); assert.match(section, /原盤時間/);
-    assert.doesNotMatch(section, /<button|紀錄實際下注|重新分析/);
-    assert.match(html, /目前 0 個候選方向｜上次達標 1 個方向/);
-    assert.doesNotMatch(html, /class="emptySmall"|查看全部分析分數/);
+    rankingView = view;
+    for (const [state, clock, quote, revision] of [[saved, later, original, result.revision], [restored, now, archivedQuote, archive.revision]]) {
+      ledger.records = [];
+      const html = renderHistory(state, clock);
+      const heading = html.indexOf('上次分析｜盤口待更新');
+      assert.ok(heading >= 0);
+      const section = html.slice(heading, html.indexOf('</section>', heading));
+      assert.ok(section.includes(quote.label)); assert.ok(section.includes(String(quote.water)));
+      assert.match(section, /8\.00%/); assert.match(section, /5\.00%/); assert.match(section, /原盤時間/);
+      assert.match(section, /<button/); assert.doesNotMatch(section, /重新分析/);
+      assert.match(html, /目前 0 個候選方向｜上次達標 1 個方向/);
+      assert.doesNotMatch(html, /class="emptySmall"|查看全部分析分數/);
+      const {body, key} = clickRecord();
+      assert.equal(body.action, 'record'); assert.equal(body.alreadyPlaced, true);
+      assert.equal(body.revision, revision); assert.equal(body.quoteKey, quote.key);
+      assert.equal(body.gameId, game.id); assert.equal(body.date, game.date);
+      const record = {...quote, id:'saved-bet', league, gameId:game.id, date:game.date, status:'OPEN', stake:10000};
+      assert.equal(key, soccerRecordKey(record));
+      for (const [status, action, label] of [['OPEN', 'cancel', /取消下注/], ['CANCELLED', 'restore', /重新紀錄下注/]]) {
+        ledger.records = [{...record, status}];
+        assert.match(renderHistory(state, clock), label);
+        const transition = clickRecord();
+        assert.equal(transition.key, key);
+        assert.deepEqual({...transition.body}, {action, id:record.id, date:game.date});
+      }
+    }
+  }
+  ledger.records = [];
+  for (const unit of ['POINTS', undefined]) {
+    renderHistory({...restored, historicalPrediction:{...archive, quotes:[{...archivedQuote, unit}]}}, now);
+    assert.equal(recordButtons.length, 0, 'only a validated goals quote can be recorded');
   }
   rankingView = 'ranking';
 }

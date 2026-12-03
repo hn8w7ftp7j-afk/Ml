@@ -58,7 +58,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
     {!incomplete&&readProgress?.total!==0&&!entries.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R 及目前盤口核對的候選。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
     {previous.length>0&&<section aria-label="上次分析｜盤口待更新">
       <h3>上次分析｜盤口待更新</h3>
-      <p>以下保留上次達標時的盤口、水位及評分，僅供查閱。</p>
+      <p>這是上次達標時的盤口。已自行下注且盤口、水位相符，可按「紀錄實際下注」。</p>
       {previous.map((entry,index)=><article key={entry.stableKey} className="soccerRankRow" data-soccer-history-key={entry.stableKey}>
         <b>{index+1}</b><div className="soccerRankScore">{entry.score.toFixed(1)}<small>當時預測 S</small></div>
         <div className="soccerRankBody"><h3>{soccerTeamLabel(entry.game.home)}（主）對 {soccerTeamLabel(entry.game.away)}（客）</h3>
@@ -67,6 +67,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
           <p>原盤時間 <time dateTime={entry.observedAt}>{time(entry.observedAt)}</time>（台灣）</p>
           <p>開賽時間 <time dateTime={entry.game.startTime}>{time(entry.game.startTime)}</time>（台灣）</p>
         </div>
+        <div className="soccerRankActions"><SoccerRecordButton game={entry.game} quote={entry.quote} historicalRevision={entry.recordRevision}/></div>
       </article>)}
     </section>}
     <p className="soccerAvailability">同場同期間同盤種只列 EV（W）最高的合格盤口。預測候選・S ≥ 7.2、W／R 為正。完整模型誤差未驗證。</p>

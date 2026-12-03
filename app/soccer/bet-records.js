@@ -83,12 +83,17 @@ export function SoccerRecordButtonGroup({result,children}){
   const identity={result,verified:soccerReaderIdentityVerified(result)};
   return <MatchIdentity.Provider value={identity}>{children}</MatchIdentity.Provider>;
 }
-export function SoccerRecordButton({game,result,quote,provisional=false}){
-  const identity=useContext(MatchIdentity),ledger=useContext(Ledger);if(!ledger||!game||!quote||!result?.persisted||!result.revision||!['FT','HT'].includes(quote.period)||quote.unit!=='GOALS'||!Number.isFinite(quote.water))return null;
-  provisional=provisional||!(identity?.result===result?identity.verified:soccerReaderIdentityVerified(result));
+export function SoccerRecordButton({game,result,quote,provisional=false,historicalRevision}){
+  const identity=useContext(MatchIdentity),ledger=useContext(Ledger);
+  // Historical ranking rows carry the revision of their identity-checked quote.
+  // The ledger API reopens that immutable snapshot before recording the price.
+  const revision=result ? result.persisted && result.revision : historicalRevision;
+  if(!ledger||!game||!quote||!/^[a-f0-9]{64}$/.test(revision||'')
+    ||!['FT','HT'].includes(quote.period)||quote.unit!=='GOALS'||!Number.isFinite(quote.water))return null;
+  if(result)provisional=provisional||!(identity?.result===result?identity.verified:soccerReaderIdentityVerified(result));
   const key=soccerRecordKey({league:game.league,date:game.date,gameId:game.id,...quote});
   const record=ledger.records.find(r=>soccerRecordKey(r)===key),cancelled=record?.status==='CANCELLED',busy=ledger.pending.has(key);
-  return <div className="soccerRecordAction">{record&&<strong>{cancelled?'已取消紀錄':'已下注 ✓'}</strong>}<button className="mini secondary" disabled={ledger.status!=='ready'||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision:result.revision,quoteKey:quote.key},key)}>{busy?'儲存中…':ledger.status!=='ready'?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
+  return <div className="soccerRecordAction">{record&&<strong>{cancelled?'已取消紀錄':'已下注 ✓'}</strong>}<button className="mini secondary" disabled={ledger.status!=='ready'||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision,quoteKey:quote.key},key)}>{busy?'儲存中…':ledger.status!=='ready'?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
 }
 function AccountSettlementConfirm({record,ledger}){
   const [amount,setAmount]=useState(''),[confirmed,setConfirmed]=useState(false),[finalAmount,setFinalAmount]=useState(false);
