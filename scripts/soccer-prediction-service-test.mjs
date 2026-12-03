@@ -16,6 +16,7 @@ try {
   process.env.DATABASE_URL = 'postgres://fixture.invalid/prediction-service'; delete process.env.DATABASE_V2_URL;
   const { analyzeSoccerGame, loadSoccerCurrentAnalysis } = await import('../lib/soccer/analysis-service.js');
   const { loadSoccerAnalysisRevision, loadSoccerHistoricalPrediction, listSoccerAnalysis } = await import('../lib/soccer/analysis-store.js');
+  const { archiveSoccerManualRecord, changeSoccerManualRecordStatus, listSoccerManualRecords } = await import('../lib/soccer/manual-record-store.js');
   const { saveSoccerReaderSnapshot } = await import('../lib/soccer/reader-store.js');
   for (const league of ['epl', 'ucl']) {
     const f = await soccerPredictionLiveFixture({ league });
@@ -141,8 +142,22 @@ try {
     const originals=low.directions.flatMap(direction=>direction.quotes);
     for(const quote of archived.quotes){
       const original=originals.find(item=>item.key===quote.key);
+      assert.equal(quote.unit,original.unit);assert.equal(quote.unit,'GOALS');
       assert.equal(quote.S,original.predictionScore.S);assert.equal(quote.W,original.predictionScore.W);
       assert.equal(quote.R,original.predictionScore.R_model);assert.equal(quote.observedAt,original.provenance.observedAt);
+    }
+    // Follow the record API's exact revision lookup after the head has lost
+    // its price. A cancel, restore and reload must retain the archived terms.
+    const quoteToRecord = archived.quotes[0];
+    const originalRevision = await loadSoccerAnalysisRevision(league, archived.gameId, archived.date, archived.revision);
+    const written = await archiveSoccerManualRecord(originalRevision, quoteToRecord.key);
+    assert.equal(written.persistence, 'durable_database');
+    for (const [action, status] of [['cancel', 'CANCELLED'], ['restore', 'OPEN']]) {
+      await changeSoccerManualRecordStatus(league, archived.date, written.record.id, action);
+      const reloaded = (await listSoccerManualRecords(league, archived.date)).find(record => record.id === written.record.id);
+      assert.equal(reloaded.status, status); assert.equal(reloaded.analysisRevision, archived.revision);
+      assert.equal(reloaded.quoteKey, quoteToRecord.key); assert.equal(reloaded.line, quoteToRecord.line);
+      assert.equal(reloaded.water, quoteToRecord.water); assert.equal(reloaded.period, quoteToRecord.period);
     }
     assert.equal(await loadSoccerHistoricalPrediction(low),null,'already scored prices need no history lookup');
     const changedGame={...low.evidence.game,home:low.evidence.game.away};
