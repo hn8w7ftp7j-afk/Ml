@@ -172,7 +172,10 @@ const rankingCompiled = await transform(rankingSource.replace(/^import .*;\n/gm,
 });
 let rankingView = 'ranking';
 const rankingScope = { React, NBA_TEAM_LABELS, buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder,
-  NBA_RANK_MARKETS, isNbaOpeningModelVersion, NbaBetRecordButton: scope.NbaBetRecordButton,
+  NBA_RANK_MARKETS, isNbaOpeningModelVersion,
+  NbaBetRecordButton: props => props.readOnly
+    ? React.createElement('span', { 'data-test': 'record-lookup', 'data-game': props.entry.game.id })
+    : scope.NbaBetRecordButton(props),
   useState: initial => [initial === 'ranking' ? rankingView : initial, () => {}],
 };
 vm.createContext(rankingScope); vm.runInContext(rankingCompiled.code, rankingScope);
@@ -189,6 +192,8 @@ for (rankingView of ['ranking', 'order']) {
     assert.match(markup, /賽程待核對的賽事僅供查閱已保存分析/);
     assert.match(markup, /0 場分析/);
     assert.doesNotMatch(markup, /data-test="record"|rankActionStack|<button[^>]*>重新分析<\/button>/);
+    if (rankingView === 'ranking') assert.ok(markup.includes(`data-test="record-lookup" data-game="${game.id}"`),
+      'a read-only historical rank must request the original ledger status for the exact game');
     assert.ok(buildNbaPreviousRanking([{ ...value, readOnly: true }], date, now).entries.length > 0);
   }
 }

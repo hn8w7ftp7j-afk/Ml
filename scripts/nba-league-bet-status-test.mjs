@@ -6,6 +6,7 @@ import { summarizeHighScoreBets } from '../lib/league-bet-status.js';
 import { loadNbaUpcomingBoard } from '../lib/nba/analysis-ui-policy.js';
 import { analyzeNbaPreseason } from '../lib/nba/preseason-model.js';
 import { buildNbaShadowRanking, buildNbaShadowOrder, buildNbaBetReminder } from '../lib/nba/shadow-ranking.js';
+import { readNbaBetRetries, storeNbaBetRetries } from '../lib/nba/manual-bet-retry.js';
 
 // Exercise the actual provider and its effects without a DOM or real timers.
 // Only React's scheduling surface, network, and browser events are simulated.
@@ -15,7 +16,18 @@ const compiled = await transform(fs.readFileSync(new URL('../app/nba/bet-records
   jsc: { parser: { syntax: 'ecmascript', jsx: true }, transform: { react: { runtime: 'automatic' } }, target: 'es2022' },
 });
 
-function mount(initialProps) {
+function visibleText(node) {
+  if (Array.isArray(node)) return node.map(visibleText).join('');
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (!node?.props || node.props.hidden) return '';
+  const children = node.props.children;
+  if (node.type === 'details' && !node.props.open) {
+    return visibleText([children].flat().find(child => child?.type === 'summary'));
+  }
+  return visibleText(children);
+}
+
+function mount(initialProps, tabData = new Map()) {
   let cursor = 0, hooks = [], effects = [], dirty = false, tree, props = initialProps;
   const requests = [], intervals = new Map(), events = new Map();
   let nextTimer = 0;
@@ -50,12 +62,21 @@ function mount(initialProps) {
     removeEventListener: (event, callback) => { if (events.get(`${name}:${event}`) === callback) events.delete(`${name}:${event}`); },
   });
   const document = { ...surface('document'), visibilityState: 'visible' };
+  const sessionStorage = {
+    getItem: key => tabData.get(key) ?? null,
+    setItem: (key, value) => tabData.set(key, String(value)),
+    removeItem: key => tabData.delete(key),
+  };
   const sandbox = {
-    exports: {}, AbortSignal, Set, JSON, Error, document, window: surface('window'),
+    exports: {}, AbortSignal, Set, JSON, Error, document, sessionStorage, window: { ...surface('window'), sessionStorage },
     require(id) {
       if (id === 'react') return react;
       if (id === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (id.endsWith('/league-bet-status.js')) return { summarizeHighScoreBets };
+      if (id.endsWith('/manual-bet-retry.js')) return {
+        readNbaBetRetries: date => readNbaBetRetries(date, sandbox.window),
+        storeNbaBetRetries: (date, attempts) => storeNbaBetRetries(date, attempts, sandbox.window),
+      };
       if (id.endsWith('/manual-bet-stats.js')) return { nbaManualRecordStats: () => { throw Error('Unexpected child statistics render'); } };
       throw Error(`Unexpected provider dependency: ${id}`);
     },
@@ -76,6 +97,7 @@ function mount(initialProps) {
   return {
     requests, flush, document,
     ledger: () => tree.props.value,
+    actionText: props => visibleText(sandbox.exports.NbaBetRecordButton(props)),
     button: props => sandbox.exports.NbaBetRecordButton(props)?.props.children.find(child => child?.type === 'button'),
     async update(patch) { props = { ...props, ...patch }; render(); await flush(); },
     async respond(request, value, ok = true) {
@@ -89,10 +111,11 @@ function mount(initialProps) {
 }
 
 const date = '2026-10-19';
-const game = { id: 'nba:espn:game:401999001', startTime: '2026-10-20T00:00:00Z' };
-const candidate = { stableKey: 'nba:espn:game:401999001:fullTotal:over', game, marketKey: 'fullTotal', side: 'over' };
-const entry = { ...candidate, line: '216.5', water: .94, away: '客隊', home: '主隊' };
-const record = { id: 'confirmed-record', line: entry.line, water: entry.water, stake: 10000, date, gameId: game.id, marketKey: candidate.marketKey, side: candidate.side, status: 'OPEN' };
+const game = { id: 'nba:espn:game:401999001', startTime: '2026-10-20T00:00:00.000Z' };
+const candidate = { stableKey: 'nba:espn:game:401999001:firstHalfTotal:over', game, marketKey: 'firstHalfTotal', side: 'over' };
+const entry = { ...candidate, line: '115平', lineSide: null, water: .94, away: '克里夫蘭騎士', home: '芝加哥公牛' };
+const moved = { ...entry, line: '114.5', water: .93 };
+const record = { id: 'confirmed-record', line: entry.line, water: entry.water, stake: 10000, date, gameId: game.id, marketKey: candidate.marketKey, side: candidate.side, away: entry.away, home: entry.home, status: 'OPEN' };
 const changes = [];
 const state = mount({ date, active: false, candidates: [candidate], onHighScoreStatusChange: value => changes.push(value) });
 await state.flush();
@@ -113,7 +136,7 @@ const currentButton = state.button({ entry });
 assert.equal(currentButton.props.children, '紀錄實際下注');
 let action = currentButton.props.onClick();
 await state.flush();
-assert.equal(changes.at(-1).state, 'unbet', 'a pending save cannot claim a confirmed bet');
+assert.equal(changes.at(-1).state, 'pending', 'a pending write cannot report a confirmed or unrecorded bet');
 assert.equal(JSON.parse(state.requests[0].options.body).stake, 10000);
 await state.tick();
 assert.equal(state.requests.length, 1, 'background refresh must not invalidate an in-flight save');
@@ -126,8 +149,27 @@ assert.equal(changes.at(-1).state, 'all_bet');
 assert.equal(changes.at(-1).label, '高分已全下注｜盤口待更新');
 await state.update({ quotesCurrent: true });
 
+const movedText = state.actionText({ entry: moved });
+assert.match(movedText, /已下注/);
+assert.match(movedText, /115平/, 'after a reprice the saved contract must be visible without opening any details');
+assert.match(movedText, /0\.94/, 'show the original water with the saved line');
+assert.doesNotMatch(movedText, /紀錄實際下注/);
+assert.match(state.actionText({ entry: moved, readOnly: true }), /115平/);
+assert.doesNotMatch(state.actionText({ entry: moved, readOnly: true }), /取消下注|紀錄實際下注|重試/);
+for (const differentPosition of [
+  { ...moved, marketKey: 'fullRunline', side: 'home', lineSide: 'away', line: '5平' },
+  { ...moved, marketKey: 'fullTotal' },
+  { ...moved, side: 'under' },
+  { ...moved, game: { ...game, id: 'nba:espn:game:401999002' } },
+]) {
+  const otherText = state.actionText({ entry: differentPosition });
+  assert.match(otherText, /紀錄實際下注/);
+  assert.doesNotMatch(otherText, /已下注|115平/, 'a confirmed record belongs only to its game, period, market and direction');
+  assert.equal(state.actionText({ entry: differentPosition, readOnly: true }), '');
+}
+
 for (const [operation, status, expected] of [['cancel', 'CANCELLED', 'unbet'], ['restore', 'OPEN', 'all_bet']]) {
-  const historical = state.button({ entry: { ...entry, line: '214平', water: .945 }, allowNew: false });
+  const historical = state.button({ entry: moved, allowNew: false });
   assert.equal(historical.props.children, operation === 'cancel' ? '取消下注' : '重新紀錄下注');
   action = historical.props.onClick();
   assert.deepEqual(JSON.parse(state.requests[0].options.body), { action: operation, id: record.id },
@@ -136,6 +178,7 @@ for (const [operation, status, expected] of [['cancel', 'CANCELLED', 'unbet'], [
   await state.respond(state.requests.shift(), { ok: true, record: { ...record, status }, persistence: 'durable_database' });
   await action; await state.flush();
   assert.equal(changes.at(-1).state, expected, `${operation} must update the outer summary from the saved response`);
+  assert.match(state.actionText({ entry: moved }), /115平/, 'cancel and restore must retain the original price');
 }
 
 const published = changes.length;
@@ -152,7 +195,7 @@ assert.equal(changes.at(-1).total, null, 'previous candidate totals cannot confi
 await state.update({ analysisReady: true });
 assert.equal(changes.at(-1).state, 'all_bet', 'confirmed candidates must recover when the new NBA job is ready');
 
-const second = { ...candidate, stableKey: 'second-market', marketKey: 'firstHalfTotal' };
+const second = { ...candidate, stableKey: 'second-market', marketKey: 'fullTotal' };
 await state.update({ candidates: [candidate, second] });
 assert.equal(changes.at(-1).state, 'unbet', 'a bet on another market cannot satisfy the remaining candidate');
 assert.equal(changes.at(-1).recorded, 1);
@@ -192,6 +235,8 @@ assert.equal(state.requests.length, 0, 'hidden browser documents should avoid ba
 state.document.visibilityState = 'visible'; await state.event('document:visibilitychange');
 await state.respond(state.requests.shift(), { ok: false, error: 'database unavailable' }, false);
 assert.equal(changes.at(-1).state, 'pending', 'a failed refresh cannot claim all candidates are recorded');
+assert.equal(state.button({ entry: moved }).props.disabled, true);
+assert.doesNotMatch(state.actionText({ entry: moved }), /紀錄實際下注/, 'a failed ledger read cannot present the position as unrecorded');
 await state.event('window:focus');
 await state.respond(state.requests.shift(), { ok: true, records: [] });
 assert.equal(changes.at(-1).state, 'unbet', 'focus refresh must recover failed ledger synchronization');
@@ -201,7 +246,98 @@ assert.equal(changes.at(-1).label, '', 'zero candidates must never claim high sc
 assert.equal(changes.at(-1).league, 'NBA');
 state.unmount();
 
+// A settlement response is a full-date snapshot. It must never replace a
+// more recent durable save/cancel receipt if the responses arrive out of order.
+const duringSettlement = mount({ date, active: true, candidates: [candidate] });
+await duringSettlement.flush();
+await duringSettlement.respond(duringSettlement.requests.shift(), { ok: false, error: '帳本暫時無法讀取' }, false);
+assert.equal(duringSettlement.ledger().status, 'failed', 'a first read failure must allow retry immediately');
+assert.equal(duringSettlement.button({ entry }).props.disabled, true);
+const recoverLedger = duringSettlement.ledger().load();
+await duringSettlement.respond(duringSettlement.requests.shift(), { ok: true, records: [] });
+await recoverLedger;
+const savingFirst = duringSettlement.ledger().save(entry);
+await duringSettlement.ledger().settle();
+assert.equal(duringSettlement.requests.length, 1, 'settlement may not snapshot while a save is in flight');
+await duringSettlement.respond(duringSettlement.requests.shift(), { ok: true, record, persistence: 'durable_database' });
+await savingFirst;
+const settlingFirst = duringSettlement.ledger().settle();
+await duringSettlement.ledger().changeStatus(record, 'cancel');
+await duringSettlement.ledger().settle();
+await duringSettlement.tick();
+assert.equal(duringSettlement.requests.length, 1, 'a settling date must fence writes, duplicate settlement and refresh');
+await duringSettlement.respond(duringSettlement.requests.shift(), { ok: true, records: [record], summary: { checked: 1, settled: 0 } });
+await settlingFirst;
+assert.equal(duringSettlement.ledger().records[0].line, '115平');
+assert.equal(duringSettlement.ledger().settling, false);
+const cancelAfterSettlement = duringSettlement.ledger().changeStatus(record, 'cancel');
+assert.equal(duringSettlement.requests.length, 1);
+await duringSettlement.respond(duringSettlement.requests.shift(), { ok: true, record: { ...record, status: 'CANCELLED' }, persistence: 'durable_database' });
+await cancelAfterSettlement;
+assert.equal(duringSettlement.ledger().records[0].status, 'CANCELLED');
+duringSettlement.unmount();
+
 console.log('NBA league bet status PASS: hidden ledger, durable save/cancel/restore, no false confirmation, market/date isolation, stale GET/write protection, refresh recovery and stable callback');
+
+// The server may have committed the original POST even when its reply is lost.
+// A subsequent read can reveal the original record or leave its retry pending.
+for (const savedByServer of [false, true]) {
+  const tabData = new Map(), reports = [];
+  const props = { date, active: true, candidates: [candidate], onHighScoreStatusChange: value => reports.push(value) };
+  let retryState = mount(props, tabData);
+  await retryState.respond(retryState.requests.shift(), { ok: true, records: [] });
+  const uncertain = retryState.button({ entry }).props.onClick();
+  const firstRequest = retryState.requests.shift();
+  const originalContract = JSON.parse(firstRequest.options.body);
+  await retryState.respond(firstRequest, { ok: false, error: '保存回覆逾時' }, false);
+  await uncertain;
+  await retryState.flush();
+  assert.doesNotMatch(retryState.actionText({ entry: moved }), /已下注/);
+  assert.equal(reports.at(-1).state, 'pending', 'a lost save reply leaves the candidate unresolved');
+  await retryState.update({ candidates: [{ ...candidate, side: 'under' }] });
+  assert.equal(reports.at(-1).state, 'unbet', 'the pending over position must not hide a known unrecorded under position');
+  await retryState.update({ candidates: [{ ...candidate, game: { ...game, id: 'nba:espn:game:401999002' } }] });
+  assert.equal(reports.at(-1).state, 'unbet', 'a pending attempt on one game must not hide another game');
+  retryState.unmount();
+  retryState = mount(props, tabData);
+  await retryState.respond(retryState.requests.shift(), { ok: true, records: savedByServer ? [record] : [] });
+  if (!savedByServer) {
+    assert.equal(reports.at(-1).state, 'pending', 'an unresolved attempt survives a same-tab page reload');
+    assert.match(retryState.actionText({ entry: moved }), /重試/);
+    const retry = retryState.button({ entry: moved }).props.onClick();
+    const secondRequest = retryState.requests.shift();
+    assert.deepEqual(JSON.parse(secondRequest.options.body), originalContract, 'retry the originally clicked 115平 and its water after a move to 114.5');
+    await retryState.respond(secondRequest, { ok: true, record, persistence: 'durable_database' });
+    await retry;
+    await retryState.flush();
+  }
+  assert.match(retryState.actionText({ entry: moved }), /已下注/);
+  assert.match(retryState.actionText({ entry: moved }), /115平/);
+  assert.equal(reports.at(-1).state, 'all_bet');
+  assert.equal(retryState.requests.length, 0, 'recovered confirmation must not post another bet');
+  assert.equal(retryState.ledger().records.length, 1);
+  retryState.unmount();
+}
+
+const mismatch = mount({ date, active: true, candidates: [candidate] });
+await mismatch.respond(mismatch.requests.shift(), { ok: true, records: [] });
+const mismatchedWrite = mismatch.button({ entry }).props.onClick();
+await mismatch.respond(mismatch.requests.shift(), { ok: true, persistence: 'durable_database', record: { ...record, marketKey: 'fullTotal' } });
+await mismatchedWrite;
+await mismatch.flush();
+assert.equal(mismatch.ledger().records.length, 0, 'a receipt for a different market cannot confirm either position');
+assert.doesNotMatch(mismatch.actionText({ entry: moved }), /已下注/);
+mismatch.unmount();
+
+const unavailable = mount({ date, active: true, candidates: [candidate] });
+await unavailable.respond(unavailable.requests.shift(), { ok: false, error: 'database unavailable' }, false);
+assert.equal(unavailable.ledger().status, 'failed');
+assert.equal(unavailable.button({ entry: moved }).props.disabled, true);
+assert.match(unavailable.actionText({ entry: moved }), /重新同步帳本/, 'the first failed read needs a working recovery action');
+await unavailable.event('window:focus');
+await unavailable.respond(unavailable.requests.shift(), { ok: true, records: [record] });
+assert.match(unavailable.actionText({ entry: moved }), /115平/);
+unavailable.unmount();
 
 // Run the actual board loader and refresh effect with another league still busy.
 // The fixture has a genuine qualifying preseason direction; stale quotes must
