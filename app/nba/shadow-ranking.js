@@ -41,16 +41,20 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
   const unverified = row => row.readOnly === true || row.scheduleVerified === false;
   const hasReadOnlyRows = readOnly || rows.some(unverified);
   const entryReadOnly = entry => readOnly || rows.some(row => row.game.id === entry.game.id && unverified(row));
-  const renderEntry = (entry, index) => <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
+  const renderEntry = (entry, index) => {
+    const locked = entryReadOnly(entry);
+    return <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
       <b>{view === 'order' ? entry.betOrderIndex : index + 1}</b><strong className={`rankScore nbaRankScore ${entry.score >= 8.5 ? 'strongest' : ''}`} title="固定 S 分數">{entry.score == null ? '—' : entry.score.toFixed(1)}<small>S 分數</small></strong>
-      <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis && '上次分析｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
+      <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
         <div className="scoreMeta">W {num(entry.expectedNet)}%｜R {num(entry.robustExpectedNet)}%</div>
         {entry.score == null && <div className="scoreMeta">需重新分析以產生 W／R 評分</div>}
         <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water, 3)}</div>
         {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(displayRows.find(row => row.game.id === entry.game.id), entry, now)}</div>}
         <small>{time(entry.game.startTime)}（台灣）</small><details className="rankingDetails"><summary>估計明細</summary><p>盤口 {time(entry.observedAt)}｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p></details>
-      </div>{!entryReadOnly(entry) && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
+        {locked && <NbaBetRecordButton readOnly entry={entry}/>}
+      </div>{!locked && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
     </div>;
+  };
   return <section className="panel nbaShadowRanking" aria-label="NBA 影子排名">
     <div className="rankingViewTabs" aria-label="影子排名檢視"><button className={view === 'ranking' ? 'active' : ''} onClick={() => setView('ranking')}>全部方向</button><button className={view === 'order' ? 'active' : ''} onClick={() => setView('order')}>候選順序</button></div>
     <div className="panelHead"><h2>{view === 'order' ? hasOpening ? '候選順序｜通過門檻・W/R 為正' : '候選順序｜7.0 分以上・W/R 為正' : '全部方向'}</h2><span className="state shadow">模型估計</span></div>
