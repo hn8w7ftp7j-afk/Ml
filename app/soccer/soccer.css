@@ -100,5 +100,6 @@
   .soccerRankActions button{font-size:14px;white-space:normal}
   .soccerOrderGame{padding:0 10px}
   .soccerOrderGameHead{align-items:flex-start;flex-direction:column;gap:6px}
+  .soccerOrderGameHead strong{max-inline-size:100%;padding-inline-end:.5em}
   .soccerSourceDetails{padding:4px 16px}
 }

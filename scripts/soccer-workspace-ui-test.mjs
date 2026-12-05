@@ -40,13 +40,13 @@ const rankingNow=Date.parse('2026-10-20T00:00:00Z');
 for(const league of ['epl','ucl']){
   const fixtures=[
     {name:'合格高分',score:9,minutes:120},
-    {name:'合格早場',score:7.2,minutes:60,period:'HT',direction:'HANDICAP_HOME',kind:'HANDICAP'},
+    {name:'合格早場',score:7.2,minutes:60,period:'HT',direction:'HANDICAP_AWAY',kind:'HANDICAP',away:'Arsenal',readerTeamNames:{home:'合格早場[主]',away:'阿仙奴'}},
     {name:'研究方向',formalScoringEnabled:false},
     {name:'低於門檻',score:7.1},
     {name:'W零值',W:0},{name:'W負值',W:-1},{name:'R零值',R:0},{name:'R負值',R:-1},
     {name:'分數缺失',score:null},{name:'正式資格未通過',qualified:false},{name:'方向未通過',eligible:false},{name:'QA阻擋',qaFlag:'BLOCKED'},
   ].map((spec,index)=>{
-    const game={id:`soccer:${league}:${index+1}`,sourceId:String(index+1),league,date:'2026-10-20',status:'scheduled',startTime:new Date(rankingNow+(spec.minutes??180)*60000).toISOString(),home:{name:spec.name,sourceId:'359'},away:{name:'對手',sourceId:'364'}};
+    const game={id:`soccer:${league}:${index+1}`,sourceId:String(index+1),league,date:'2026-10-20',status:'scheduled',startTime:new Date(rankingNow+(spec.minutes??180)*60000).toISOString(),home:{name:spec.name,sourceId:'359'},away:{name:spec.away||'對手',sourceId:'364'},readerTeamNames:spec.readerTeamNames};
     const quote={key:`quote-${index}`,period:spec.period??'FT',kind:spec.kind??'TOTAL',unit:'GOALS',line:'2-50',label:'原盤',water:.95,fresh:true,prestart:true,provenance:{gameId:game.id,observedAt:new Date(rankingNow).toISOString()}};
     const data={gameId:game.id,league,date:game.date,observedAt:new Date(rankingNow).toISOString(),persisted:true,publishedCurrent:true,analysisStatus:'COMPLETED',formalScoringEnabled:spec.formalScoringEnabled??true,qualification:{eligible:spec.qualified??true},directions:[{period:quote.period,direction:spec.direction??'TOTAL_OVER',score:spec.score===undefined?8:spec.score,W:spec.W??2,R:spec.R??1,eligible:spec.eligible??true,qaFlag:spec.qaFlag??'PASS',quotes:[quote]}]};
     return{game,data:candidateFixture({...data,evidence:{game}},rankingNow)};
@@ -63,6 +63,10 @@ for(const league of ['epl','ucl']){
     const markup=rankMarkup(view);
     assert.equal((markup.match(/class="soccerRankRow"/g)||[]).length,2,`${league} ${view} includes only eligible candidate rows`);
     assert.match(markup,/合格高分/);assert.match(markup,/合格早場/);assert.match(markup,/2 個候選方向/);
+    const matchup='合格早場（主）對 阿仙奴（兵工廠）（客）';
+    assert.equal(markup.split(matchup).length-1,1,'team names appear once per match in either presentation');
+    assert.match(markup,/下注方向：阿仙奴（兵工廠）（客隊）/);
+    assert.match(markup,/下注方向：大球（兩隊總進球）/);
     assert.match(markup,/W 200(?:\.0+)?%/);assert.match(markup,/R 100(?:\.0+)?%/);
     assert.match(markup,/<details class="soccerDetails soccerRankDetails"><summary>評分明細<\/summary>/,'secondary ranking evidence is collapsed by default');
     for(const fixture of fixtures.slice(2))assert.ok(!markup.includes(fixture.game.home.name),`${league} ${view} excludes ${fixture.game.home.name}`);

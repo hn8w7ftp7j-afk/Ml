@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
 const READER_VERSION='2.1.69';
 const DOWNLOAD='/downloads/Tai888-Reader-v2.1.69-EPL-UCL.zip';
 const time=value=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'—';
@@ -30,7 +31,7 @@ export function SoccerReaderBoards({league,date,games=[],view='schedule',readerD
     {view==='upcoming'&&dates.length>0&&<p className="soccerAvailability">按本頁賽事日期核對原盤：{dates.join('、')}。各日期及全場／上半場分開保存；未收到該日原盤不代表沒有歷史紀錄。</p>}
     {view==='markets'&&<p className="soccerAvailability">{dates.length?`跨日盤口已合併顯示｜${dates.join('、')}。`:'等待同步未開賽盤口，收到後會自動顯示。'}全場與上半場依原始盤口分開核對。</p>}
     {view==='markets'&&dates.length===0&&<SoccerReaderDownload/>}
-    {dates.map((boardDate,index)=><SoccerReaderPanel key={`${league}:${boardDate}`} league={league} date={boardDate} showDownload={index===0}/>)}
+    {dates.map((boardDate,index)=><SoccerReaderPanel key={`${league}:${boardDate}`} league={league} date={boardDate} scheduleGames={games} showDownload={index===0}/>)}
   </div>;
 }
 const observedIsFresh=(value,now=Date.now())=>{const observed=Date.parse(value||'');return Number.isFinite(observed)&&observed<=now+5000&&now-observed<=180000;};
@@ -52,7 +53,7 @@ export function soccerReaderPeriodBindingMessages(diagnostics){
   return Object.entries(diagnostics?.blockerCounts||{}).filter(([reason,count])=>Object.hasOwn(periodBindingReasons,reason)&&Number.isSafeInteger(count)&&count>0)
     .map(([reason,count])=>`${count} 筆：${periodBindingReasons[reason]}`);
 }
-export default function SoccerReaderPanel({league,date,showDownload=true}) {
+export default function SoccerReaderPanel({league,date,scheduleGames=[],showDownload=true}) {
   const [revision,setRevision]=useState(0),[state,setState]=useState({key:'',data:null,error:'',loading:false});
   const [resume,setResume]=useState({key:'',busy:false,message:'',error:''});
   const key=`${league}:${date}`;
@@ -117,10 +118,14 @@ export default function SoccerReaderPanel({league,date,showDownload=true}) {
     {data&&(games.length>0||periodSources.length>0)&&<div className="soccerAvailability"><button type="button" className="secondary" disabled={resumeCurrent?.busy||current?.loading} onClick={resumeCapture}>{resumeCurrent?.busy?'正在啟動補存…':'補存盤口預測'}</button></div>}
     {showDownload&&<SoccerReaderDownload/>}
     {games.length>0&&<p className="soccerAvailability">原始盤口；足球結算規格與模型仍在驗證。</p>}
-    {games.map((game,index)=><div className="soccerQuoteGame" key={`${game.boardTime}:${game.homeCode}:${game.awayCode}:${index}`}><h3>{name(game.homeRaw)}（主）對 {name(game.awayRaw)}（客）</h3><p className="soccerAvailability">{game.boardTime}｜{game.matchStatus==='MATCHED'?'來源賽程初步配對，完整性待核對':'場次待核對'}{game.prestart?'':'｜非已確認賽前盤'}</p>
+    {games.map((game,index)=>{
+      const match = game.matchStatus === 'MATCHED' && scheduleGames.find(item =>
+        item.id === game.officialGameId && item.league === league.toLowerCase() && item.date === date);
+      const team = side => match ? soccerTeamLabel(match[side],game[side+'Raw']) : name(game[side+'Raw']);
+      return <div className="soccerQuoteGame" key={`${game.boardTime}:${game.homeCode}:${game.awayCode}:${index}`}><h3>{team('home')}（主）對 {team('away')}（客）</h3><p className="soccerAvailability">{game.boardTime}｜{game.matchStatus==='MATCHED'?'來源賽程初步配對，完整性待核對':'場次待核對'}{game.prestart?'':'｜非已確認賽前盤'}</p>
       {game.markets.length===0&&<p className="soccerAvailability">此版本沒有開放盤口；已保留來源場次紀錄。</p>}
       {game.markets.map((m,i)=><div className="soccerQuote" key={`${m.period}:${m.kind}:${m.line||''}:${i}`}><span>{periodName[m.period]||'期間待確認'}</span>{m.kind==='HANDICAP'?<><strong>讓球 {m.line}｜{m.lineSide==='home'?'主隊':'客隊'}讓球</strong><span>主 {m.homeWater}｜客 {m.awayWater}</span></>:m.kind==='TOTAL'?<><strong>大小 {m.line}</strong><span>大 {m.overWater}｜小 {m.underWater}</span></>:<><strong>獨贏</strong><span>主 {m.homeWater}｜和 {m.drawWater}｜客 {m.awayWater}</span></>}</div>)}
-    </div>)}
+    </div>;})}
     </details>
   </section>;
 }

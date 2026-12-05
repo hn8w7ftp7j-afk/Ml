@@ -11,9 +11,15 @@ import { SoccerModelFamilyPanel } from './model-family-panel.js';
 import { soccerHighScoreCandidates } from '../../lib/soccer/league-bet-status.js';
 const num=v=>Number.isFinite(v)?v.toFixed(2):'—';
 const time=v=>Number.isFinite(Date.parse(v))?new Date(v).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'—';
+function matchTeam(game,side){
+  return soccerTeamLabel(game[side],game.readerTeamNames?.[side]);
+}
+function matchTitle(game){
+  return `${matchTeam(game,'home')}（主）對 ${matchTeam(game,'away')}（客）`;
+}
 function rankingPickLabel(game,quote){
   if(quote.kind==='HANDICAP'&&['home','away'].includes(quote.side)){
-    return `${soccerTeamLabel(game[quote.side])}（${quote.side==='home'?'主隊':'客隊'}）`;
+    return `${matchTeam(game,quote.side)}（${quote.side==='home'?'主隊':'客隊'}）`;
   }
   if(quote.kind==='TOTAL'&&['over','under'].includes(quote.side)){
     return `${quote.side==='over'?'大球':'小球'}（兩隊總進球）`;
@@ -44,7 +50,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
   }
   const renderEntry=(e,i)=><article className="soccerRankRow" key={e.stableKey} data-soccer-rank-key={e.stableKey}>
     <b aria-label={`方向第 ${i+1} 名`}>{i+1}</b><div className="soccerRankScore">{e.score==null?'—':e.score.toFixed(1)}<small>{e.prediction?'預測 S':'S 分數'}</small></div>
-    <div className="soccerRankBody"><h3>{soccerTeamLabel(e.game.home)}（主）對 {soccerTeamLabel(e.game.away)}（客）</h3><p className="soccerRankSelection">下注方向：{rankingPickLabel(e.game,e.quote)}</p><p className="soccerRankPick">{e.market}｜{e.quote.label}｜水位 {e.quote.water}</p><p>W {num(e.W==null?null:e.W*100)}%｜{e.prediction?'模型情境 R':'R'} {num(e.R==null?null:e.R*100)}%</p><time dateTime={e.game.startTime}>{time(e.game.startTime)}（台灣）</time>
+    <div className="soccerRankBody">{view!=='order'&&<h3>{matchTitle(e.game)}</h3>}<p className="soccerRankSelection">下注方向：{rankingPickLabel(e.game,e.quote)}</p><p className="soccerRankPick">{e.market}｜{e.quote.label}｜水位 {e.quote.water}</p><p>W {num(e.W==null?null:e.W*100)}%｜{e.prediction?'模型情境 R':'R'} {num(e.R==null?null:e.R*100)}%</p>{view!=='order'&&<time dateTime={e.game.startTime}>{time(e.game.startTime)}（台灣）</time>}
       <details className="soccerDetails soccerRankDetails"><summary>評分明細</summary><p>{e.prediction?'依現有資料預測・完整模型誤差未驗證':'已通過目前盤口資格核對'}。</p><p>原盤時間：{time(e.quote.provenance?.observedAt)}（台灣）</p></details>
     </div><div className="soccerRankActions"><SoccerRecordButton game={e.game} result={e.result} quote={e.quote}/><button className="mini secondary" disabled={externalBusy||['queued','loading'].includes(states[e.game.id]?.status)} onClick={()=>run(e.game)}>重新分析</button></div>
   </article>;
@@ -53,7 +59,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
     {incomplete&&<div role="status"><p>{loading?'正在讀取已保存分析，':''}已載回 {readProgress.loaded}/{readProgress.total} 場{readProgress.failed>0&&`，${readProgress.failed} 場讀取失敗`}。</p>
       {readProgress.failed>0&&onRetryReads&&<button type="button" className="secondary" onClick={onRetryReads}>重試讀取</button>}</div>}
     {(!incomplete||entries.length>0||previous.length>0)&&<p>{ranking.currentGames} 場分析有效｜{incomplete?'已載回範圍':'目前'} {entries.length} 個候選方向{previous.length>0&&`｜上次達標 ${previous.length} 個方向`}</p>}
-    {view==='order'?groups.map((group,index)=><section className="soccerOrderGame" key={group.game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{soccerTeamLabel(group.game.home)}（主）對 {soccerTeamLabel(group.game.away)}（客）</strong></div><time dateTime={group.game.startTime}>{time(group.game.startTime)}（台灣）</time></header>{group.entries.map(({entry,index})=>renderEntry(entry,index))}</section>):entries.map(renderEntry)}
+    {view==='order'?groups.map((group,index)=><section className="soccerOrderGame" key={group.game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{matchTitle(group.game)}</strong></div><time dateTime={group.game.startTime}>{time(group.game.startTime)}（台灣）</time></header>{group.entries.map(({entry,index})=>renderEntry(entry,index))}</section>):entries.map(renderEntry)}
     {readProgress?.total===0&&<p>目前範圍沒有未開賽場次。</p>}
     {!incomplete&&readProgress?.total!==0&&!entries.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R 及目前盤口核對的候選。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
     {previous.length>0&&<section aria-label="上次分析｜盤口待更新">
@@ -61,7 +67,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
       <p>這是上次達標時的盤口。已自行下注且盤口、水位相符，可按「紀錄實際下注」。</p>
       {previous.map((entry,index)=><article key={entry.stableKey} className="soccerRankRow" data-soccer-history-key={entry.stableKey}>
         <b>{index+1}</b><div className="soccerRankScore">{entry.score.toFixed(1)}<small>當時預測 S</small></div>
-        <div className="soccerRankBody"><h3>{soccerTeamLabel(entry.game.home)}（主）對 {soccerTeamLabel(entry.game.away)}（客）</h3>
+        <div className="soccerRankBody"><h3>{matchTitle(entry.game)}</h3>
           <p>{entry.market}｜{rankingPickLabel(entry.game,entry.quote)}｜{entry.quote.label||entry.quote.line}｜水位 {entry.quote.water}</p>
           <p>W {num(entry.W*100)}%｜模型情境 R {num(entry.R*100)}%</p>
           <p>原盤時間 <time dateTime={entry.observedAt}>{time(entry.observedAt)}</time>（台灣）</p>
