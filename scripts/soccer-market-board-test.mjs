@@ -62,6 +62,20 @@ assert.equal(soccerCompleteScheduleAuthorityVerified(board, late), false);
 assert.equal(JSON.stringify([...readers]), original, 'display does not rewrite saved observations, freshness or raw markets');
 console.log('PASS cross-midnight/far-future market display: exact kickoff order, stale odds visible, independent dates, no completed/cancelled/no-odds games, unmatched raw visibility');
 
+// Board names travel with a matched display game, never with the underlying official schedule.
+const derby = { ...late, home: { name: 'Tottenham Hotspur' }, away: { name: 'Arsenal' } };
+const derbyRaw = raw(derby, { homeRaw: '熱刺[主]', awayRaw: '阿仙奴', homeKey: key('熱刺'), awayKey: key('阿仙奴') });
+const derbyBoard = async rows => fetchSoccerMarketBoard('epl', late.date, { ...options,
+  listDates: async () => [late.date], loadReader: async () => capture(late.date, rows),
+  schedule: async (league, date) => ({ ...await schedule(league, date), games: [derby] }) });
+const displayed = await derbyBoard([derbyRaw, { ...derbyRaw, homeRaw: '曼城' }]);
+assert.deepEqual(displayed.games[0].readerTeamNames, { home: '熱刺[主]', away: '阿仙奴' });
+assert.equal(displayed.cohortGames[0].readerTeamNames, undefined);
+assert.equal(derby.readerTeamNames, undefined);
+assert.equal(board.games[0].readerTeamNames, undefined, 'legacy records without raw names retain the official label');
+const conflicting = await derbyBoard([derbyRaw, { ...derbyRaw, awayRaw: '兵工廠' }]);
+assert.deepEqual(conflicting.games[0].readerTeamNames, { home: '熱刺[主]', away: undefined });
+
 const partial = await fetchSoccerMarketBoard('epl', late.date, { ...options,
   schedule: async (league, date) => date === early.date ? { ok: false } : schedule(league, date),
 });

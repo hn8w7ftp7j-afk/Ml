@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
+import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
 import { readerArtifactNames } from '../lib/reader-artifact-names.js';
 
 const manifest=JSON.parse(fs.readFileSync(new URL('../reader/manifest.json',import.meta.url),'utf8'));
@@ -31,7 +32,7 @@ const game={league,boardDate:date,boardTime:'22:00',homeRaw:'白禮頓[主]',awa
 const body={ok:true,league:'epl',date,contentHash:'a'.repeat(64),isPeriodAggregate:true,observedAt:freshAt(-180001),sourceObservations:sources.slice(0,2),periodsCovered:['FT','HT'],games:[game],executable:false};
 function harness(){
   const state=[],effects=[],refs=[],events=[];let index=0,refIndex=0,response=body;
-  const ctx=vm.createContext({React,Date:Clock,URLSearchParams,AbortController,setTimeout,clearTimeout,
+  const ctx=vm.createContext({React,soccerTeamLabel,Date:Clock,URLSearchParams,AbortController,setTimeout,clearTimeout,
     window:{dispatchEvent:event=>events.push(event)},CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail;}},
     useState:initial=>{const slot=index++;if(!(slot in state))state[slot]=initial;return[state[slot],value=>{state[slot]=typeof value==='function'?value(state[slot]):value;}];},
     useRef:value=>refs[refIndex++]||(refs[refIndex-1]={current:value}),useEffect:fn=>effects.push(fn),fetch:async()=>{if(response instanceof Error)throw response;return Response.json(response);}});
@@ -57,6 +58,12 @@ assert.ok(markup.indexOf('按期間分開保存')<readerDetails,'source status s
 assert.ok(markup.indexOf('class="soccerQuoteGame"')>readerDetails,'raw quotes remain available inside the disclosure');
 assert.match(markup,/全場 [\d:]+（待更新）/);assert.match(markup,/上半場 [\d:]+(?:｜|<\/p>)/);assert.doesNotMatch(markup,/上半場 [\d:]+（待更新）/,'a fresh HT quote is not called stale because the FT aggregate timestamp is older');
 assert.match(markup,/按期間分開保存/);assert.match(markup,/白禮頓（主）對 水晶宮（客）/);assert.match(markup,/大 0\.84/);assert.match(markup,/大 0\.92/);assert.match(markup,/來源賽程初步配對，完整性待核對/);
+const scheduled={id:game.officialGameId,league:'epl',date,home:{name:'Brighton'},away:{name:'Arsenal'}};
+const derbyBody={...body,games:[{...game,awayRaw:'阿仙奴'}]};
+await ui.load(derbyBody);
+assert.match(renderToStaticMarkup(ui.render({league,date,scheduleGames:[scheduled]})),/白禮頓（主）對 阿仙奴（兵工廠）（客）/);
+assert.match(renderToStaticMarkup(ui.render({league,date,scheduleGames:[{...scheduled,date:'2026-10-18'}]})),/白禮頓（主）對 阿仙奴（客）/);
+await ui.load(body);
 assert.doesNotMatch(markup,/原盤已逾期，請重新同步|undefined|NaN|已通過正式驗收|可直接下注/);
 assert.match(markup,new RegExp(`下載 Reader ${escapePattern(manifest.version)} 足球版`));assert.match(markup,new RegExp(`href="${escapePattern(downloadHref)}"`));
 const closed={...body,games:[{...game,marketStatus:'locked',markets:[],periodStates:{FT:'locked',HT:'locked'}}]};
