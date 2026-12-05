@@ -161,14 +161,14 @@ await test('actual request sends league and date, rejects source errors and expi
   await assert.rejects(ctx.api.requestBoard(location, signal), /登入已過期/);
 });
 
-const effectMarker = source.indexOf('  useEffect(() => {', source.indexOf('  useEffect(() => {') + 1);
+const effectMarker = source.lastIndexOf('  useEffect(() => {', source.indexOf('    requestBoard(location, controller.signal)'));
 const effectCode = `(() => ${blockAt(source.indexOf('{', effectMarker))})()`;
 function deferred() { let resolve; let reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function harness(initial = {}) {
   const state = { responses: {}, loadingKey: '', failure: null, location, ...initial };
   const calls = []; const history = []; const timers = [];
   const ctx = context({
-    ...state, active: true, embedded: false, allRun: null, manualRun: { current: '' }, key: `soccer:${state.location.league}:${state.location.date}:${state.location.view}`, generation: { current: 0 },
+    ...state, active: true, trackBoard: true, embedded: false, allRun: null, manualRun: { current: '' }, key: `soccer:${state.location.league}:${state.location.date}:${state.location.view}`, generation: { current: 0 },
     setLoadingKey: value => { state.loadingKey = value; },
     setFailure: value => { state.failure = value; },
     setResponses: update => { state.responses = update(state.responses); },

@@ -30,40 +30,59 @@ function recordReadRanges(date,through,dates){
   }
   return ranges;
 }
-export function SoccerRecordProvider({league,date,through=date,dates=null,children,summaryDate=date,candidates=[],analysisReady=true,onHighScoreStatusChange}){
+export function SoccerRecordProvider({league,date,through=date,dates=null,children,summaryDate=date,candidates=[],previousEntries=[],historyReady=false,partialAnalysis=false,analysisReady=true,visibleView,onHighScoreStatusChange}){
   const [records,setRecords]=useState([]),[status,setStatus]=useState('loading'),[error,setError]=useState(''),[pending,setPending]=useState(new Set());
   const [loadedScope,setLoadedScope]=useState('');
   const [settlementPolicy,setSettlementPolicy]=useState(null),[settlementSummary,setSettlementSummary]=useState(null),[settlementError,setSettlementError]=useState('');
-  const generation=useRef(0),flights=useRef(new Set());
+  const generation=useRef(0),flights=useRef(new Set()),activeRead=useRef(null);
   const ranges=recordReadRanges(date,through,dates),rangeKey=ranges.map(range=>`${range.date}:${range.through}`).join('|');
   const scope=`${league}|${date}|${through}|${rangeKey}`,ledgerStatus=loadedScope===scope?status:'loading';
-  async function load(){
-    if(flights.current.size)return;const token=++generation.current;setStatus('loading');setError('');
+  const currentScope=useRef(scope);currentScope.current=scope;
+  async function load({background=false}={}){
+    if(currentScope.current!==scope||flights.current.size||(background&&activeRead.current!==null))return;
+    const token=++generation.current;
+    activeRead.current=token;
+    const current=()=>scope===currentScope.current&&token===generation.current&&token===activeRead.current;
+    if(!background){setStatus('loading');setError('');}
     try{
       const responses=new Array(ranges.length);let index=0;
-      async function worker(){while(token===generation.current&&index<ranges.length){const i=index++,range=ranges[i];
+      async function worker(){while(current()&&index<ranges.length){const i=index++,range=ranges[i];
         const d=await request(`/api/soccer/bet-records?${new URLSearchParams({league,...range})}`);
         if(d.league!==league||d.date!==range.date||d.through!==range.through||!Array.isArray(d.records)||d.records.some(r=>r.league!==league||r.date<range.date||r.date>range.through))throw Error('帳本識別不符。');
         responses[i]=d;
       }}
-      await Promise.all([worker(),worker()]);if(token!==generation.current)return;
-      setRecords(responses.flatMap(value=>value.records));setSettlementPolicy(responses[0]?.settlementPolicy||null);setLoadedScope(scope);setStatus('ready');
-    }catch(e){if(token===generation.current){setLoadedScope(scope);setStatus('failed');setError(e.message);}}
+      await Promise.all([worker(),worker()]);if(!current())return;
+      setRecords(responses.flatMap(value=>value.records));setSettlementPolicy(responses[0]?.settlementPolicy||null);setLoadedScope(scope);setStatus('ready');setError('');
+    }catch(e){if(current()){setLoadedScope(scope);setStatus('failed');setError(e.message);}}
+    finally{if(activeRead.current===token)activeRead.current=null;}
   }
   useEffect(()=>{flights.current.clear();setPending(new Set());setRecords([]);setSettlementPolicy(null);setSettlementSummary(null);setSettlementError('');setLoadedScope('');void load();return()=>{generation.current++;};},[league,date,through,rangeKey]);
-  const summary=onHighScoreStatusChange?summarizeSoccerHighScoreBets(candidates,{records,league,date:summaryDate,through,ledgerReady:ledgerStatus==='ready',analysisReady}):null;
+  useEffect(()=>{
+    if(typeof window==='undefined')return;
+    const refresh=()=>{if(document.visibilityState!=='hidden')void load({background:true});};
+    const timer=window.setInterval(refresh,30000);
+    window.addEventListener('focus',refresh);document.addEventListener('visibilitychange',refresh);
+    return()=>{window.clearInterval(timer);window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);};
+  },[scope]);
+  useEffect(()=>{
+    if(['ranking','records','results'].includes(visibleView))void load({background:true});
+  },[scope,visibleView]);
+  const summary=onHighScoreStatusChange?summarizeSoccerHighScoreBets(candidates,{records,league,date:summaryDate,through,ledgerReady:ledgerStatus==='ready',analysisReady,partialAnalysis,previousEntries,historyReady}):null;
   const callback=useRef(onHighScoreStatusChange);callback.current=onHighScoreStatusChange;
   const published=useRef('');
   useEffect(()=>{if(!callback.current||!summary)return;const signature=JSON.stringify(summary);if(published.current===signature)return;published.current=signature;callback.current(summary);},[league,summaryDate,through,summary?.state,summary?.label,summary?.total,summary?.recorded,summary?.unbet]);
   async function mutate(body,key){
-    if(ledgerStatus!=='ready'||flights.current.has(key)||flights.current.has(SETTLEMENT_CHECK_KEY))return;const token=generation.current;flights.current.add(key);setPending(new Set(flights.current));setError('');
+    if(currentScope.current!==scope||ledgerStatus!=='ready'||flights.current.has(key)||flights.current.has(SETTLEMENT_CHECK_KEY))return;
+    activeRead.current=null;
+    const token=generation.current;flights.current.add(key);setPending(new Set(flights.current));setError('');
     try{const d=await request('/api/soccer/bet-records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,league,date:body.date||date})});if(token!==generation.current)return;
       if(d.persistence!=='durable_database'||!d.record?.id||d.record.league!==league||d.record.date<date||d.record.date>through)throw Error('未取得永久保存確認。');
       setRecords(old=>[{...old.find(r=>r.id===d.record.id),...d.record},...old.filter(r=>soccerRecordKey(r)!==soccerRecordKey(d.record))]);
     }catch(e){if(token===generation.current)setError(e.message);}finally{if(token===generation.current){flights.current.delete(key);setPending(new Set(flights.current));}}
   }
   async function checkSettlement(){
-    if(ledgerStatus!=='ready'||flights.current.size)return;
+    if(currentScope.current!==scope||ledgerStatus!=='ready'||flights.current.size)return;
+    activeRead.current=null;
     const token=generation.current;flights.current.add(SETTLEMENT_CHECK_KEY);setPending(new Set(flights.current));setError('');setSettlementError('');setSettlementSummary(null);
     try{const d=await request('/api/soccer/bet-records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'check-settlement',league,date})});
       if(token!==generation.current)return;
@@ -74,7 +93,8 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,childr
     if(token===generation.current)await load();
   }
   const scopeMatches=loadedScope===scope,ledgerError=scopeMatches?error:'',checkError=scopeMatches?settlementError:'';
-  return <Ledger.Provider value={{league,date,records:scopeMatches?records:[],status:ledgerStatus,error:[ledgerError,checkError].filter(Boolean).join('；'),pending,load,mutate,checkSettlement,settlementPolicy,settlementSummary:scopeMatches?settlementSummary:null}}>{ledgerError&&<p className="errorBox" role="alert">{ledgerError}<button className="mini secondary" onClick={load}>重新同步</button></p>}{checkError&&<p className="errorBox" role="alert">{checkError}<button className="mini secondary" disabled={ledgerStatus!=='ready'||pending.size>0} onClick={checkSettlement}>重新核對結算</button></p>}{children}</Ledger.Provider>;
+  const rankedQuotes=new Set(candidates.map(entry=>entry.quote));
+  return <Ledger.Provider value={{league,date,rankedQuotes,records:scopeMatches?records:[],status:ledgerStatus,error:[ledgerError,checkError].filter(Boolean).join('；'),pending,load,mutate,checkSettlement,settlementPolicy,settlementSummary:scopeMatches?settlementSummary:null}}>{ledgerError&&<p className="errorBox" role="alert">{ledgerError}<button className="mini secondary" onClick={load}>重新同步</button></p>}{checkError&&<p className="errorBox" role="alert">{checkError}<button className="mini secondary" disabled={ledgerStatus!=='ready'||pending.size>0} onClick={checkSettlement}>重新核對結算</button></p>}{children}</Ledger.Provider>;
 }
 // All manual record buttons in a market card refer to the same analysis.
 export function SoccerRecordButtonGroup({result,children}){
@@ -91,9 +111,13 @@ export function SoccerRecordButton({game,result,quote,provisional=false,historic
   if(!ledger||!game||!quote||!/^[a-f0-9]{64}$/.test(revision||'')
     ||!['FT','HT'].includes(quote.period)||quote.unit!=='GOALS'||!Number.isFinite(quote.water))return null;
   if(result)provisional=provisional||!(identity?.result===result?identity.verified:soccerReaderIdentityVerified(result));
-  const key=soccerRecordKey({league:game.league,date:game.date,gameId:game.id,...quote});
+  const key=soccerRecordKey({...quote,league:game.league,date:game.date,gameId:game.id});
   const record=ledger.records.find(r=>soccerRecordKey(r)===key),cancelled=record?.status==='CANCELLED',busy=ledger.pending.has(key);
-  return <div className="soccerRecordAction">{record&&<strong>{cancelled?'已取消紀錄':'已下注 ✓'}</strong>}<button className="mini secondary" disabled={ledger.status!=='ready'||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision,quoteKey:quote.key},key)}>{busy?'儲存中…':ledger.status!=='ready'?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
+  const recommended=!historicalRevision&&!provisional&&ledger.rankedQuotes?.has(quote);
+  const ready=ledger.status==='ready',placed=ready&&record?.status==='OPEN';
+  const pickState=placed?'recorded':ready&&recommended?'recommended':undefined;
+  const statusLabel=placed?'已下注 ✓':ready&&cancelled?'已取消紀錄':record?'下注狀態待同步':recommended?'高分推薦':'';
+  return <div className="soccerRecordAction" data-pick-state={pickState}>{statusLabel&&<strong>{statusLabel}</strong>}<button className="mini secondary" disabled={!ready||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision,quoteKey:quote.key},key)}>{busy?'儲存中…':!ready?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
 }
 function AccountSettlementConfirm({record,ledger}){
   const [amount,setAmount]=useState(''),[confirmed,setConfirmed]=useState(false),[finalAmount,setFinalAmount]=useState(false);

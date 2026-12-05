@@ -29,6 +29,13 @@ assert.equal(soccerHighScoreCandidates([game],{}, {league,date,now}).analysisRea
 assert.equal(soccerHighScoreCandidates([game],{[game.id]:{status:'loading',data:result}}, {league,date,now}).analysisReady,false);
 assert.equal(soccerHighScoreCandidates([game],{[game.id]:{status:'error',data:result}}, {league,date,now}).analysisReady,false);
 assert.equal(soccerHighScoreCandidates([game],states, {league,date,now,analysisReady:false}).analysisReady,false);
+const running=soccerHighScoreCandidates([game],states,{league,date,now,analysisReady:false});
+assert.equal(running.partialAnalysis,true,'a still-current ranked pick remains visible during a larger batch');
+assert.equal(summary(records,running).state,'partial_all_bet','a running batch cannot declare the whole board finished');
+assert.equal(summary([],running).state,'unbet','a still-current unrecorded pick is visible before the batch finishes');
+const invalidBoard=soccerHighScoreCandidates([game],states,{league,date,now,reminderReady:false});
+assert.equal(invalidBoard.candidates.length,0,'a failed or wrong-date board cannot supply recommendations from its old cache');
+assert.equal(summarizeSoccerHighScoreBets(invalidBoard.candidates,{league,date,records,ledgerReady:true,...invalidBoard}).state,'analysis_pending');
 const research=soccerHighScoreCandidates([game],{[game.id]:{status:'done',data:{...result,formalScoringEnabled:false}}},{league,date,now});
 assert.equal(research.candidates.length,0,'injected research scores cannot become candidates');
 assert.equal(summarizeSoccerHighScoreBets(research.candidates,{league,date,ledgerReady:true,analysisReady:true}).state,'none');
@@ -64,6 +71,10 @@ assert.equal(notLoaded.props.analysisReady,false);
 const crossWorkspace=workspaceContext.SoccerWorkspace({games:crossGames,states:crossStates,run:()=>{},league,date,onHighScoreStatusChange:onStatus,children:[]});
 assert.equal(crossWorkspace.props.through,tomorrow);assert.equal(crossWorkspace.props.candidates.length,4);
 assert.deepEqual(Array.from(crossWorkspace.props.dates),[date,tomorrow]);
+const waitingWorkspace=workspaceContext.SoccerWorkspace({games:crossGames,states,run:()=>{},league,date,onHighScoreStatusChange:onStatus,children:[]});
+assert.equal(waitingWorkspace.props.analysisReady,false);
+assert.equal(waitingWorkspace.props.partialAnalysis,true,'a missing next-day analysis must not hide current ranked picks');
+assert.equal(waitingWorkspace.props.candidates.length,2);
 console.log('PASS shipped soccer workspace passes exact-date ranking candidates, source readiness and callback into the record provider');
 
 // Run the shipped record provider hooks so callbacks follow actual durable
@@ -72,8 +83,16 @@ const source=fs.readFileSync('app/soccer/bet-records.js','utf8').replace(/^impor
 const {code}=await transform(source,{filename:'soccer-card-records.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}}});
 let cursor=0,hooks=[],effects=[],dirty=false,tree;
 const requests=[],updates=[];
+const intervals=new Map(),events=new Map();
+let intervalId=0;
+const eventTarget=surface=>({
+  addEventListener:(name,fn)=>events.set(`${surface}:${name}`,fn),
+  removeEventListener:(name,fn)=>{const key=`${surface}:${name}`;if(events.get(key)===fn)events.delete(key);},
+});
+const window={...eventTarget('window'),setInterval:(fn,ms)=>{intervals.set(++intervalId,{fn,ms});return intervalId;},clearInterval:id=>intervals.delete(id)};
+const document={...eventTarget('document'),visibilityState:'visible'};
 let props={league,date,candidates:report.candidates,analysisReady:true,onHighScoreStatusChange:value=>updates.push(value),children:[]};
-const context=vm.createContext({React,Date,soccerTeamLabel,URLSearchParams,AbortSignal,soccerRecordKey,soccerRecordStats,soccerMarketName,summarizeSoccerHighScoreBets,
+const context=vm.createContext({React,Date,window,document,soccerTeamLabel,URLSearchParams,AbortSignal,soccerRecordKey,soccerRecordStats,soccerMarketName,summarizeSoccerHighScoreBets,
   createContext:()=>({Provider:'provider'}),
   useState:initial=>{const i=cursor++;if(!(i in hooks))hooks[i]=typeof initial==='function'?initial():initial;return[hooks[i],value=>{hooks[i]=typeof value==='function'?value(hooks[i]):value;dirty=true;}];},
   useRef:initial=>{const i=cursor++;return hooks[i]??={current:initial};},
@@ -88,13 +107,41 @@ const respond=async(recordRequest,value)=>{recordRequest.resolve({ok:true,json:a
 const readBody=rows=>({ok:true,league:props.league,date:props.date,through:props.through||props.date,records:rows});
 render();await flush();assert.equal(updates.at(-1).state,'pending');
 await respond(requests.shift(),readBody([]));assert.equal(updates.at(-1).unbet,2);
+// Another device records both picks. The open tab should recover without any local writes.
+document.visibilityState='hidden';
+const tick=()=>{assert.equal(intervals.size,1);const [{fn,ms}]=intervals.values();assert.equal(ms,30000);fn();};
+tick();assert.equal(requests.length,0);
+document.visibilityState='visible';events.get('document:visibilitychange')();events.get('window:focus')();tick();
+assert.equal(requests.length,1,'focus, tab visibility and timer refresh share one ledger read');
+await respond(requests.shift(),readBody(records));assert.equal(updates.at(-1).state,'all_bet');
+tick();const staleRead=requests.shift();
+const cancelFlight=ledger().mutate({action:'cancel',id:records[0].id},soccerRecordKey(records[0]));
+await flush();events.get('window:focus')();tick();assert.equal(requests.length,1,'a pending cancel takes precedence over polling');
+await respond(requests.shift(),{ok:true,persistence:'durable_database',record:{...records[0],status:'CANCELLED'}});
+await cancelFlight;
+await respond(staleRead,readBody(records));
+assert.equal(updates.at(-1).unbet,1,'an older GET cannot undo a durable cancellation');
+tick();await respond(requests.shift(),readBody([]));assert.equal(updates.at(-1).unbet,2);
+props={...props,visibleView:'ranking'};render();await flush();
+assert.equal(requests.length,1,'opening ranking reloads receipts immediately without waiting for the next timer');
+await respond(requests.shift(),readBody([]));assert.equal(updates.at(-1).unbet,2);
 async function write(record){const flight=ledger().mutate({action:'record',gameId:game.id},soccerRecordKey(record));await flush();await respond(requests.shift(),{ok:true,persistence:'durable_database',record});await flight;await flush();}
 await write(records[0]);assert.equal(updates.at(-1).unbet,1);
 await write(records[1]);assert.equal(updates.at(-1).state,'all_bet');
 await write({...records[0],status:'CANCELLED'});assert.equal(updates.at(-1).state,'unbet');
 await write({...records[0],status:'OPEN'});assert.equal(updates.at(-1).state,'all_bet');
 const count=updates.length;render();await flush();assert.equal(updates.length,count,'unchanged summaries do not trigger parent render loops');
-props={...props,analysisReady:false};render();await flush();assert.equal(updates.at(-1).state,'analysis_pending');
+props={...props,analysisReady:waitingWorkspace.props.analysisReady,partialAnalysis:waitingWorkspace.props.partialAnalysis,candidates:waitingWorkspace.props.candidates};
+render();await flush();
+assert.equal(updates.at(-1).state,'partial_all_bet','confirmed picks are visible while a different game awaits analysis');
+assert.equal(updates.at(-1).recorded,2);
+assert.equal(updates.at(-1).partial,true);
+await write({...records[0],status:'CANCELLED'});
+assert.equal(updates.at(-1).state,'unbet');
+assert.equal(updates.at(-1).unbet,1);
+await write(records[0]);
+assert.equal(updates.at(-1).state,'partial_all_bet','restoring a known pick cannot declare an incomplete board all-bet');
+props={...props,partialAnalysis:false,analysisReady:false};render();await flush();assert.equal(updates.at(-1).state,'analysis_pending');
 props={...props,analysisReady:true,date:'2026-10-21',candidates:report.candidates.map(entry=>({...entry,game:{...entry.game,date:'2026-10-21'}}))};
 render();await flush();assert.equal(updates.at(-1).date,'2026-10-21');assert.equal(updates.at(-1).state,'pending');assert.equal(ledger().records.length,0);
 await respond(requests.shift(),readBody([]));assert.equal(updates.at(-1).state,'unbet');
@@ -119,4 +166,5 @@ await respond(sparseReads[0],{ok:true,league,date,through:date,records});assert.
 await respond(sparseReads[1],{ok:true,league,date:farDate,through:farDate,records:farRecords});
 assert.equal(ledger().status,'ready');assert.equal(updates.at(-1).state,'all_bet');assert.equal(updates.at(-1).total,4);
 hooks.forEach(hook=>hook?.cleanup?.());
+assert.equal(intervals.size,0);assert.equal(events.size,0);
 console.log('PASS shipped soccer record hooks: durable record/cancel/restore callbacks, deduplicated publications, pending analysis, immediate date-scope fence and uppercase league isolation');

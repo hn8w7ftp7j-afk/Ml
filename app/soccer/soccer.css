@@ -79,6 +79,10 @@
 .soccerRankBody p,.soccerRankBody time{font-size:14px}
 .soccerRankActions{display:flex;flex-direction:column;gap:8px;min-width:145px}
 .soccerRankActions .soccerRecordAction{margin:0}
+.soccerRecordAction[data-pick-state="recommended"]>strong{color:#ffe0a3}
+.soccerRecordAction[data-pick-state="recorded"]>strong{color:#9af7ca}
+.soccerRankRow[data-soccer-rank-key]:has([data-pick-state="recommended"]){border-inline-start:3px solid #e3af50;padding-inline-start:8px}
+.soccerRankRow:has([data-pick-state="recorded"]){border-inline-start:3px solid #56cc99;padding-inline-start:8px}
 .soccerRankActions button{width:100%;min-height:44px}
 .soccerOrderGame{margin-top:18px;border:1px solid #29445f;border-radius:12px;padding:0 14px;min-width:0}
 .soccerOrderGameHead{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0;font-size:14px}

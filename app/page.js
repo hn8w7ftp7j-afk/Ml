@@ -1957,7 +1957,6 @@ export default function Home() {
   const [league, setLeague] = useState('MLB');
   const [nbaSelected, setNbaSelected] = useState(false);
   const [soccerSelected, setSoccerSelected] = useState('');
-  const [soccerOpened, setSoccerOpened] = useState([]);
   const [soccerEntryScopes, setSoccerEntryScopes] = useState({});
   const soccerScopesRef = useRef({});
   const [soccerScopes, setSoccerScopes] = useState({});
@@ -1993,7 +1992,6 @@ export default function Home() {
       setNbaSelected(sport === 'NBA');
       setSoccerSelected(MAIN_SOCCER_LEAGUES.includes(sport) ? sport : '');
       if (MAIN_SOCCER_LEAGUES.includes(sport)) {
-        setSoccerOpened(current => current.includes(sport) ? current : [...current, sport]);
         const query = new URLSearchParams(window.location.search);
         setSoccerEntryScopes(current => ({ ...current, [sport]: { date: query.get('date') || '', view: query.get('view') || 'markets', runId: query.get('runId') || '' } }));
       }
@@ -2015,7 +2013,6 @@ export default function Home() {
     const batch = allLeagueRunRef.current?.leagues?.[id];
     const scope = requestedScope ? { ...requestedScope, view: requestedScope.view || 'schedule' } : soccerScopesRef.current[id] || { date: batch?.boardDate || taipeiDate(), runId: allLeagueRunRef.current?.runId || '' };
     setNbaSelected(false); setSoccerSelected(id);
-    setSoccerOpened(current => current.includes(id) ? current : [...current, id]);
     if (requestedScope) setSoccerEntryScopes(current => ({ ...current, [id]: { ...scope } }));
     window.history.replaceState(null, '', mainSportHref(id, scope));
   }
@@ -5354,7 +5351,7 @@ export default function Home() {
       <button type="button" className={nbaSelected ? 'active' : ''} onClick={selectNba} aria-pressed={nbaSelected}><span className={`leagueDot batch-${nbaIndicator.status}`}/><b>NBA</b><small>籃球{nbaIndicator.label ? `｜${nbaIndicator.label}` : ''}</small><LeagueBetBadge summary={leagueBetStatuses.NBA}/></button>
       {MAIN_SOCCER_LEAGUES.map(id => {
         const batch = allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]);
-        const scopeDate = soccerScopes[id]?.date || batch?.boardDate;
+        const scopeDate = soccerScopes[id]?.date || batch?.boardDate || taipeiDate();
         const batchStatus = batch?.boardDate === scopeDate ? batch?.status || 'idle' : 'idle';
         return <button type="button" key={id} className={soccerSelected === id ? 'active' : ''} aria-pressed={soccerSelected === id} onClick={() => selectSoccer(id)}>
           <span className={`leagueDot batch-${batchStatus}`}/><b>{id}</b><small>{id === 'EPL' ? '英超' : '歐洲冠軍聯賽'}{batchStatus !== 'idle' ? `｜${allLeagueStatusLabel(batchStatus)}` : ''}</small><LeagueBetBadge summary={leagueBetStatuses[id]?.date === scopeDate ? leagueBetStatuses[id] : null}/>
@@ -5367,7 +5364,7 @@ export default function Home() {
     <NbaMainWorkspace active={nbaSelected} allRun={allLeagueRun} preparedScope={nbaPreparedScope} notificationJob={nbaNotificationJob} onAnalyzeAll={oneClickAnalyzeAll} otherBusy={busy || soccerRunning || allLeaguePreparing || allLeagueRunning} onBusyChange={setNbaRunning} onDateChange={onNbaDateChange} onBatchProgress={onNbaBatchProgress} onJobChange={setNbaIndicatorJob} onBoardStateChange={setNbaBoardState} onHighScoreStatusChange={setNbaBetStatus} allLeagueBetStatuses={leagueBetStatuses} onSelectSoccer={selectSoccer}/>
     {soccerSelected && (allLeaguePreparing || allLeagueRunning) && notice && <div className="noticeBox" role="status">{notice}</div>}
     {soccerSelected && <AllLeagueProgress run={allLeagueRun} betStatuses={leagueBetStatuses} onSelectSoccer={selectSoccer}/>}
-    {MAIN_SOCCER_LEAGUES.filter(id => soccerOpened.includes(id) || soccerSelected === id).map(id => <SoccerMainWorkspace key={id} active={soccerSelected === id} embedded selectedLeague={id} requestedScope={soccerEntryScopes[id]} allRun={allLeagueRun} onAnalyzeAll={oneClickAnalyzeAll} otherBusy={busy || nbaRunning || soccerRunning || allLeaguePreparing || allLeagueRunning} onScopeChange={onSoccerScopeChange} onBusyChange={onSoccerBusyChange} onHighScoreStatusChange={onSoccerHighScoreStatusChange} onSelectSoccer={selectSoccer} allLeagueBetStatuses={leagueBetStatuses}/>)}
+    {MAIN_SOCCER_LEAGUES.map(id => <SoccerMainWorkspace key={id} trackBetStatus={storageReady} active={soccerSelected === id} embedded selectedLeague={id} requestedScope={soccerEntryScopes[id]} allRun={allLeagueRun} onAnalyzeAll={oneClickAnalyzeAll} otherBusy={busy || nbaRunning || soccerRunning || allLeaguePreparing || allLeagueRunning} onScopeChange={onSoccerScopeChange} onBusyChange={onSoccerBusyChange} onHighScoreStatusChange={onSoccerHighScoreStatusChange} onSelectSoccer={selectSoccer} allLeagueBetStatuses={leagueBetStatuses}/>)}
     <div hidden={nbaSelected || Boolean(soccerSelected)}>
     <nav className="mainTabs">
       <button className={tab === 'board' ? 'active' : ''} onClick={() => setTab('board')}>今日盤口</button>

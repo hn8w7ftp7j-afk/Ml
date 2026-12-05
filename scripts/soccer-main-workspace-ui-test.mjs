@@ -107,6 +107,44 @@ await test('unopened inactive football does not fetch; embedded activation share
   assert.doesNotMatch(h.html(), /data-reader/); assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].options.signal.aborted, true); h.unmount();
 });
+await test('both unopened football tabs can read their own reminder while the visible tab stays on NBA', async () => {
+  const date = '2026-12-06', now = Date.parse('2026-12-05T20:10:00Z');
+  for (const selectedLeague of ['EPL', 'UCL']) {
+    const reports = [], onHighScoreStatusChange = summary => reports.push(summary);
+    const props = { active: false, embedded: true, selectedLeague, trackBetStatus: true, onHighScoreStatusChange };
+    const nbaLocation = '?sport=NBA&view=schedule&date=2026-11-19';
+    const h = harness(props, nbaLocation, now);
+    h.render();
+    assert.equal(h.requests.length, 1);
+    const read = h.requests[0], url = new URL(read.url, 'https://fixture.invalid');
+    assert.deepEqual(h.scopes.at(-1), { league: selectedLeague, date, view: 'markets', runId: '' });
+    assert.equal(reports.at(-1).state, 'analysis_pending');
+    assert.equal(url.pathname, '/api/soccer');
+    assert.equal(url.searchParams.get('league'), selectedLeague.toLowerCase());
+    assert.equal(url.searchParams.get('date'), date);
+    assert.equal(url.searchParams.get('view'), 'markets');
+    assert.equal(read.options.method || 'GET', 'GET');
+    const board = { ...response(selectedLeague, date), view: 'markets', readerDates: [date], marketCoverage: { complete: true } };
+    read.respond(board); await h.settle();
+    assert.deepEqual(h.provider().props.games, board.games);
+    assert.equal(h.provider().props.coverageComplete, true);
+    assert.equal(h.provider().props.reminderOnly, true);
+    assert.equal(typeof h.provider().props.onHighScoreStatusChange, 'function');
+    assert.equal(h.provider().props.batchRequest, null);
+    assert.doesNotMatch(h.html(), /data-reader(?:=|-inventory)|data-official-coverage/);
+    assert.deepEqual(h.history, []);
+    assert.equal(h.window.location.search, nbaLocation);
+    const providerKey = h.provider().key;
+    h.fireTimer(60000); h.render();
+    h.requests.at(-1).respond({ ok: false, message: 'source temporarily unavailable' }); await h.settle();
+    assert.deepEqual(h.provider().props.games, board.games, 'previously loaded analysis is retained for recovery');
+    assert.equal(h.provider().props.reminderReady, false, 'failed refresh prevents cached results from verifying a betting reminder');
+    h.window.location.search = `?sport=${selectedLeague}`;
+    h.render({ ...props, active: true });
+    assert.equal(h.provider().key, providerKey, 'opening the tracked board preserves the loaded result provider');
+    h.unmount();
+  }
+});
 await test('the embedded analyze-all button calls the parent orchestration and respects other league work', () => {
   let calls = 0, requestedDate; const h = harness({ embedded: true, onAnalyzeAll: date => { calls++; requestedDate = date; } }); h.render();
   const button = h.control('allLeagueAnalyzeButton'); assert.equal(button.type, 'button'); assert.equal(button.props.disabled, false);

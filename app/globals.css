@@ -120,11 +120,12 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}.appShell,.shell,.gameCard
 
 /* League reminders use confirmed ledger state, independently of analysis progress. */
 .leagueTabs button .leagueBetBadge{grid-column:1/-1;justify-self:end;text-align:right;font-size:12px;font-weight:800;line-height:1.45;white-space:normal}
-.leagueBetBadge{display:block;margin-top:3px}
-.leagueTabs button .leagueBetBadge.bet-unbet,.leagueBetBadge.bet-unbet{color:#ffd27e}
-.leagueTabs button .leagueBetBadge.bet-all_bet,.leagueBetBadge.bet-all_bet{color:#71e7b8}
-.leagueTabs button .leagueBetBadge.bet-pending,.leagueBetBadge.bet-pending{color:#b7c9db}
-.leagueTabs button .leagueBetBadge.bet-analysis_pending,.leagueBetBadge.bet-analysis_pending{color:#b7c9db}
+.leagueBetBadge{display:block;width:fit-content;max-width:100%;margin-top:3px}
+.leagueTabs button .leagueBetBadge,.allLeaguePills .leagueBetBadge{padding:2px 7px;border-radius:8px;color:#c7d4df;background:#233444}
+.leagueTabs button .bet-unbet,.allLeaguePills .bet-unbet{color:#ffe0a3;background:#493514}
+.leagueTabs button :is(.bet-all_bet,.bet-partial_all_bet,.bet-historical_all_bet),
+.allLeaguePills :is(.bet-all_bet,.bet-partial_all_bet,.bet-historical_all_bet){color:#9af7ca;background:#104430}
+.leagueBetBadge .leagueBetCount,.allLeaguePills .leagueBetBadge .leagueBetCount{display:inline-block;margin:0 0 0 .4em;padding:0;color:inherit;background:transparent;font-size:inherit;font-variant-numeric:tabular-nums}
 .allLeaguePills .batch-research{background:#173d5b;color:#a8dcff}.allLeaguePills .batch-insufficient_data{background:#493718;color:#ffd27e}.allLeaguePills a{display:inline-block;margin-left:6px;text-decoration:underline;color:inherit}
 
 /* Keep the shared main-page heading within narrow phone screens. */

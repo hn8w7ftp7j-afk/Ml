@@ -270,9 +270,11 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   assert.match(card, /預測 S/); assert.match(card, /模型情境 R/); assert.match(card, /預測通過排名門檻/);
   assert.match(card, /完整模型誤差未驗證/); assert.match(card, /10 分制/); assert.match(card, /尚未量化套入本次進球率/);
   stateIndex = 0;
+  ledger.rankedQuotes = new Set(rank(value).order.map(entry => entry.quote));
   const table = renderToStaticMarkup(rankingContext.SoccerRanking({ games: [value.game],
     states: { [value.game.id]: { status: 'done', data: value.result } }, run: () => {}, now }));
   assert.match(table, /soccerRankRow/); assert.match(table, /預測 S/); assert.match(table, /模型情境 R/);
+  assert.match(table, /data-pick-state="recommended"/); assert.match(table, /高分推薦/);
   assert.doesNotMatch(table, /通過正式資格核對/);
   const three = fixture(league, .4386, .3665, 'render-first');
   three.result.directions[0].quotes.push(fixture(league, .528, .4363, 'render-second').result.directions[0].quotes[0],
@@ -290,8 +292,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
 
 }
 
-// Recording an already placed bet against its original revision must leave
-// the current ranking, current count, and high-score reminder unaffected.
+// Past prices are shown separately in both the ranking and the bet reminder.
 if (!producerOnly) for (const league of ['epl', 'ucl']) {
   const value = fixture(league, .08, .05, 'original-over');
   const { game, result } = value;
@@ -333,11 +334,32 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   missing.directions[0].quotes = [];
   const restored = { status: 'done', data: missing, historicalPrediction: archive };
   assert.equal(history(restored, { now }).previousEntries[0]?.quote.key, archivedQuote.key);
+  const reminderFor = (state, records, clock = now, options = {}) => {
+    const scope = { league, date: game.date, now: clock, ...options };
+    const report = soccerHighScoreCandidates([game], { [game.id]: state }, scope);
+    return summarizeSoccerHighScoreBets(report.candidates, { ledgerReady: true, ...scope, ...report, records });
+  };
+  const receipt = { ...archivedQuote, id: 'confirmed-ticket', league, date: game.date, gameId: game.id, status: 'OPEN' };
+  const recordedHistory = reminderFor(restored, [receipt]);
+  assert.equal(recordedHistory.state, 'historical_all_bet');
+  assert.match(recordedHistory.label, /盤口待更新/);
+  assert.equal(reminderFor(restored, [receipt], now, { ledgerReady: false }).state, 'pending');
+  assert.equal(reminderFor(restored, [receipt], now, { coverageComplete: false }).state, 'historical');
+  assert.equal(reminderFor(restored, [receipt], now, { analysisReady: false }).state, 'analysis_pending');
+  for (const change of [{ status: 'CANCELLED' }, { status: undefined }, { line: '2.5' }, { side: 'under' }, { period: 'HT' },
+    { league: league === 'epl' ? 'ucl' : 'epl' }, { date: '2026-11-11' }]) {
+    const unmatched = reminderFor(restored, [{ ...receipt, ...change }]);
+    assert.equal(unmatched.state, 'historical', 'an unrelated or cancelled record cannot light the all-bet signal');
+    assert.equal(unmatched.recorded, 0);
+  }
+  assert.notEqual(reminderFor(restored, [receipt], Date.parse(game.startTime)).state, 'historical_all_bet');
   const liveHalf = marketFixture(league, 'HT', 'HANDICAP_HOME', 'mixed-half').result;
   liveHalf.status = 'RESEARCH_ONLY';
   const mixed = history({ ...restored, data: liveHalf }, { now });
   assert.deepEqual(mixed.entries.map(entry => entry.marketKey), ['HT:HANDICAP']);
   assert.deepEqual(mixed.previousEntries.map(entry => entry.marketKey), ['FT:TOTAL']);
+  assert.equal(reminderFor({ ...restored, data: liveHalf }, [receipt]).state, 'unbet',
+    'a recorded full-time history cannot conceal an unrecorded current half-time pick');
   assert.equal(history({ ...restored, historicalPrediction: { ...archive,
     quotes: [{ ...archivedQuote, calculatedAt: at }] } }, { now }).previousEntries.length, 0);
   for (const mismatch of [{ league: 'other' }, { gameId: 'soccer:epl:999' }, { awayId: game.home.sourceId },
@@ -350,6 +372,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   low.status = 'RESEARCH_ONLY';
   assert.equal(history({ ...saved, data: low, historicalPrediction: archive }, { now }).previousEntries.length, 0,
     'a freshly priced below-threshold market supersedes an older high score');
+  assert.equal(reminderFor({ ...saved, data: low, historicalPrediction: archive }, [receipt]).state, 'none');
   function renderHistory(state, clock) {
     stateIndex = 0;
     recordButtons.length = 0;
@@ -375,6 +398,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
       assert.ok(section.includes(quote.label)); assert.ok(section.includes(String(quote.water)));
       assert.match(section, /8\.00%/); assert.match(section, /5\.00%/); assert.match(section, /原盤時間/);
       assert.match(section, /<button/); assert.doesNotMatch(section, /重新分析/);
+      assert.doesNotMatch(section, /data-pick-state="recommended"|高分推薦/);
       assert.match(html, /目前 0 個候選方向｜上次達標 1 個方向/);
       assert.doesNotMatch(html, /class="emptySmall"|查看全部分析分數/);
       const {body, key} = clickRecord();
@@ -385,7 +409,10 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
       assert.equal(key, soccerRecordKey(record));
       for (const [status, action, label] of [['OPEN', 'cancel', /取消下注/], ['CANCELLED', 'restore', /重新紀錄下注/]]) {
         ledger.records = [{...record, status}];
-        assert.match(renderHistory(state, clock), label);
+        const rendered = renderHistory(state, clock);
+        assert.match(rendered, label);
+        assert.equal(rendered.includes('data-pick-state="recorded"'), status === 'OPEN',
+          'only a confirmed active receipt highlights an archived quote');
         const transition = clickRecord();
         assert.equal(transition.key, key);
         assert.deepEqual({...transition.body}, {action, id:record.id, date:game.date});

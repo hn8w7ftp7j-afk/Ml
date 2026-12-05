@@ -144,6 +144,10 @@ await state.respond(state.requests.shift(), { ok: true, record, persistence: 'du
 await action; await state.flush();
 assert.equal(changes.at(-1).state, 'all_bet');
 assert.equal(changes.at(-1).label, '高分已全下注');
+await state.update({ boardReady: false });
+assert.equal(changes.at(-1).state, 'analysis_pending', 'a confirmed ledger cannot verify the newly selected board');
+await state.update({ boardReady: true });
+assert.equal(changes.at(-1).state, 'all_bet');
 await state.update({ quotesCurrent: false });
 assert.equal(changes.at(-1).state, 'all_bet');
 assert.equal(changes.at(-1).label, '高分已全下注｜盤口待更新');
