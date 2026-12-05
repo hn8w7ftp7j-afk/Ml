@@ -192,13 +192,13 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   }, []);
   const running = starting || ['starting', 'running'].includes(job?.status);
   const busy = running || otherBusy;
-  const trackBoard = active || validNbaJob(job) || Number(allRun?.leagues?.NBA?.total) > 0;
+  const trackBoard = active || Boolean(onHighScoreStatusChange) || validNbaJob(job) || Number(allRun?.leagues?.NBA?.total) > 0;
   useEffect(() => { onBusyChange(running); }, [running, onBusyChange]);
   useEffect(() => { onJobChange?.(job); }, [job, onJobChange]);
   useEffect(() => { onDateChange(date, explicitDate.current); }, [date, onDateChange]);
   useEffect(() => {
     if (!validDate(preparedScope?.date) || operation.current || preparedScope.date === dateRef.current) return;
-    dateRef.current = preparedScope.date; setDate(preparedScope.date); setRows([]); setSelected(''); setProgress(null);
+    dateRef.current = preparedScope.date; setDate(preparedScope.date); setRows([]); setReaderCoverage(null); setSelected(''); setProgress(null);
   }, [preparedScope]);
   useEffect(() => { try { const saved = JSON.parse(localStorage.getItem(NBA_JOB_STORAGE) || 'null'); if (validNbaJob(saved) && (!explicitDate.current || saved.date === dateRef.current)) { setJob(saved); if (saved.status === 'running' || saved.status === 'starting') setDate(saved.date); } } catch {} }, []);
   useEffect(() => {
@@ -227,7 +227,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
       }
       setReaderStatus(board.readerStatus);
       setReadOnlyBoard(board.readOnly === true || board.scheduleStatus === 'unavailable');
-      setReaderCoverage(board.readerCoverage ? { ...board.readerCoverage, boardDate: board.date } : null);
+      setReaderCoverage({ ...board.readerCoverage, boardDate: board.date });
       setRows(current => board.rows.map(row => {
         const previous = current.find(old => old.game.id === row.game.id);
         const newerSaved = row.result && (!previous?.result || Date.parse(row.result.generatedAt) > Date.parse(previous.result.generatedAt));
@@ -237,6 +237,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
     } catch (cause) {
       if (revision === requestRevision.current && target === dateRef.current) {
         setError(cause.message);
+        setReaderCoverage(null);
         if (cause.code === 'NBA_SCHEDULE_UNAVAILABLE') {
           setReadOnlyBoard(true); setReaderStatus('unverified');
           setRows(current => current.map(row => ({ ...row, readOnly: true, scheduleVerified: false,
@@ -338,7 +339,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
     } catch (cause) { setMessage(''); setError(cause.message); }
     finally { operation.current = false; setStarting(false); }
   }
-  const changeDate = value => { if (!validDate(value)) return; explicitDate.current = true; onDateChange(value, true); dateRef.current = value; requestRevision.current += 1; setRows([]); setProgress(null); setSelected(''); setDate(value); };
+  const changeDate = value => { if (!validDate(value)) return; explicitDate.current = true; onDateChange(value, true); dateRef.current = value; requestRevision.current += 1; setRows([]); setReaderCoverage(null); setProgress(null); setSelected(''); setDate(value); };
   const betReminder = useMemo(() => buildNbaBetReminder(rows, date, now), [rows, date, now]);
   const openingMarketCoverage = useMemo(() => nbaOpeningMarketCoverage(rows, date, job), [rows, date, job]);
   const coverage = readerCoverage?.boardDate === date ? readerCoverage : null;
@@ -348,7 +349,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   useEffect(() => {
     onBoardStateChange?.({ date, readerStatus, analysisGameCount: betReminder.analysisGameCount, openingMarketCoverage });
   }, [date, readerStatus, betReminder.analysisGameCount, openingMarketCoverage, onBoardStateChange]);
-  return <NbaBetRecordProvider date={date} active={active} candidates={betReminder.candidates} quotesCurrent={betReminder.quotesCurrent} analysisReady={!running} onHighScoreStatusChange={onHighScoreStatusChange}><div hidden={!active} aria-label="NBA 主站分析">
+  return <NbaBetRecordProvider date={date} active={active} candidates={betReminder.candidates} quotesCurrent={betReminder.quotesCurrent} analysisReady={!running} boardReady={Boolean(coverage)} onHighScoreStatusChange={onHighScoreStatusChange}><div hidden={!active} aria-label="NBA 主站分析">
     <nav className="mainTabs"><button className={view === 'board' ? 'active' : ''} onClick={() => setView('board')}>今日盤口</button><button className={view === 'results' ? 'active' : ''} onClick={() => setView('results')}>分析結果</button><button className={view === 'ranking' ? 'active' : ''} onClick={() => setView('ranking')}>影子排名</button><button className={view === 'records' ? 'active' : ''} onClick={() => setView('records')}>下注紀錄</button><button className={view === 'data' ? 'active' : ''} onClick={() => setView('data')}>賽程與球員</button><button className={view === 'validation' ? 'active' : ''} onClick={() => setView('validation')}>模型驗證</button></nav>
     {error && <div className="errorBox" role="alert">{error}{error.includes('登入') && <a href="/login?next=/?sport=NBA">重新登入</a>}<button className="mini" onClick={() => setError('')}>關閉</button></div>}
     {message && <div className="noticeBox" role="status">{message}{message.startsWith('NBA 已處理') && <small>這是上次分析結果；目前盤口同步狀態請見下方。</small>}</div>}

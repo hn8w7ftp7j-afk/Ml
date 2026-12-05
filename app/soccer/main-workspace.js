@@ -135,7 +135,7 @@ function Standings({ board }) {
   return <div className="soccerStandings">{groups.map((group, index) => <section className="panel" key={group.id || group.name || index}><h2>{group.name || '聯賽積分榜'}</h2><div className="soccerTableWrap" tabIndex="0" role="region" aria-label={`${group.name || '聯賽'}積分榜，可左右捲動`}><table className="soccerTable"><thead><tr><th scope="col">排名</th><th scope="col">球隊</th><th scope="col">場</th><th scope="col">勝</th><th scope="col">和</th><th scope="col">敗</th><th scope="col">淨球</th><th scope="col">積分</th></tr></thead><tbody>{(group.rows || []).map((row, rowIndex) => <tr key={row.team?.id || row.id || rowIndex}><td>{row.rank ?? '—'}</td><th scope="row">{teamName(row.team)}</th><td>{row.played ?? '—'}</td><td>{row.won ?? '—'}</td><td>{row.drawn ?? '—'}</td><td>{row.lost ?? '—'}</td><td>{row.goalDifference ?? '—'}</td><td><strong>{row.points ?? '—'}</strong></td></tr>)}</tbody></table></div></section>)}</div>;
 }
 
-export default function SoccerMainWorkspace({ active = true, embedded = false, selectedLeague = 'EPL', allRun = null, onAnalyzeAll = null, otherBusy = false, onHighScoreStatusChange = null, onBusyChange = null, onScopeChange = null, requestedScope = null }) {
+export default function SoccerMainWorkspace({ active = true, embedded = false, trackBetStatus = false, selectedLeague = 'EPL', allRun = null, onAnalyzeAll = null, otherBusy = false, onHighScoreStatusChange = null, onBusyChange = null, onScopeChange = null, requestedScope = null }) {
   const [location, setLocation] = useState({ league: Object.hasOwn(SOCCER_LEAGUES, selectedLeague) ? selectedLeague : 'EPL', date: '', view: 'markets' });
   const [responses, setResponses] = useState({});
   const [loadingKey, setLoadingKey] = useState('');
@@ -155,6 +155,19 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, s
   const boardLoading = useRef(false); boardLoading.current = busy;
   const error = failure?.key === key ? failure.message : '';
   const league = SOCCER_LEAGUES[location.league];
+  const trackBoard = active || trackBetStatus;
+  const batchRow = allRun?.leagues?.[location.league];
+
+  // Each unopened league owns its own market board. Never derive its date or
+  // view from the unrelated sport currently in the address bar.
+  useEffect(() => {
+    if (active || !trackBetStatus || location.date) return;
+    const today = taipeiDate();
+    const batchDate = batchRow?.boardDate;
+    const followsBatch = validDate(batchDate) && ['preparing', 'running'].includes(allRun?.state);
+    setLocation({ league: location.league, date: followsBatch ? batchDate : today,
+      view: followsBatch && batchDate !== today ? 'schedule' : 'markets' });
+  }, [active, trackBetStatus, location.league, location.date, allRun?.state, batchRow?.boardDate]);
 
   useEffect(() => {
     if (!active) return;
@@ -183,15 +196,15 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, s
   }, [active, embedded, selectedLeague]);
 
   useEffect(() => {
-    if (!active || !location.date) return;
+    if (!trackBoard || !location.date) return;
     const controller = new AbortController();
     const token = ++generation.current;
     let timedOut = false;
     setLoadingKey(key);
-    setFailure(null);
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 45_000);
     requestBoard(location, controller.signal).then(body => {
       if (token !== generation.current || controller.signal.aborted) return;
+      setFailure(null);
       setResponses(previous => ({ ...previous, [key]: body }));
     }).catch(cause => {
       if (token !== generation.current || (controller.signal.aborted && !timedOut)) return;
@@ -201,31 +214,41 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, s
       if (token === generation.current) setLoadingKey('');
     });
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [key, location.date, refresh, active]);
+  }, [key, location.date, location.runId, refresh, trackBoard]);
 
   useEffect(() => {
-    if (!active || location.view !== 'markets' || !location.date) return;
+    if (!trackBoard || !location.date || (active && location.view !== 'markets')) return;
+    const interval = active ? 30000 : 60000;
     let cancelled = false, timer;
     const poll = () => {
       if (cancelled) return;
       if (!boardLoading.current && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
         const today = taipeiDate();
-        if (today !== latestLocation.current.date) setLocation(current => ({ ...current, date: today }));
+        if (location.view === 'markets' && today !== latestLocation.current.date) setLocation(current => ({ ...current, date: today }));
         setRefresh(value => value + 1);
       }
-      timer = setTimeout(poll, 30000);
+      timer = setTimeout(poll, interval);
     };
-    timer = setTimeout(poll, 30000);
+    timer = setTimeout(poll, interval);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [active, location.view, location.date]);
+  }, [active, trackBoard, location.view, location.date]);
 
   useEffect(() => {
-    if (!active || !location.date) return;
+    if (!trackBoard || !location.date) return;
     const scoped = runLocation(location, allRun);
     if (!scoped) return;
     const scope = `${scoped.runId}:${location.league}`;
     if (appliedRuns.current.has(scope)) return;
     appliedRuns.current.add(scope);
+    if (!active) {
+      // A background job has its own board date and must never navigate the
+      // user's active league or resurrect an old local batch after midnight.
+      if (!['preparing', 'running'].includes(allRun?.state) && batchRow?.boardDate !== location.date) return;
+      const next = batchRow.boardDate !== location.date
+        ? { league: location.league, date: batchRow.boardDate, view: 'schedule', runId: scoped.runId } : scoped;
+      if (next.date !== location.date || next.runId !== location.runId) setLocation(next);
+      return;
+    }
     const query = new URLSearchParams(window.location.search);
     // Existing links/manual date choices cannot be reset by a late old batch.
     const preserveDate = manualRun.current === scoped.runId
@@ -237,7 +260,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, s
       window.history.replaceState(null, '', workspaceUrl(next, embedded));
       setLocation(next);
     }
-  }, [active, embedded, location.league, location.date, allRun?.runId, allRun?.leagues?.[location.league]?.boardDate]);
+  }, [active, trackBoard, embedded, location.league, location.date, allRun?.runId, batchRow?.boardDate, allRun?.state]);
 
   useEffect(() => {
     if (!active || !requestedScope || requested.current === requestedScope) return;
@@ -255,12 +278,12 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, s
   }, [active, embedded, selectedLeague, requestedScope]);
 
   useEffect(() => {
-    if (!active || !location.date) return;
+    if (!trackBoard || !location.date) return;
     const signature = `${boardKey(location)}:${location.date}:${location.runId || ''}`;
     if (reportedScope.current === signature) return;
     reportedScope.current = signature;
     scopeCallback.current?.({ ...location, runId: location.runId || '' });
-  }, [active, location.league, location.date, location.view, location.runId]);
+  }, [trackBoard, location.league, location.date, location.view, location.runId]);
 
   useEffect(() => { if (!active) setHistoryRequested(false); }, [active]);
 
@@ -302,7 +325,18 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, s
   const displayCount = location.view === 'standings' ? '積分榜' : `${games.length} 場`;
   const dateInputId = `soccer-date-${location.league.toLowerCase()}`;
 
-  if (!active && !opened.current) return null;
+  const hasReminderBoard = Boolean(board && location.view !== 'standings');
+  const boardVerified = hasReminderBoard && board.date === location.date && !error;
+  const batchStatus = allRun?.runId === location.runId && batchRow?.boardDate === location.date ? batchRow?.status : null;
+  const batchPending = ['preparing', 'queued', 'running', 'result_pending'].includes(batchStatus);
+  const coverageComplete = board?.marketCoverage?.complete !== false;
+  useEffect(() => {
+    if (!trackBoard || !location.date || hasReminderBoard) return;
+    onHighScoreStatusChange?.({ league: location.league, date: location.date, state: 'analysis_pending',
+      label: '高分狀態待確認', total: null, recorded: null, unbet: null });
+  }, [trackBoard, location.league, location.date, location.view, location.runId, hasReminderBoard, onHighScoreStatusChange]);
+
+  if (!trackBoard && !opened.current) return null;
   const WorkspaceElement = embedded ? 'section' : 'main';
   return <WorkspaceElement className={embedded ? 'soccerApp soccerEmbedded' : 'appShell soccerApp'} hidden={!active} aria-label={embedded ? `${league.name}分析工作區` : undefined}>
     {!embedded && <>
@@ -337,7 +371,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, s
       {board?.cohortPersistence?.persisted===false&&<p className="soccerAnalysisWarning" role="status">賽程紀錄暫未保存，統計範圍尚未確認。</p>}
       {busy && !board && <div className="panel soccerLoading" role="status">正在取得{league.name}資料…</div>}
       {board && location.view === 'standings' && <><p className="soccerAvailability">目前賽季積分，不回推所選日期。</p><Standings board={board}/></>}
-      {board && location.view !== 'standings' && <SoccerAnalysisProvider key={key} games={games} runId={location.runId||''} league={location.league.toLowerCase()} date={location.date} batchScope={key} batchRequest={leagueBatchRequest} onHighScoreStatusChange={onHighScoreStatusChange} onBusyChange={onBusyChange} externalBusy={otherBusy}><div className="soccerGames">{games.map(game => <MatchCard key={game.id} game={game} showDate={location.view === 'upcoming' || location.view === 'markets'}/>)}</div>{!games.length&&<section className="emptyBoard soccerEmpty"><h2>{location.view === 'markets' ? '目前尚無已配對的未開賽盤口' : location.view === 'upcoming' ? '來源未列出近期賽事' : '來源未列出當日賽事'}</h2><p>{location.view === 'markets' ? '收到新盤口後會自動更新；尚未配對的原盤可在上方原盤明細查閱。' : location.view === 'upcoming' ? '來源在目前查詢範圍沒有列出賽事，完整賽程仍未確認。' : `本次來源未列出 ${dateLabel}（台灣時間）的${league.name}賽事，完整賽程仍未確認。`}</p>{location.view === 'schedule' && <button type="button" className="primary" onClick={() => navigate({ ...location, view: 'upcoming' })}>查看近期賽程</button>}</section>}</SoccerAnalysisProvider>}
+      {board && location.view !== 'standings' && <SoccerAnalysisProvider key={`${key}:${location.runId || ''}`} reminderOnly={!active} reminderReady={boardVerified && batchStatus !== 'failed'} batchPending={batchPending} coverageComplete={coverageComplete} games={games} runId={location.runId||''} league={location.league.toLowerCase()} date={location.date} batchScope={key} batchRequest={leagueBatchRequest} onHighScoreStatusChange={onHighScoreStatusChange} onBusyChange={onBusyChange} externalBusy={otherBusy}>{active && <><div className="soccerGames">{games.map(game => <MatchCard key={game.id} game={game} showDate={location.view === 'upcoming' || location.view === 'markets'}/>)}</div>{!games.length&&<section className="emptyBoard soccerEmpty"><h2>{location.view === 'markets' ? '目前尚無已配對的未開賽盤口' : location.view === 'upcoming' ? '來源未列出近期賽事' : '來源未列出當日賽事'}</h2><p>{location.view === 'markets' ? '收到新盤口後會自動更新；尚未配對的原盤可在上方原盤明細查閱。' : location.view === 'upcoming' ? '來源在目前查詢範圍沒有列出賽事，完整賽程仍未確認。' : `本次來源未列出 ${dateLabel}（台灣時間）的${league.name}賽事，完整賽程仍未確認。`}</p>{location.view === 'schedule' && <button type="button" className="primary" onClick={() => navigate({ ...location, view: 'upcoming' })}>查看近期賽程</button>}</section>}</>}</SoccerAnalysisProvider>}
     </section>
   </WorkspaceElement>;
 }

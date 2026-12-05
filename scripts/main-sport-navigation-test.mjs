@@ -28,14 +28,14 @@ function handler(name) {
   return source.slice(start, end + 4);
 }
 const writes = [], scopes = {};
-let selected = '', nba = false, opened = [], entries = {}, baseball = '';
+let selected = '', nba = false, entries = {}, baseball = '';
 const ctx = vm.createContext({
   MAIN_SOCCER_LEAGUES, mainSportHref, allLeagueBoardDate,
   nbaDate: '2026-10-21', date: '2026-10-19', taipeiDate: () => '2026-10-19',
   allLeagueRunRef: { current: { runId: 'workflow-navigation-101', leagues: { EPL: { boardDate: '2026-10-20' }, UCL: { boardDate: '2026-10-22' }, KBO: { boardDate: '2026-10-23' } } } },
   leagueDatesRef: { current: {} }, soccerScopesRef: { current: scopes },
   setNbaSelected: value => { nba = value; }, setSoccerSelected: value => { selected = value; },
-  setSoccerOpened: update => { opened = update(opened); }, setSoccerEntryScopes: update => { entries = update(entries); },
+  setSoccerEntryScopes: update => { entries = update(entries); },
   selectLeague: value => { baseball = value; },
   window: { history: { replaceState: (_state, _title, href) => writes.push(href) } },
 });
@@ -50,7 +50,8 @@ assert.equal(entries.EPL.date, '2026-10-20'); assert.equal(entries.EPL.view, 'sc
 ctx.selectNba(); assert.equal(nba, true); assert.equal(selected, ''); assert.equal(writes.at(-1), '/?sport=NBA&date=2026-10-21');
 ctx.selectBaseball('KBO'); assert.equal(nba, false); assert.equal(selected, ''); assert.equal(baseball, 'KBO');
 assert.equal(writes.at(-1), '/?league=KBO&date=2026-10-23');
-assert.deepEqual(Array.from(opened), ['EPL', 'UCL']);
+assert.match(source, /MAIN_SOCCER_LEAGUES\.map\(id => <SoccerMainWorkspace\b[^>]+trackBetStatus=\{storageReady\}/,
+  'league reminders are mounted for both football leagues on a cold start, including from a different sport');
 const count = writes.length; ctx.selectSoccer('MLB'); assert.equal(writes.length, count, 'football dispatch never accepts baseball scope');
 assert.doesNotMatch(handler('selectSoccer'), /location\.(?:href|assign|replace)|\/soccer/);
 assert.match(source, /hidden=\{nbaSelected \|\| Boolean\(soccerSelected\)\}/);

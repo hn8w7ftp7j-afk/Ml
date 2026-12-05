@@ -15,7 +15,7 @@ async function request(url, options = {}) {
   if (!response.ok || result.ok !== true) throw Object.assign(new Error(result.error || '永久紀錄讀寫失敗。'), { status: response.status });
   return result;
 }
-export function NbaBetRecordProvider({ date, active, candidates = [], analysisReady = true, quotesCurrent = true, onHighScoreStatusChange, children }) {
+export function NbaBetRecordProvider({ date, active, candidates = [], analysisReady = true, boardReady = true, quotesCurrent = true, onHighScoreStatusChange, children }) {
   const [records, setRecords] = useState([]), [status, setStatus] = useState('loading');
   const [recordsDate, setRecordsDate] = useState('');
   const [error, setError] = useState(''), [pending, setPending] = useState(new Set()), [failed, setFailed] = useState(new Set());
@@ -62,7 +62,7 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
   const candidateKey = candidate => key({ date, gameId: candidate.game.id, marketKey: candidate.marketKey, side: candidate.side });
   const awaitingReceipt = candidates.some(candidate => attempts.current.has(candidateKey(candidate)));
   const summary = summarizeHighScoreBets(candidates, {
-    analysisReady,
+    analysisReady: boardReady && analysisReady,
     ledgerReady: ledgerStatus === 'ready' && !awaitingReceipt,
     isRecorded: candidate => confirmedKeys.has(candidateKey(candidate)),
   });
