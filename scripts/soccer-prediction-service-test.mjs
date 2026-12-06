@@ -133,9 +133,31 @@ try {
       await fixtureDb.db.query('INSERT INTO sports_soccer_analysis_v1(league,game_id,analysis_hash,observed_at,payload) VALUES($1,$2,$3,$4,$5::jsonb)',
         [league,low.gameId,soccerAnalysisHash(canonical(unscored)),observedAt,JSON.stringify(unscored)]);
     }
+    // Simulate a frequently reanalyzed game with many older immutable rows.
+    // Once the nearest scored original is found, their JSON must stay unread.
+    const older=Array.from({length:64},(_,i)=>{
+      const observedAt=new Date(Date.parse(low.observedAt)-(i+1)*60000).toISOString();
+      const payload={...scope,observedAt,directions:[]};
+      return {revision:soccerAnalysisHash(canonical(payload)),observed_at:observedAt,payload};
+    });
+    await fixtureDb.db.query(`INSERT INTO sports_soccer_analysis_v1 (league,game_id,analysis_hash,observed_at,payload)
+      SELECT $1,$2,revision,observed_at,payload FROM jsonb_to_recordset($3::jsonb)
+      AS rows(revision text,observed_at timestamptz,payload jsonb)`,[league,low.gameId,JSON.stringify(older)]);
     const versions=await listSoccerAnalysis(league,low.gameId,low.date);
     assert.equal(versions.length,5);assert.ok(versions.every(row=>row.revision!==low.revision));
-    const archived=await loadSoccerHistoricalPrediction(versions[0]);
+    let lookup,archived;
+    const queryDb=globalThis.__SOCCER_TEST_SQL;
+    globalThis.__SOCCER_TEST_SQL=(queries,transaction)=>{
+      lookup=queries.find(({query})=>query.includes('PREDICTION_SCORE_AVAILABLE'))||lookup;
+      return queryDb(queries,transaction);
+    };
+    try { archived=await loadSoccerHistoricalPrediction(versions[0]); }
+    finally { globalThis.__SOCCER_TEST_SQL=queryDb; }
+    const plan=(await fixtureDb.db.query('EXPLAIN (ANALYZE, FORMAT JSON) '+lookup.query,lookup.params)).rows[0]['QUERY PLAN'][0].Plan;
+    const nodes=node=>[node,...(node.Plans||[]).flatMap(nodes)];
+    const scoreFilter=nodes(plan).find(node=>node.Filter?.includes('PREDICTION_SCORE_AVAILABLE'));
+    assert.ok(scoreFilter && scoreFilter['Actual Rows']+(scoreFilter['Rows Removed by Filter']||0)<=6,
+      'scan only the five newer unscored JSON payloads and the matching prior prediction');
     assert.equal(archived.revision,low.revision);assert.equal(archived.status,'HISTORICAL_PREDICTION');
     assert.equal(archived.eligible,false);assert.equal(archived.executable,false);
     assert.equal(archived.quotes.length,8);assert.ok(archived.quotes.every(q=>q.water===.01));
