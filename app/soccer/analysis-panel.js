@@ -13,6 +13,9 @@ import { buildSoccerRanking } from '../../lib/soccer/ranking.js';
 import { SOCCER_ALL_LEAGUE_STORAGE, validateSoccerAnalysisPayload, soccerSavedAnalysisState, findSoccerBackgroundJob, soccerBackgroundStates } from '../../lib/soccer/background-client.js';
 
 const Context=createContext(null);
+// Allow the 60-second analysis route to finish and deliver its response.
+const analysisRequestTimeoutMs=65000;
+const interruptedResponse=()=>Object.assign(Error('分析回應中斷'),{responseUnconfirmed:true});
 const matchCardHeaders={Accept:'application/vnd.soccer.match-card+json'};
 const clock=v=>v?new Date(v).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'—';
 const pct=v=>Number.isFinite(v)?`${(v*100).toFixed(1)}%`:'—';
@@ -55,7 +58,7 @@ function savedScope(state){
 function savedReadStatus(game,state){
   const scope=savedScope(state);
   if(scope&&scope!==scopeKey(game))return 'RECOVERING';
-  if(state?.historicalPredictionReadFailed||state?.recoveryError&&!state.data&&(!state.status||state.status==='error'))return 'RECOVERY_FAILED';
+  if(state?.historicalPredictionReadFailed||state?.recoveryError&&!state.data&&(!state.status||['error','unconfirmed'].includes(state.status)))return 'RECOVERY_FAILED';
   return scope&&state.status?null:'RECOVERING';
 }
 export function soccerAnalysisPresentation(state,now=Date.now(),game=null){
@@ -81,6 +84,7 @@ export function soccerAnalysisPresentation(state,now=Date.now(),game=null){
   if(started&&!data&&!['queued','loading','error'].includes(state?.status))return{analysisStatus:'CLOSED',analysisLabel:'未載入已保存分析',selectionResult:null,selectionLabel:'已開賽・不列排名',current:false};
   let analysisStatus='NOT_STARTED';
   if(['queued','loading'].includes(state?.status))analysisStatus='PROCESSING';
+  else if(state?.status==='unconfirmed')analysisStatus='UNVERIFIED';
   else if(state?.status==='error')analysisStatus=state.analysisStatus==='INSUFFICIENT_DATA'?'INSUFFICIENT_DATA':'FAILED';
   else if(state?.status==='done')analysisStatus=state.data?.analysisStatus==='INSUFFICIENT_DATA'?'INSUFFICIENT_DATA':soccerResearchIsCurrent(state,now)?'COMPLETED':'UNVERIFIED';
   const current=analysisStatus==='COMPLETED';
@@ -451,10 +455,17 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   // budget; real identity, kickoff and lifecycle changes still restart them.
   },[currentScope,reminderOnly]);
   function pump(){
-    while(alive.current&&active.current<2&&queue.current.length){const task=queue.current.shift(),game=task.game;active.current++;const controller=new AbortController(),requestedAt=Date.now(),epoch=epochFor(game),receipt=beginReceipt(game);controllers.current.add(controller);let timedOut=false,refreshPredictionHistory=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},50000);patch(game.id,{status:'loading',error:''});
+    while(alive.current&&active.current<2&&queue.current.length){const task=queue.current.shift(),game=task.game;active.current++;const controller=new AbortController(),requestedAt=Date.now(),epoch=epochFor(game),receipt=beginReceipt(game);controllers.current.add(controller);let timedOut=false,refreshPredictionHistory=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},analysisRequestTimeoutMs);patch(game.id,{status:'loading',error:''});
       fetch('/api/soccer/analysis',{method:'POST',headers:{...matchCardHeaders,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({league:game.league,date:game.date,eventId:game.sourceId})}).then(async r=>{
-        const body=await r.json();
-        if(!r.ok||!body.ok)throw Object.assign(Error(r.status===401?'登入已過期':body.error||'核對失敗'),{analysisStatus:body.analysisStatus,qaFlag:body.qaFlag,analysisRunId:body.analysisRunId});
+        if(r.status===401)throw Error('登入已過期');
+        if([502,504].includes(r.status))throw interruptedResponse();
+        let body;
+        try{body=await r.json();}catch(error){
+          if(error.name==='AbortError')throw error;
+          if(r.ok||r.status>=500)throw interruptedResponse();
+          throw Error('核對失敗');
+        }
+        if(!r.ok||!body.ok)throw Object.assign(Error(body.error||'核對失敗'),{analysisStatus:body.analysisStatus,qaFlag:body.qaFlag,analysisRunId:body.analysisRunId});
         const {historicalPrediction,historicalPredictionReadFailed,...d}=body;
         const hasHistory=Object.hasOwn(body,'historicalPrediction');
         const history=hasHistory?savedPredictionHistory({historicalPrediction,historicalPredictionReadFailed}):null;
@@ -466,7 +477,23 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         patch(game.id,()=>{const invalidated=epochFor(game)!==epoch||!receiptCurrent(receipt);if(invalidated)needsCurrentCheck.current=true;
           return{...(!invalidated&&history),status:'done',data:d,currentResearch:invalidated?null:d.currentResearch||null,currentResearchRequestedAt:requestedAt,currentResearchReceivedAt:Date.now(),error:''};});
         task.resolve(d);
-      }).catch(e=>{refreshPredictionHistory=Boolean(savedReadStatus(game,latestStates.current[game.id]));patch(game.id,{status:'error',analysisStatus:e.analysisStatus==='INSUFFICIENT_DATA'?'INSUFFICIENT_DATA':'FAILED',qaFlag:e.qaFlag||'BLOCKED',analysisRunId:e.analysisRunId||null,error:timedOut?'核對逾時，請重試':e.name==='AbortError'?'核對已停止':e.message});task.resolve(null);}).finally(()=>{clearTimeout(timer);controllers.current.delete(controller);pending.current.delete(game.id);active.current--;if(refreshPredictionHistory && alive.current)void refreshSavedGames.current?.([game.id]);pump();});
+      },error=>{
+        if(error.name==='AbortError')throw error;
+        throw interruptedResponse();
+      }).catch(e=>{
+        const unconfirmed=timedOut||e.responseUnconfirmed===true;
+        refreshPredictionHistory=unconfirmed||Boolean(savedReadStatus(game,latestStates.current[game.id]));
+        if(unconfirmed){
+          // Losing the POST response does not tell us whether the server saved
+          // the analysis. Reconnect to the same game's journal without a new POST.
+          patch(game.id,{status:'unconfirmed',analysisStatus:'UNVERIFIED',qaFlag:null,analysisRunId:null,
+            currentResearch:null,error:timedOut?'等待分析回應逾時，正在讀取已保存結果':'分析回應中斷，正在讀取已保存結果'});
+        }else{
+          patch(game.id,{status:'error',analysisStatus:e.analysisStatus==='INSUFFICIENT_DATA'?'INSUFFICIENT_DATA':'FAILED',
+            qaFlag:e.qaFlag||'BLOCKED',analysisRunId:e.analysisRunId||null,error:e.name==='AbortError'?'核對已停止':e.message});
+        }
+        task.resolve(null);
+      }).finally(()=>{clearTimeout(timer);controllers.current.delete(controller);pending.current.delete(game.id);active.current--;if(refreshPredictionHistory && alive.current)void refreshSavedGames.current?.([game.id]);pump();});
     }
   }
   function run(game){if(pending.current.has(game.id))return pending.current.get(game.id);if(externalBusyRef.current)return Promise.resolve(null);epochs.current.set(game.id,(epochs.current.get(game.id)||0)+1);patch(game.id,{status:'queued',error:'',recoveryError:''});const promise=new Promise(resolve=>queue.current.push({game,resolve}));pending.current.set(game.id,promise);pump();return promise;}
