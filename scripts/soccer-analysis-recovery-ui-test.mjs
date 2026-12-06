@@ -184,6 +184,62 @@ await test('a hidden board skips scheduled full reads, resumes once and ignores 
   }finally{h.unmount();await flush();}
 });
 
+await test('a lost analysis response reconciles the server journal without declaring a QA failure or submitting twice', async () => {
+  for (const cause of ['deadline', 'gateway', 'truncated', 'html-service-error', 'network']) {
+    const row=game(), h=harness({games:[row]});
+    try {
+      const provider=h.mount(), previous=cause==='gateway'?analysis(row):null;
+      h.reads[0].respond(head(row,previous));await flush();h.render();
+      const run=provider.props.value.run(row);
+      if(cause==='deadline'){
+        const route=fs.readFileSync('app/api/soccer/analysis/route.js','utf8');
+        const serverMs=Number(route.match(/maxDuration\s*=\s*(\d+)/)[1])*1000;
+        const deadline=[...h.timers.values()].find(timer=>!timer.interval&&timer.delay>serverMs);
+        assert.ok(deadline,'client must allow the server deadline plus response transport');
+        h.setNow(now+deadline.delay);await h.tick(deadline.delay);
+      }else if(cause==='gateway')h.posts[0].resolve(new Response('Gateway timeout',{status:504}));
+      else if(cause==='truncated')h.posts[0].resolve(new Response('{"ok":'));
+      else if(cause==='html-service-error')h.posts[0].resolve(new Response('<html>Unavailable</html>',{status:503}));
+      else h.posts[0].reject(new TypeError('Failed to fetch'));
+      await run;await flush();h.render();
+      assert.equal(h.reads.length,2,'reconcile even after a previously confirmed head or empty journal');
+      assert.equal(h.state[0][row.id].qaFlag,null);
+      assert.equal(h.ctx.soccerAnalysisPresentation(h.state[0][row.id],now,row).analysisStatus,'UNVERIFIED');
+      assert.equal(h.counts().failed,0);
+      if(previous){
+        assert.equal(h.state[0][row.id].data.revision,previous.revision);
+        assert.equal(h.ctx.soccerResearchIsCurrent(h.state[0][row.id]),false);
+      }
+      h.reads[1].respond({...head(row,null),runs:[{analysisStatus:'PROCESSING',analysisRunId:'soccer-new-run',startedAt:new Date(now).toISOString()}]});
+      await flush();h.render();assert.equal(h.counts().processing,1);
+      h.setNow(now+66000);await h.tick(10000);
+      const result=analysis(row,{analysisRunId:'soccer-new-run',revision:'recovered-save',observedAt:new Date(now+66000).toISOString()});
+      result.currentResearch.checkedAt=new Date(now+66000).toISOString();
+      h.reads[2].respond(head(row,result));await flush();h.render();
+      assert.equal(h.state[0][row.id].data.revision,result.revision);assert.equal(h.counts().completed,1);
+      assert.equal(h.posts.length,1,'read-only recovery never launches another analysis');
+    } finally {h.unmount();await flush();}
+  }
+});
+
+await test('login errors, verified server failures and local validation errors survive POST transport recovery', async () => {
+  const row=game(),h=harness({games:[row]});
+  try{
+    const provider=h.mount();h.reads[0].respond(head(row,null));await flush();h.render();
+    const failed=async respond=>{
+      const run=provider.props.value.run(row);respond(h.posts.at(-1));await run;await flush();h.render();
+      assert.equal(h.reads.length,1);return h.state[0][row.id];
+    };
+    const auth=await failed(call=>call.resolve(new Response('Unauthorized',{status:401})));
+    assert.equal(auth.error,'登入已過期');
+    const insufficient=await failed(call=>call.respond({ok:false,error:'缺少同場證據',analysisStatus:'INSUFFICIENT_DATA',qaFlag:'BLOCKED'},503));
+    assert.equal(insufficient.analysisStatus,'INSUFFICIENT_DATA');assert.equal(insufficient.error,'缺少同場證據');
+    h.ctx.validateSoccerAnalysisPayload=()=>{throw new TypeError('invalid payload');};
+    const invalid=await failed(call=>call.respond(analysis(row)));
+    assert.equal(invalid.status,'error');assert.equal(invalid.error,'invalid payload');
+  }finally{h.unmount();await flush();}
+});
+
 await test('initial head timeout is distinct from no saved result, manual failure and unmount', async () => {
   const row=game(),h=harness({games:[row]});
   try {
