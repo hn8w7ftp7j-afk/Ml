@@ -80,7 +80,7 @@ async function settleGame(task) {
 }
 
 async function analyzeSoccerTasks(runId, batch, tasks) {
-  // Use the same two independent game requests as the single-league UI.
+  // Limit each durable league batch to two concurrent games.
   const first = tasks.slice(0, 2);
   const running = new Set(first.map(task => task.game.gamePk));
   const results = [];
