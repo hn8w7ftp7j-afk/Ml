@@ -121,7 +121,12 @@ const input = { date, batches: [{ league: 'NBA', date, tasks: [task, { ...task, 
 const output = await workflow.all(input);
 assert.equal(output.batches.length, 5); assert.equal(output.batches[0].results.length, 2); assert.equal(output.batches[0].completed, 0);
 assert.equal(output.batches.slice(1).every(batch => batch.completed === 1), true);
-assert.ok(publications.some(p => p.league === 'NBA' && p.results.length === 1 && p.runningGamePks.length === 0));
+const nbaTasks = input.batches[0].tasks;
+assert.deepEqual(
+  publications.filter(p => p.league === 'NBA').map(p => [p.results.length, p.runningGamePks]),
+  [[0, [nbaTasks[0].game.gamePk]], [1, [nbaTasks[1].game.gamePk]], [2, []]],
+  'Serial NBA progress publishes each settled result and the next active game together',
+);
 assert.equal(publications.at(-1).league, 'CPBL');
 const page = read('app/page.js');
 assert.ok(page.includes('NbaMainWorkspace active={nbaSelected}'));
