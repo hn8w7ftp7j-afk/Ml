@@ -117,6 +117,15 @@ for (const quote of quotes) {
     assert.equal(row.weight, 1 / 16);
   }
 }
+// A consumer editing its displayed evidence cannot change another quote's
+// validated basis, even when both were prepared from one frozen scenario set.
+const repeatedContext = {quote:quotes[0], game, evidence, distribution:quotes[0].period === 'FT' ? ft : ht, scenarioResearch:research, now};
+const displayed = prepareSoccerScoringInputs(repeatedContext).preparation.research.validationEvidence;
+displayed.calibration.sourceArchiveHashes.documentsSha256 = 'altered';
+displayed.totalModelError.requiredEvidence.length = 0;
+const repeated = prepareSoccerScoringInputs(repeatedContext).preparation.research.validationEvidence;
+assert.notEqual(repeated.calibration.sourceArchiveHashes.documentsSha256, 'altered');
+assert.ok(repeated.totalModelError.requiredEvidence.length);
 assert.equal(hash({ research, evidence, ft, ht, quotes }), beforeHash, 'preparation must not mutate source, model or quote inputs');
 
 const uclPayload = JSON.parse(fs.readFileSync('scripts/fixtures/soccer/ucl-summary.json'));

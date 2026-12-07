@@ -69,35 +69,70 @@ async function publishProgressStep(runId, batch, results, runningGamePks) {
   }
 }
 
+async function settleGame(task) {
+  try { return await analyzeGameStep(task); }
+  catch (error) {
+    return { ok: false, status: 500,
+      error: String(error?.message || error || '背景分析失敗'),
+      code: 'BACKGROUND_STEP_FAILED', blocking: [], warnings: [], retryable: true,
+      task: resultTask(task) };
+  }
+}
+
+async function analyzeSoccerTasks(runId, batch, tasks) {
+  // Use the same two independent game requests as the single-league UI.
+  const first = tasks.slice(0, 2);
+  const running = new Set(first.map(task => task.game.gamePk));
+  const results = [];
+  let next = first.length;
+  await publishProgressStep(runId, batch, [], [...running]);
+
+  async function worker(index) {
+    while (index < tasks.length) {
+      const task = tasks[index];
+      results[index] = await settleGame(task);
+      running.delete(task.game.gamePk);
+
+      // Refill this slot immediately even if the other game is still running.
+      index = next++;
+      if (index < tasks.length) running.add(tasks[index].game.gamePk);
+      await publishProgressStep(runId, batch, results.filter(Boolean), [...running]);
+    }
+  }
+  await Promise.all(first.map((_, index) => worker(index)));
+  return results;
+}
+
+async function analyzeLeagueTasks(batch, tasks) {
+  if (!tasks.length) return [];
+  const runId = getWorkflowMetadata().workflowRunId;
+  if (batch.league === 'EPL' || batch.league === 'UCL') return analyzeSoccerTasks(runId, batch, tasks);
+
+  const results = [];
+  const concurrency = batch.league === 'MLB' ? 2 : 1;
+  for (let offset = 0; offset < tasks.length; offset += concurrency) {
+    const group = tasks.slice(offset, offset + concurrency);
+    const pending = new Set(group.map(task => Number(task.game.gamePk)));
+    await publishProgressStep(runId, batch, results, [...pending]);
+    await Promise.allSettled(group.map(async task => {
+      results.push(await settleGame(task));
+      pending.delete(Number(task.game.gamePk));
+      // The next serial game publishes this settlement together with its start.
+      if (concurrency > 1 || offset + group.length === tasks.length) {
+        await publishProgressStep(runId, batch, [...results], [...pending]);
+      }
+    }));
+  }
+  return results;
+}
+
 export async function analyzeBoardWorkflow(input) {
   'use workflow';
 
   if (!input || !Array.isArray(input.tasks) || !input.tasks.length || input.tasks.length > 20) {
     throw new FatalError('背景分析工作缺少有效場次');
   }
-  const results = [];
-  const concurrency = input.league === 'MLB' ? 2 : 1;
-  for (let offset = 0; offset < input.tasks.length; offset += concurrency) {
-    const batch = input.tasks.slice(offset, offset + concurrency);
-    await publishProgressStep(getWorkflowMetadata().workflowRunId, input, results, batch.map(task => Number(task.game.gamePk)));
-    const pending = new Set(batch.map(task => Number(task.game.gamePk)));
-    await Promise.allSettled(batch.map(async task => {
-      let result;
-      try { result = await analyzeGameStep(task); }
-      catch (error) {
-        result = { ok: false, status: 500,
-          error: String(error?.message || error || '背景分析失敗'),
-          code: 'BACKGROUND_STEP_FAILED', blocking: [], warnings: [], retryable: true,
-          task: resultTask(task) };
-      }
-      results.push(result);
-      pending.delete(Number(task.game.gamePk));
-      // The next serial game publishes this settlement together with its start.
-      if (concurrency > 1 || offset + batch.length === input.tasks.length) {
-        await publishProgressStep(getWorkflowMetadata().workflowRunId, input, [...results], [...pending]);
-      }
-    }));
-  }
+  const results = await analyzeLeagueTasks(input, input.tasks);
   const output = {
     ok: results.every(result => result.ok),
     league: input.league,
@@ -123,32 +158,7 @@ export async function analyzeAllLeaguesWorkflow(input) {
   for (const batch of input.batches) {
     const tasks = Array.isArray(batch?.tasks) ? batch.tasks : [];
     if (!batch?.league || tasks.length > 20) throw new FatalError('全部聯盟背景分析工作內容無效');
-    const results = [];
-    const concurrency = batch.league === 'MLB' ? 2 : 1;
-    // League groups intentionally run one after another. A failure within one
-    // group is captured by allSettled and never prevents the next league from
-    // receiving its own independent analysis result.
-    for (let offset = 0; offset < tasks.length; offset += concurrency) {
-      const group = tasks.slice(offset, offset + concurrency);
-      await publishProgressStep(getWorkflowMetadata().workflowRunId, batch, results, group.map(task => Number(task.game.gamePk)));
-      const pending = new Set(group.map(task => Number(task.game.gamePk)));
-      await Promise.allSettled(group.map(async task => {
-        let result;
-        try { result = await analyzeGameStep(task); }
-        catch (error) {
-          result = { ok: false, status: 500,
-            error: String(error?.message || error || '背景分析失敗'),
-            code: 'BACKGROUND_STEP_FAILED', blocking: [], warnings: [], retryable: true,
-            task: resultTask(task) };
-        }
-        results.push(result);
-        pending.delete(Number(task.game.gamePk));
-        // The next serial game publishes this settlement together with its start.
-        if (concurrency > 1 || offset + group.length === tasks.length) {
-          await publishProgressStep(getWorkflowMetadata().workflowRunId, batch, [...results], [...pending]);
-        }
-      }));
-    }
+    const results = await analyzeLeagueTasks(batch, tasks);
     batches.push({
       ok: results.every(result => result.ok),
       league: batch.league,
