@@ -171,7 +171,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [selected, setSelected] = useState('');
-  const [job, setJob] = useState(null);
+  const [job, setJobState] = useState(null);
   const [progress, setProgress] = useState(null);
   const [reconnectRevision, setReconnectRevision] = useState(0);
   const [now, setNow] = useState(Date.now());
@@ -184,14 +184,26 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   const dateRef = useRef(date); dateRef.current = date;
   const requestRevision = useRef(0);
   const operation = useRef(false);
-  const jobRef = useRef(job); jobRef.current = job;
+  const jobRef = useRef(job);
+  function setJob(next) {
+    jobRef.current = next;
+    setJobState(next);
+  }
   const explicitDate = useRef(false);
   useEffect(() => {
     const target = nbaNavigationDate(window.location.search);
     if (target) { explicitDate.current = true; dateRef.current = target; setDate(target); }
   }, []);
   const running = starting || ['starting', 'running'].includes(job?.status);
-  const busy = running || otherBusy;
+  // A validated NBA result releases this league even while the all-league
+  // workflow is finishing the other leagues. A progress counter alone does
+  // not prove its result has been received.
+  const batchActive = ['preparing', 'running'].includes(allRun?.state);
+  const nbaBatchLoaded = allRun?.state === 'running' && Boolean(allRun.runId)
+    && allRun.leagues?.NBA?.resultLoaded === true
+    && (job?.supersedesBatchRunId === allRun.runId
+      || job?.runId === allRun.runId && job.date === allRun.leagues.NBA.boardDate && job.status === 'completed');
+  const busy = running || ((otherBusy || batchActive) && !nbaBatchLoaded);
   const trackBoard = active || Boolean(onHighScoreStatusChange) || validNbaJob(job) || Number(allRun?.leagues?.NBA?.total) > 0;
   useEffect(() => { onBusyChange(running); }, [running, onBusyChange]);
   useEffect(() => { onJobChange?.(job); }, [job, onJobChange]);
@@ -203,7 +215,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   useEffect(() => { try { const saved = JSON.parse(localStorage.getItem(NBA_JOB_STORAGE) || 'null'); if (validNbaJob(saved) && (!explicitDate.current || saved.date === dateRef.current)) { setJob(saved); if (saved.status === 'running' || saved.status === 'starting') setDate(saved.date); } } catch {} }, []);
   useEffect(() => {
     const incoming = notificationJob || (allRun?.runId && Number(allRun.leagues?.NBA?.total) > 0 ? { runId: allRun.runId, date: allRun.leagues.NBA.boardDate, startedAt: allRun.startedAt } : null);
-    if (!validNbaJob(incoming) || jobRef.current?.runId === incoming.runId
+    if (!validNbaJob(incoming) || jobRef.current?.runId === incoming.runId || jobRef.current?.supersedesBatchRunId === incoming.runId
       || Date.parse(jobRef.current?.startedAt || '') > Date.parse(incoming.startedAt || '')
       || !notificationJob && allRun?.state === 'completed' && incoming.date !== dateRef.current) return;
     const next = { ...incoming, status: 'running' }; store(next); setJob(next); setDate(next.date);
@@ -324,6 +336,10 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
       if (!tasks.length) { setMessage(board.readerStatus === 'stale' && readerFailure ? `目前盤口已過期。最近同步紀錄：${readerFailure.message}` : '目前無可分析盤口，請查看各場狀態。'); return; }
       const requestId = `nba-analysis-${crypto.randomUUID()}`;
       const handle = { requestId, date: board.date, status: 'starting', startedAt: new Date().toISOString() };
+      // Invalidate any pending poll immediately, including a late batch result
+      // received before this POST returns its independent run ID.
+      if (nbaBatchLoaded) handle.supersedesBatchRunId = allRun.runId;
+      jobRef.current = handle;
       if (!store(handle)) setMessage('此裝置無法保存工作編號，完成前請保持網站開啟。');
       let started;
       try { started = await api('/api/analysis-jobs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId }, body: JSON.stringify({ league: 'NBA', date: board.date, tasks }) }, 75000); }
@@ -357,9 +373,9 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
     {!['data', 'validation', 'records'].includes(view) && <><section className="heroCard nbaHero"><div className="heroCopy"><h2>NBA 盤口分析</h2></div>
       <div className="heroControls">
         <label>台灣日期<input type="date" value={date} disabled={busy} onInput={event => changeDate(event.currentTarget.value)} onChange={event => changeDate(event.target.value)}/></label>
-        <button className="secondary" disabled={loading || busy} onClick={() => load()}>{loading ? '讀取中…' : '更新盤口'}</button>
+        <button className="secondary" disabled={loading || starting} onClick={() => load()}>{loading ? '讀取中…' : '更新盤口'}</button>
         <button className="primary giant" disabled={busy || readOnlyBoard} onClick={() => start()}>{starting ? '送出中…' : running ? '分析中…' : '分析全部 NBA'}</button>
-        <button className="secondary allLeagueAnalyzeButton" disabled={busy} onClick={() => { prepareNbaNotification(notification.current); onAnalyzeAll(); }}>一鍵分析全部聯盟</button>
+        <button className="secondary allLeagueAnalyzeButton" disabled={running || otherBusy || batchActive} onClick={() => { prepareNbaNotification(notification.current); onAnalyzeAll(); }}>一鍵分析全部聯盟</button>
         <details className="nbaMoreControls"><summary>單場分析與其他操作</summary><div className="heroControls">
         <label>選擇單場比賽<select value={selected} disabled={busy} onChange={event => setSelected(event.target.value)}><option value="">請選擇一場</option>{rows.map(row => <option key={row.game.id} value={row.game.sourceId}>{name(row.game.away)} @ {name(row.game.home)}｜{localTime(row.game.startTime)}</option>)}</select></label>
         <button className="primary" disabled={busy || readOnlyBoard || !selected} onClick={() => start(selected)}>只分析這一場</button>

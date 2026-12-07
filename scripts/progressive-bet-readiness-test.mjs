@@ -88,3 +88,18 @@ assert.equal(polls, 2);
 assert.equal(verificationCalls, 2, 'both incremental and final results use signed Reader validation');
 assert.equal(action(boardRef.current).recordable, true);
 console.log('PASS: actual client poll loop opens recording during all-league progress and retains it at completion');
+
+// The outer run can stay active after every result for this league exists.
+let reads = 0;
+context.requestJSON = async url => {
+  if (url === '/api/credit-lines') return credit;
+  reads++;
+  assert.equal(reads, 1, 'a settled verified scope must not wait for another league');
+  return { status: 'running', runId: 'scope-finished-123', progress: createAnalysisJobProgress(
+    { league: scope.league, date: scope.date, tasks },
+    [progress.results[0], { ok: false, code: 'CORE_DATA_MISSING', task: tasks[1] }], []) };
+};
+const early = await context.pollBackgroundJob('scope-finished-123', 1, scope.date, scope.gamePks, { displayOnly: true });
+assert.equal(early.recoveryPersisted, true);
+assert.equal(early.results.length, 2);
+assert.equal(context.boardRef.current[1].status, 'blocked');

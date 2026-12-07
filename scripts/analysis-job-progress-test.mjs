@@ -58,7 +58,7 @@ const result = await execute(async (id, progress) => {
 assert.equal(result.completed, 2);
 assert.equal(result.total, 3);
 assert.equal(publications.at(-1).failed, 1);
-assert.deepEqual(publications.at(-1).runningGamePks, []);
+assert.deepEqual(publications.map(p => [p.results.length, p.runningGamePks]), [[0, [1]], [1, [2]], [2, [3]], [3, []]], 'Serial settlements and the next start share one durable write');
 console.log('PASS: actual workflow publishes first result before next game, continues after 422, preserves final result');
 
 // MLB has two in-flight steps. Finishing the fast one must publish while its

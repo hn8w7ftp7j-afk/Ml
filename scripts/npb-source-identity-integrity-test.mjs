@@ -120,6 +120,33 @@ const partialTwins = await fetchAsianTaipeiSlate('NPB', '2026-09-04', slateOptio
 assert.deepEqual(partialTwins.map(game => [game.awayProbableId, game.homeProbableId]), [['2221', '1111'], [null, null]],
   'The only announced pitcher pair must not be assigned to both games');
 
+// Official season-ending card on npb.jp/nippons/2026/. The December daily
+// board and monthly calendar both return 404. Neither proves a day is empty.
+const seriesFinal = `<section id="matchday"><div class="lead">福岡ソフトバンクホークスが2年連続13度目の日本一</div>
+  <a href="https://npb.jp/scores/2026/1028/h-db-04/">4 - 2</a></section>
+  <table id="u1"><tr><td class="h2"><span>0</span>勝</td><td class="v2"><span>4</span>勝</td></tr></table>`;
+function missingBoard(date, seriesHtml, dailyStatus = 404, seriesStatus = 200) {
+  return fetchAsianTaipeiSlate('NPB', date, { fetchImpl: async url => {
+    if (url.includes('/games/gm')) return new Response('', { status: dailyStatus });
+    if (url.startsWith('https://npb.jp/nippons/')) {
+      assert.equal(dailyStatus, 404, 'Retryable errors must bypass the season-end fallback');
+      return new Response(seriesHtml, { status: seriesStatus });
+    }
+    return new Response('');
+  } });
+}
+assert.deepEqual(await missingBoard('2026-12-08', seriesFinal), []);
+for (const [date, html] of [
+  ['2026-10-28', seriesFinal], ['2026-10-27', seriesFinal],
+  ['2026-12-08', seriesFinal.replace('/2026/', '/2025/')],
+  ['2026-12-08', seriesFinal.replace('4</span>勝', '3</span>勝')],
+  ['2026-12-08', seriesFinal.replace('日本一', '')], ['2026-12-08', ''],
+]) {
+  await assert.rejects(missingBoard(date, html), error => error.upstreamStatus === 404);
+}
+await assert.rejects(missingBoard('2026-12-08', seriesFinal, 503), error => error.upstreamStatus === 503);
+await assert.rejects(missingBoard('2026-12-08', seriesFinal, 404, 503), error => error.upstreamStatus === 503);
+
 assert.throws(() => parseNpbMonthHtml(monthHtml.replace('s2026090401414', 's2026090501414'), 2026, 9),
   error => error.code === 'OFFICIAL_IDENTITY_MISMATCH', 'A stale link cannot silently move a source game to another date');
 assert.throws(() => parseNpbScheduleHtml(dailyHtml, '2026-09-05'), error => error.code === 'OFFICIAL_IDENTITY_MISMATCH');

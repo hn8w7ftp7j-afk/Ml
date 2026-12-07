@@ -30,9 +30,9 @@ try{
   assert.deepEqual(await store.freezeSoccerMinutesForwardProtocol('epl'),freeze,'protocol DB receipt is immutable and repeated registration does not move its time');
   assert.equal(await store.loadSoccerMinutesForwardProtocol('ucl'),null,'protocol authority remains per league');
   const kickoff=Date.now()+2000;
-  async function preparedFor(eventId,{cutoff=Date.now()+20,kickoffAt=kickoff,sourceLeague='epl',bodyExtra={},runStartedAt=iso(Date.now()),sourceFetchedAt=iso(Date.now()),observationRecordedAt=null}={}){
+  async function preparedFor(eventId,{cutoff:requestedCutoff,kickoffAt=kickoff,sourceLeague='epl',bodyExtra={},runStartedAt=iso(Date.now()),sourceFetchedAt=iso(Date.now()),observationRecordedAt=null}={}){
     const game={id:`soccer:epl:${eventId}`,sourceId:String(eventId),league:'epl',date:iso(kickoffAt+8*3600000).slice(0,10),startTime:iso(kickoffAt),status:'scheduled'},
-      sourceHash=hash(['source',eventId]),sourceReceiptId=hash(['receipt',eventId]),analysisRevision=hash(['analysis',eventId,cutoff]);
+      sourceHash=hash(['source',eventId]),sourceReceiptId=hash(['receipt',eventId]);
     await db.query(`INSERT INTO sports_soccer_source_documents_v1(content_hash,representation,document_text,document_bytes)
       VALUES($1,'NORMALIZED_JSON_DOCUMENT','{}',2)`,[sourceHash]);
     const source=(await db.query(`INSERT INTO sports_soccer_source_document_observations_v1(receipt_id,content_hash,league,game_id,source_url,fetched_at,available_at,binding)
@@ -40,12 +40,16 @@ try{
     const runId=hash(['run',eventId]);
     await db.query(`INSERT INTO sports_soccer_analysis_runs_v2(run_id,league,game_id,board_date,started_at,quote_generation,requirements_version)
       VALUES($1,'epl',$2,$3::date,$4::timestamptz,0,'2.2')`,[runId,game.id,game.date,runStartedAt]);
+    const observationId=hash(['observation',eventId]);
+    const observation=await db.query(`INSERT INTO sports_soccer_observations_v1(receipt_id,league,game_id,field,kind,binding,observation,reconstruction_inputs,recorded_at)
+      VALUES($1,'epl',$2,'teams.home.minutes','PERSONNEL_RESEARCH','{}','{}','{}',coalesce($3::timestamptz,clock_timestamp()))
+      RETURNING ceil(extract(epoch FROM clock_timestamp())*1000)::bigint AS capture_clock_ms`,[observationId,game.id,observationRecordedAt]);
+    // Form the synthetic analysis after its inputs exist. Its JSON timestamp has millisecond precision.
+    const cutoff=requestedCutoff??Number(observation.rows[0].capture_clock_ms);
+    const analysisRevision=hash(['analysis',eventId,cutoff]);
     const body={game,fixture:true,...bodyExtra},original={date:game.date,analysisRunId:runId,analysisCutoff:iso(cutoff),evidence:{game,source:{contentHash:sourceHash},sourceDocumentArchive:{receiptId:sourceReceiptId}}};
     await db.query(`INSERT INTO sports_soccer_analysis_v1(league,game_id,analysis_hash,observed_at,payload)
       VALUES('epl',$1,$2,clock_timestamp(),$3::jsonb)`,[game.id,analysisRevision,JSON.stringify(original)]);
-    const observationId=hash(['observation',eventId]);
-    await db.query(`INSERT INTO sports_soccer_observations_v1(receipt_id,league,game_id,field,kind,binding,observation,reconstruction_inputs,recorded_at)
-      VALUES($1,'epl',$2,'teams.home.minutes','PERSONNEL_RESEARCH','{}','{}','{}',coalesce($3::timestamptz,clock_timestamp()))`,[observationId,game.id,observationRecordedAt]);
     body.observationReceipts=[{receiptId:observationId,field:'teams.home.minutes'}];
     const prepared={fixture:true,eventId},proof={league:'epl',gameId:game.id,date:game.date,kickoffAt:game.startTime,
       analysisRevision,analysisCutoff:iso(cutoff),sourceReceiptId,sourceHash,sourceRecordedAt:iso(source.recorded_at),body,protocolHash:freeze.protocolHash,

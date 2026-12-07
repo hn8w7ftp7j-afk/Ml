@@ -178,6 +178,30 @@ await test('top league action targets only the loaded EPL/UCL board and never in
     h.unmount();
   }
 });
+await test('only a verified completion for this run, league and date releases its scoped controls', async () => {
+  const date='2026-10-22',runId='wrun_soccer_scoped_202';
+  for(const league of ['EPL','UCL']){
+    const props={embedded:true,selectedLeague:league,otherBusy:true,onAnalyzeAll:()=>assert.fail('another batch'),
+      allRun:{runId,state:'running',leagues:{[league]:{boardDate:date,status:'running'},NBA:{status:'running'}}}};
+    const h=harness(props,`?sport=${league}&date=${date}&view=schedule&runId=${runId}`);
+    h.render();h.requests[0].respond(response(league,date));await h.settle();
+    const receipt={runId,league,date,busy:false},report=h.provider().props.onLeagueSettled;
+    for(const wrong of [{runId:'wrun_other_101'},{league:'NBA'},{date:'2026-10-23'}]){
+      report({...receipt,...wrong});h.render();
+      assert.equal(h.control('soccerLeagueAnalyzeButton').props.disabled,true);
+      assert.equal(h.provider().props.externalBusy,true);
+    }
+    assert.equal(h.control('soccerRefresh').props.disabled,false);
+    report(receipt);h.render();
+    assert.equal(h.provider().props.externalBusy,false);
+    assert.equal(h.provider().props.batchPending,false);
+    assert.equal(h.control('allLeagueAnalyzeButton').props.disabled,true);
+    const action=h.control('soccerLeagueAnalyzeButton');assert.equal(action.props.disabled,false);
+    action.props.onClick();h.render();assert.equal(h.provider().props.batchRequest.id,1);
+    report({...receipt,busy:true});h.render();assert.equal(h.control('soccerLeagueAnalyzeButton').props.disabled,true);
+    h.unmount();
+  }
+});
 await test('league batch clicks never replay after switching a date/view or returning to an old board', async () => {
   const h = harness({ embedded: true }); h.render();
   h.requests[0].respond(response('EPL', '2026-10-19')); await h.settle();

@@ -1,20 +1,39 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { validNbaJob } from '../lib/nba/analysis-job-display.js';
 import { prepareNbaNotification } from '../lib/nba/analysis-notification-start.js';
 const source = readFileSync(new URL('../app/nba/main-workspace.js', import.meta.url), 'utf8');
 const start = source.slice(source.indexOf('  async function start('), source.indexOf('  const changeDate'));
 for (const prepare of [() => new Promise(() => {}), () => Promise.reject(new Error('push unavailable')), () => { throw new Error('push blocked'); }]) {
   let submissions = 0, boardReads = 0, job;
   const board = { date: '2026-10-06', tasks: [{ nbaQuery: { id: '401898388' }, game: { id: 'nba:espn:game:401898388' } }] };
-  const context = vm.createContext({ operation: { current: false }, busy: false, notification: { current: { prepare } }, prepareNbaNotification,
+  const context = vm.createContext({ operation: { current: false }, busy: false, jobRef: { current: null }, nbaBatchLoaded: true, allRun: { runId: 'prior-global-batch' }, notification: { current: { prepare } }, prepareNbaNotification,
     date: '2026-10-05', dateRef: { current: '2026-10-05' }, load: async () => { boardReads++; return board; }, crypto: { randomUUID: () => 'fixture-uuid' }, Date,
     setStarting() {}, setError() {}, setMessage() {}, setProgress() {}, setRows() {}, store: () => true, setJob: value => { job = value; },
-    api: async (url, options) => { submissions++; assert.equal(url, '/api/analysis-jobs'); assert.equal(JSON.parse(options.body).date, board.date); return { runId: 'fixture-run-id' }; } });
+    api: async (url, options) => { submissions++; assert.equal(context.jobRef.current.supersedesBatchRunId, 'prior-global-batch'); assert.equal(context.jobRef.current.requestId, 'nba-analysis-fixture-uuid'); assert.equal(url, '/api/analysis-jobs'); assert.equal(JSON.parse(options.body).date, board.date); return { runId: 'fixture-run-id' }; } });
   vm.runInContext(start + '\nthis.startNba = start;', context);
   await Promise.race([context.startNba(), new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('notification blocked analysis')), 500); timer.unref(); })]);
-  assert.equal(boardReads, 1); assert.equal(submissions, 1); assert.equal(job.status, 'running'); assert.equal(context.operation.current, false);
+  assert.equal(boardReads, 1); assert.equal(submissions, 1); assert.equal(job.status, 'running'); assert.equal(job.supersedesBatchRunId, 'prior-global-batch'); assert.equal(context.operation.current, false);
 }
+// Mount effects run before the restored state triggers another render. An old
+// all-league notification and a late poll may both arrive in that interval.
+const restored = { runId: 'new-standalone-nba', supersedesBatchRunId: 'prior-global-batch',
+  date: '2026-10-06', status: 'completed', startedAt: '2026-10-06T10:00:00Z' };
+const setJobSource = source.slice(source.indexOf('  function setJob(next)'), source.indexOf('  const explicitDate'));
+const effects = source.slice(source.indexOf('  useEffect(() => { try { const saved ='),
+  source.indexOf('  // Keep the outer league summary'));
+const guard = source.slice(source.indexOf('    const expected = job.runId'), source.indexOf('    async function poll()'));
+const writes = [];
+const resumed = vm.createContext({ validNbaJob, localStorage: { getItem: () => JSON.stringify(restored) },
+  NBA_JOB_STORAGE: 'fixture', jobRef: { current: null }, dateRef: { current: restored.date }, explicitDate: { current: false },
+  allRun: { runId: restored.supersedesBatchRunId, state: 'running', leagues: { NBA: { total: 2, boardDate: restored.date } } },
+  notificationJob: { runId: restored.supersedesBatchRunId, date: restored.date, startedAt: '2026-10-06T11:00:00Z' },
+  setJobState: value => writes.push(value.runId), useEffect: effect => effect(), setDate() {}, store() {},
+  activePoll: true, job: { runId: restored.supersedesBatchRunId } });
+vm.runInContext(setJobSource + effects + guard + '\nglobalThis.canApplyOldPoll=current;', resumed);
+assert.deepEqual(writes, [restored.runId]);
+assert.equal(resumed.canApplyOldPoll(), false);
 assert.ok(source.includes("window.addEventListener('focus', resume)"));
 assert.ok(source.includes("document.addEventListener('visibilitychange', resume)"));
 const pollSource=source.slice(source.indexOf('    async function poll()'),source.indexOf('    void poll(); return'));

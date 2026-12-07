@@ -2,6 +2,9 @@
 // ESPN responses are retained source fixtures; durable writes use isolated PostgreSQL.
 // This never calls Production or enables formal soccer recommendations.
 import assert from 'node:assert/strict';
+import { packSoccerJobResult, soccerJobBatchForResponse } from '../lib/soccer/job-transport.js';
+import { SOCCER_MATCH_CARD_MEDIA_TYPE } from '../lib/soccer/match-card-transport.js';
+import { soccerBackgroundStates } from '../lib/soccer/background-client.js';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { register } from 'node:module';
@@ -208,7 +211,7 @@ console.log('PASS soccer job output: exact server identity, eight non-executable
 const submitted = []; let authorized = true, sameOrigin = true;
 const finished = { mode: 'all-leagues', date: games.epl.date, batches: [{ league: 'EPL', date: games.epl.date, total: 1, completed: 1,
   results: [{ ok: true, status: 200, research: true, saved: true, blocked: false, payload: snapshots.epl, task: normalized.epl }] }] };
-const route = vm.createContext({ Request, Response, URL, NextResponse: Response, crypto: globalThis.crypto, Date, console: { info() {} },
+const route = vm.createContext({ SOCCER_MATCH_CARD_MEDIA_TYPE, soccerJobBatchForResponse, Request, Response, URL, NextResponse: Response, crypto: globalThis.crypto, Date, console: { info() {} },
   cleanText: (value, max = 1000) => String(value || '').slice(0, max), isAnalysisLeagueId, isSoccerAnalysisLeague, ANALYSIS_LEAGUE_IDS, analysisBatchScope,
   normalizeSoccerAnalysisTasks, normalizeNbaAnalysisTasks, normalizeNhlAnalysisTasks,
   requireApiAuth: async () => authorized ? null : Response.json({}, { status: 401 }), validateSameOrigin: () => sameOrigin,
@@ -252,7 +255,7 @@ console.log('PASS shipped job route: EPL/UCL dispatch, all-registry batch capaci
 // Execute actual durable workflow functions, replacing only external calls.
 const publications = [], analysisCalls = [], serviceCalls = [];
 const baseTask = { game: { gamePk: 7 }, requestId: 'baseball-fixture', body: { league: 'MLB', game: { gamePk: 7 } } };
-const workflow = vm.createContext({ Request, Response, FatalError: Error, RetryableError: Error,
+const workflow = vm.createContext({ packSoccerJobResult, Request, Response, FatalError: Error, RetryableError: Error,
   ANALYSIS_LEAGUE_IDS, isAnalysisLeagueId, isSoccerAnalysisLeague,
   getWorkflowMetadata: () => ({ workflowRunId: 'run-soccer-workflow-fixture' }), createAnalysisJobProgress,
   saveAnalysisJobProgress: async (_id, data) => { publications.push(structuredClone(data)); return true; },
@@ -280,3 +283,20 @@ assert.ok(publications.every(progress => progress.gamePks.every(pk => Number.isS
 const single = await workflow.one({ league: 'EPL', date: games.epl.date, tasks: [normalized.epl] });
 assert.equal(single.completed, 1); assert.equal(single.results[0].research, true);
 console.log('PASS shipped workflow: seven active batches, isolated soccer service dispatch, partial failure/progress, saved research recovery and continued baseball analysis; Production and real browser remain separate');
+
+const batch = output.batches[1], row = batch.results[0], payload = snapshots.ucl;
+assert.ok(row.archivedPayload.gzip.length < row.archivedPayload.bytes / 2, 'real research result shrinks inside the workflow');
+const restored = soccerJobBatchForResponse(batch).results[0];
+assert.deepEqual(restored.payload, JSON.parse(JSON.stringify(payload)), 'full delivery retains the complete original job version');
+const compact = soccerJobBatchForResponse(batch, true);
+assert.equal(compact.results[0].payload, undefined);
+assert.equal(compact.results[0].savedAnalysis.revision, payload.revision);
+assert.ok(JSON.stringify(compact.results[0]).length < 2048);
+assert.equal(JSON.stringify(soccerJobBatchForResponse({ ...batch, results: [restored] }, true).results), JSON.stringify(compact.results), 'old live jobs emit the same receipt');
+const job = { runId: 'fixture-workflow', league:'UCL', date:batch.date };
+const deliver = value => soccerBackgroundStates({ ok:true, runId:job.runId, status:'completed', result:value }, job, [games.ucl]);
+assert.equal(deliver(compact)[games.ucl.id].status, 'saved');
+assert.throws(()=>deliver({ ...compact, results:[{...compact.results[0],savedAnalysis:{...compact.results[0].savedAnalysis,gameId:'soccer:epl:1'}}]}),/身分/);
+const unsaved = packSoccerJobResult({...restored,saved:false});
+assert.equal(soccerJobBatchForResponse({...batch,results:[unsaved]},true).results[0].payload.gameId,payload.gameId);
+console.log('PASS compressed workflow payload and exact/compact job delivery', row.archivedPayload.bytes, row.archivedPayload.gzip.length, JSON.stringify(compact.results[0]).length);

@@ -126,7 +126,9 @@ import {
   ALL_LEAGUE_TERMINAL_STATUSES,
   allLeagueBoardDate,
   allLeagueAnalysisProgress,
+  allLeagueLivePhase,
   allLeaguePreflightFailureState,
+  baseballScopeReadyForIndependentRun,
   allLeagueStateForDisplay,
   allLeagueAnalysisOutcomeText,
   allLeagueRunContainsDate,
@@ -2162,6 +2164,7 @@ export default function Home() {
     String(allLeagueRun?.leagues?.[id]?.status || 'idle'),
   )).length;
   const allLeagueRunning = ['preparing', 'running'].includes(String(allLeagueRun?.state || ''));
+  const baseballScopeBusy = allLeaguePreparing || (allLeagueRunning && !baseballScopeReadyForIndependentRun(allLeagueRun, league, date));
   const cloudLedgerActionState = cloudLedgerBusy && !betQueueActive ? 'loading' : cloudLedgerStatus.state;
   const activeLeagueBatchStatus = allLeagueBoardDate(allLeagueRun, league) === date
     ? allLeagueStateForDisplay(allLeagueRun?.leagues?.[league]).status || 'idle'
@@ -2536,7 +2539,8 @@ export default function Home() {
           const session = independentRunsRef.current.get(scope);
           const pending = loadBackgroundJob(batch.league, batch.date, next);
           // An older notification must never replace a newer job's cards/lock.
-          if ((session && ['preparing', 'running'].includes(session.status) && session.runId !== runId)
+          if (completedRun?.leagues?.[batch.league]?.resultSuperseded === true
+            || (session && ['preparing', 'running'].includes(session.status) && session.runId !== runId)
             || (pending?.runId && pending.runId !== runId && pending.completedReceipt !== true)) {
             skipped = true;
             continue;
@@ -2633,9 +2637,13 @@ export default function Home() {
             let resultLoaded = Number(batch.total) === 0 || id === 'NHL' || isSoccerAnalysisLeague(id);
             let loadError = '';
             if (LEAGUE_IDS.includes(id) && Number(batch.total) > 0) {
+              const superseded = () => completedRun.leagues?.[id]?.resultSuperseded === true
+                || allLeagueRunRef.current?.leagues?.[id]?.resultSuperseded === true;
+              if (superseded()) continue;
               try {
                 const full = await requestJSON(`/api/analysis-jobs?runId=${encodeURIComponent(expectedRunId)}&league=${encodeURIComponent(id)}`, {}, 30000);
                 if (!stillCurrentRun()) return;
+                if (superseded()) continue;
                 if (full.status !== 'completed' || full.result?.league !== id || full.result?.date !== batchDate) throw new Error('結果聯盟或日期不符');
                 let next = materializeAllLeagueResult(full.result, loadAnalysisBoardCache(id, batchDate), compactAnalysisData);
                 if (submittedAllLeagueRunRef.current === expectedRunId
@@ -2643,6 +2651,7 @@ export default function Home() {
                   next = await verifyCompletedBoard(next, id, batchDate, analysisGenerationRef.current);
                   if (!stillCurrentRun()) return;
                 }
+                if (superseded()) continue;
                 if (next.some(item => !analysisItemMatchesScope(item, { league: id, date: batchDate }))) throw new Error('結果賽事識別不符');
                 const recovery = saveCompletedAnalysisReceipt({ runId: expectedRunId, league: id, date: batchDate }, full.result);
                 allLeagueBoardsRef.current.set(`${id}:${batchDate}`, next);
@@ -2674,8 +2683,12 @@ export default function Home() {
                   : LEAGUE_IDS.includes(id) && !resultLoaded ? '伺服器工作已結束；請按「載入先前分析（不重算）」取得結果。' : ''),
             });
           }
+          for (const id of LEAGUE_IDS) {
+            const latestScope = allLeagueRunRef.current?.leagues?.[id];
+            if (latestScope?.resultSuperseded) completedRun = updateAllLeagueAnalysisLeague(completedRun, id, latestScope);
+          }
           publishAllLeagueRun(completedRun);
-          setProgress(value => ({ ...value, active: false, running: 0 }));
+          if (!operationBusyRef.current) setProgress(value => ({ ...value, active: false, running: 0 }));
           setBackgroundJobRevision(value => value + 1);
           return;
         }
@@ -2888,7 +2901,7 @@ export default function Home() {
       if (saved.batchMode === 'all-leagues' && resultActuallyLoaded && result?.recoveryPersisted === true) {
         const completedRun = loadAllLeagueAnalysisRun(date);
         if (completedRun?.runId === saved.runId) {
-          publishAllLeagueRun(updateAllLeagueAnalysisLeague(completedRun, league, { resultLoaded: true, status: completedRun.leagues?.[league]?.serverStatus || summarizeAllLeagueBatchResult(result).status, message: '' }));
+          publishAllLeagueRun(updateAllLeagueAnalysisLeague(completedRun, league, { resultLoaded: true, scopeResultVerified: true, status: completedRun.leagues?.[league]?.serverStatus || summarizeAllLeagueBatchResult(result).status, message: '' }));
         }
       }
       if (!resultActuallyLoaded) {
@@ -3438,12 +3451,18 @@ export default function Home() {
           if (generation !== analysisGenerationRef.current || currentDateRef.current !== targetDate) {
             return { detached: true, total: 0, completed: 0, results: [] };
           }
-          if (state.status === 'completed') {
-            const result = state.result || {};
+          const scopedResult = displayOnly && state.status === 'running' && state.runId === runId
+            && gamePks.length > 0 && state.progress?.total === gamePks.length
+            && state.progress?.results?.length === gamePks.length
+            && Array.isArray(state.progress.runningGamePks) && !state.progress.runningGamePks.length ? state.progress : null;
+          if (state.status === 'completed' || scopedResult) {
+            const result = scopedResult || state.result || {};
             const rows = Array.isArray(result.results) ? result.results : [];
             if (displayOnly && !completedReceipt) {
               if (result.league !== league || result.date !== targetDate) throw Object.assign(new Error('結果聯盟或日期不符'), { backgroundFatal: true });
-              let next = materializeAllLeagueResult(result, boardRef.current, compactAnalysisData);
+              let next = scopedResult
+                ? applyAnalysisJobProgress(result, boardRef.current, { league, date: targetDate, gamePks }, compactAnalysisData).board
+                : materializeAllLeagueResult(result, boardRef.current, compactAnalysisData);
               if (next.some(item => !analysisItemMatchesScope(item, { league, date: targetDate }))) throw Object.assign(new Error('結果賽事識別不符'), { backgroundFatal: true });
               next = await verifyCompletedBoard(next, league, targetDate, generation);
               if (generation !== analysisGenerationRef.current || currentDateRef.current !== targetDate) return { detached: true };
@@ -4194,7 +4213,18 @@ export default function Home() {
       }
       return false;
     }
-    if (!analysisEnabled || allLeagueBusyRef.current || allLeagueRunning) return false;
+    if (!analysisEnabled || allLeagueBusyRef.current) return false;
+    if (allLeagueRunning) {
+      const batch = allLeagueRunRef.current;
+      if (!baseballScopeReadyForIndependentRun(batch, targetLeague, targetDate)) return false;
+      const pending = loadBackgroundJob(targetLeague, targetDate, boardRef.current);
+      if (batch.leagues[targetLeague].resultSuperseded && pending?.runId && pending.runId !== batch.runId && !pending.completedReceipt) {
+        requestedRecoveryScopeRef.current = scope;
+        setBackgroundJobRevision(value => value + 1);
+        return false;
+      }
+      publishAllLeagueRun(updateAllLeagueAnalysisLeague(batch, targetLeague, { resultSuperseded: true }));
+    }
     const run = { status: 'preparing', message: '準備資料中', startedAt: new Date().toISOString() };
     independentRunsRef.current.set(scope, run);
     const visible = () => currentLeagueRef.current === targetLeague && currentDateRef.current === targetDate;
@@ -5308,7 +5338,7 @@ export default function Home() {
     setQueuedAnalysis(null);
     const returningRun = independentRunsRef.current.get(`${nextLeague}:${nextDate}`);
     if (returningRun?.status === 'running' || returningRun?.needsRecovery === true
-      || (allLeagueRun?.state === 'running' && allLeagueRun?.leagues?.[nextLeague]?.status === 'running')) {
+      || (allLeagueRun?.state === 'running' && ['queued', 'running', 'result_pending'].includes(allLeagueRun?.leagues?.[nextLeague]?.status) && !allLeagueRun.leagues[nextLeague].resultSuperseded)) {
       requestedRecoveryScopeRef.current = `${nextLeague}:${nextDate}`;
     }
     currentLeagueRef.current = nextLeague;
@@ -5405,21 +5435,21 @@ export default function Home() {
         <div className="heroCopy"><span className="kicker">每日主要操作</span><h2>手動分析 {activeLeague.id}｜單場或本日全部</h2></div>
         <AnalysisNotificationControl ref={notificationControlRef}/>
         {notificationPreparing && <p role="status">正在設定分析完成通知，請回應手機的通知提示…</p>}
-        <div className="heroControls"><label>台灣日期<input type="date" value={date} disabled={busy || readerPolling || allLeaguePreparing || allLeagueRunning} onChange={event => selectAnalysisDate(event.target.value)}/></label><button className="secondary" disabled={notificationPreparing || busy || allLeaguePreparing || allLeagueRunning || !analysisEnabled || (gamePicker.scope === `${league}:${date}` && gamePicker.loading)} onClick={loadGamePicker}>{gamePicker.scope === `${league}:${date}` && gamePicker.loading ? '讀取賽程中…' : '讀取賽程（不分析）'}</button><label>選擇單場比賽<select style={{ width: '100%', minWidth: 0, maxWidth: '100%' }} value={gamePicker.scope === `${league}:${date}` ? gamePicker.selected : ''} disabled={notificationPreparing || busy || allLeaguePreparing || allLeagueRunning || gamePicker.scope !== `${league}:${date}` || gamePicker.loading} onChange={event => setGamePicker(current => ({ ...current, selected: event.target.value }))}><option value="">請先讀取賽程並選擇一場</option>{gamePicker.scope === `${league}:${date}` && gamePicker.games.map(game => <option key={game.gamePk} value={game.gamePk}>{translateTeamText((typeof game.away === 'string' ? game.away : game.away?.name) || game.teams?.away?.team?.name || '')} @ {translateTeamText((typeof game.home === 'string' ? game.home : game.home?.name) || game.teams?.home?.team?.name || '')}｜{game.gameDate ? new Date(game.gameDate).toLocaleTimeString('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) : ''}｜{game.gamePk}</option>)}</select></label><button className="primary" disabled={notificationPreparing || busy || allLeaguePreparing || allLeagueRunning || !analysisEnabled || gamePicker.scope !== `${league}:${date}` || !gamePicker.selected} onClick={() => startWithCompletionNotification(() => oneClickAnalyze('', gamePicker.selected))}>只分析這一場</button><button className="primary giant" disabled={notificationPreparing || busy || allLeaguePreparing || allLeagueRunning || !analysisEnabled} onClick={() => startWithCompletionNotification(() => oneClickAnalyze())}>{busy ? progress.label || '執行中…' : queuedAnalysis ? '已排隊｜複核後自動分析' : readerPolling ? 'Reader複核中｜按此排隊分析' : analysisEnabled ? `分析本日全部 ${activeLeague.id}` : `${activeLeague.id} 尚未啟用`}</button><button className="secondary allLeagueAnalyzeButton" disabled={notificationPreparing || busy || allLeaguePreparing || allLeagueRunning || nbaRunning || soccerRunning} onClick={() => startWithCompletionNotification(() => oneClickAnalyzeAll())}>{allLeaguePreparing ? `預查全部聯盟中 ${allLeaguePrechecked}/${allLeagueProgress.total}` : allLeagueRunning ? '全部聯盟伺服器背景處理中…' : allLeagueProgress.terminal === allLeagueProgress.total ? '重新分析全部聯盟' : `一鍵分析全部聯盟 ${allLeagueProgress.terminal}/${allLeagueProgress.total}`}</button>{(busy || readerPolling || queuedAnalysis) && <div className="heroActionStatus" role="status" aria-live="polite"><strong>{queuedAnalysis ? '分析已排隊' : busy ? progress.label || '分析正在啟動' : 'Reader 正在複核最新盤口'}</strong><span>{queuedAnalysis ? '複核完成後會自動開始，不必再按。' : busy ? progress.total > 0 ? `${progress.done || 0} 完成｜${progress.running || 0} 處理中｜${Math.max(0, progress.total - (progress.done || 0) - (progress.running || 0))} 排隊` : '請稍候，工作已開始。' : '可按上方按鈕先排隊，完成後自動分析。'}</span></div>}<button className="secondary" disabled={notificationPreparing || busy || allLeaguePreparing || allLeagueRunning} onClick={resumeSavedAnalysis}>載入先前分析（不重算）</button><a className="secondary readerDownload" href={READER_DOWNLOAD_PATH} download>下載 Reader v2.1.69</a><details className="details"><summary>Reader更新紀錄（本分頁）</summary><pre>{JSON.stringify(readerTrace.filter(row => row.league === league && row.date === date), null, 2)}</pre></details></div>
+        <div className="heroControls"><label>台灣日期<input type="date" value={date} disabled={busy || readerPolling || allLeaguePreparing || allLeagueRunning} onChange={event => selectAnalysisDate(event.target.value)}/></label><button className="secondary" disabled={notificationPreparing || busy || !analysisEnabled || (gamePicker.scope === `${league}:${date}` && gamePicker.loading)} onClick={loadGamePicker}>{gamePicker.scope === `${league}:${date}` && gamePicker.loading ? '讀取賽程中…' : '讀取賽程（不分析）'}</button><label>選擇單場比賽<select style={{ width: '100%', minWidth: 0, maxWidth: '100%' }} value={gamePicker.scope === `${league}:${date}` ? gamePicker.selected : ''} disabled={notificationPreparing || busy || gamePicker.scope !== `${league}:${date}` || gamePicker.loading} onChange={event => setGamePicker(current => ({ ...current, selected: event.target.value }))}><option value="">請先讀取賽程並選擇一場</option>{gamePicker.scope === `${league}:${date}` && gamePicker.games.map(game => <option key={game.gamePk} value={game.gamePk}>{translateTeamText((typeof game.away === 'string' ? game.away : game.away?.name) || game.teams?.away?.team?.name || '')} @ {translateTeamText((typeof game.home === 'string' ? game.home : game.home?.name) || game.teams?.home?.team?.name || '')}｜{game.gameDate ? new Date(game.gameDate).toLocaleTimeString('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' }) : ''}｜{game.gamePk}</option>)}</select></label><button className="primary" disabled={notificationPreparing || busy || baseballScopeBusy || !analysisEnabled || gamePicker.scope !== `${league}:${date}` || !gamePicker.selected} onClick={() => startWithCompletionNotification(() => oneClickAnalyze('', gamePicker.selected))}>只分析這一場</button><button className="primary giant" disabled={notificationPreparing || busy || baseballScopeBusy || !analysisEnabled} onClick={() => startWithCompletionNotification(() => oneClickAnalyze())}>{busy ? progress.label || '執行中…' : queuedAnalysis ? '已排隊｜複核後自動分析' : readerPolling ? 'Reader複核中｜按此排隊分析' : analysisEnabled ? `分析本日全部 ${activeLeague.id}` : `${activeLeague.id} 尚未啟用`}</button><button className="secondary allLeagueAnalyzeButton" disabled={notificationPreparing || busy || allLeaguePreparing || allLeagueRunning || nbaRunning || soccerRunning} onClick={() => startWithCompletionNotification(() => oneClickAnalyzeAll())}>{allLeaguePreparing ? `預查全部聯盟中 ${allLeaguePrechecked}/${allLeagueProgress.total}` : allLeagueRunning ? '全部聯盟伺服器背景處理中…' : allLeagueProgress.terminal === allLeagueProgress.total ? '重新分析全部聯盟' : `一鍵分析全部聯盟 ${allLeagueProgress.terminal}/${allLeagueProgress.total}`}</button>{(busy || readerPolling || queuedAnalysis) && <div className="heroActionStatus" role="status" aria-live="polite"><strong>{queuedAnalysis ? '分析已排隊' : busy ? progress.label || '分析正在啟動' : 'Reader 正在複核最新盤口'}</strong><span>{queuedAnalysis ? '複核完成後會自動開始，不必再按。' : busy ? progress.total > 0 ? `${progress.done || 0} 完成｜${progress.running || 0} 處理中｜${Math.max(0, progress.total - (progress.done || 0) - (progress.running || 0))} 排隊` : '請稍候，工作已開始。' : '可按上方按鈕先排隊，完成後自動分析。'}</span></div>}<button className="secondary" disabled={notificationPreparing || busy || allLeaguePreparing} onClick={resumeSavedAnalysis}>載入先前分析（不重算）</button><a className="secondary readerDownload" href={READER_DOWNLOAD_PATH} download>下載 Reader v2.1.69</a><details className="details"><summary>Reader更新紀錄（本分頁）</summary><pre>{JSON.stringify(readerTrace.filter(row => row.league === league && row.date === date), null, 2)}</pre></details></div>
         <div className={`providerState ${analysisEnabled && readerExecutable ? 'ready' : 'missing'}`}>
           <strong>{!analysisEnabled ? `${activeLeague.label}獨立模型核心尚未發布` : readerExecutable ? '盤口已同步' : readerStatus?.fresh ? '盤口已同步｜待驗證' : readerStatus?.stale ? 'Tai888 Reader盤口已過期' : 'Tai888 Reader等待同步'}</strong>
           <span>{!analysisEnabled ? '官方賽程、Reader與實際下注帳本保留；核心先發、打線、純牛棚與球場資料未完整前不建立假分布或假EV。' : readerStatus?.fresh ? `最後同步：${localTime(readerStatus?.receivedAt)}｜Reader已讀取${readerCoverage.captured}/${readerCoverage.total}場｜已開盤${readerCoverage.open}場｜${readerPendingText}` : readerStatus?.message || `保持唯一一台讀盤電腦、Chrome與Tai888 ${activeLeague.shortLabel}頁面開啟。`}</span>
         </div>
-        {allLeagueRunContainsDate(allLeagueRun, date) && <div className="allLeagueState" aria-live="polite"><div><strong>全部聯盟工作｜已結束 {allLeagueProgress.terminal}/{allLeagueProgress.total}</strong><span>{allLeagueAnalysisOutcomeText(allLeagueProgress)}</span><span>{allLeagueRunning ? '目前工作' : '保存的工作結果'}｜{localTime(allLeagueRun?.completedAt || allLeagueRun?.startedAt)}｜不代表 Reader 即時狀態</span><span>目前聯盟：{activeLeague.id}｜盤日 {date}｜{allLeagueStatusLabel(activeLeagueBatchStatus)}</span></div><div className="allLeaguePills">{analysisLeagueIdsForRun(allLeagueRun).map(id => {
+        {allLeagueRunContainsDate(allLeagueRun, date) && <div className="allLeagueState" aria-live="polite"><div><strong>全部聯盟工作｜已結束 {allLeagueProgress.terminal}/{allLeagueProgress.total}</strong><span>{allLeagueAnalysisOutcomeText(allLeagueProgress)}</span><span>{allLeagueRunning ? allLeagueLivePhase(allLeagueProgress) : '保存的工作結果'}｜{localTime(allLeagueRun?.completedAt || allLeagueRun?.startedAt)}｜不代表 Reader 即時狀態</span><span>目前聯盟：{activeLeague.id}｜盤日 {date}｜{allLeagueStatusLabel(activeLeagueBatchStatus)}</span></div><div className="allLeaguePills">{analysisLeagueIdsForRun(allLeagueRun).map(id => {
           const state = allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]);
-          return <span className={`batch-${state.status || 'idle'}`} title={state.message || ''} key={id}>{id} {state.boardDate || '—'}｜{allLeagueStatusLabel(state.status)}<LeagueBetBadge summary={leagueBetStatuses[id]?.date === state.boardDate ? leagueBetStatuses[id] : null}/>{id === 'NHL' && state.boardDate && <a href={nhlAnalysisResultHref(state.boardDate, allLeagueRun?.runId || '')}>查看 NHL</a>}{isSoccerAnalysisLeague(id) && state.boardDate && <a href={soccerAnalysisResultHref(id, state.boardDate, allLeagueRun?.runId || '')} onClick={event => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); selectSoccer(id, { date: state.boardDate, runId: allLeagueRun?.runId || '' }); }}>查看{id === 'EPL' ? '英超' : '歐冠'}</a>}{state.status === 'preparing' && state.message?.startsWith('等待Reader') && <small>{state.message}</small>}</span>;
+          return <span className={`batch-${state.status || 'idle'}`} title={state.message || ''} key={id}>{id} {state.boardDate || '—'}｜{allLeagueStatusLabel(state.status, state)}<LeagueBetBadge summary={leagueBetStatuses[id]?.date === state.boardDate ? leagueBetStatuses[id] : null}/>{id === 'NHL' && state.boardDate && <a href={nhlAnalysisResultHref(state.boardDate, allLeagueRun?.runId || '')}>查看 NHL</a>}{isSoccerAnalysisLeague(id) && state.boardDate && <a href={soccerAnalysisResultHref(id, state.boardDate, allLeagueRun?.runId || '')} onClick={event => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); selectSoccer(id, { date: state.boardDate, runId: allLeagueRun?.runId || '' }); }}>查看{id === 'EPL' ? '英超' : '歐冠'}</a>}{state.status === 'preparing' && state.message?.startsWith('等待Reader') && <small>{state.message}</small>}</span>;
         })}</div>{analysisLeagueIdsForRun(allLeagueRun).some(id => ['failed', 'waiting_reader'].includes(allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]).status)) && <div className="allLeagueErrors">{analysisLeagueIdsForRun(allLeagueRun).filter(id => ['failed', 'waiting_reader'].includes(allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]).status)).map(id => <small key={id}>{id} {allLeagueRun.leagues[id].boardDate || '—'}：{allLeagueStateForDisplay(allLeagueRun.leagues[id]).message || '分析失敗'}</small>)}</div>}</div>}
       </section>
       {allLeagueRunContainsDate(allLeagueRun, date) && LEAGUE_IDS.filter(id => allLeagueRun?.leagues?.[id]?.status === 'result_pending').map(id => <div className="noticeBox" role="status" key={`pending-${id}`}>{id}：{allLeagueRun.leagues[id].message || '結果待載入，請切至此聯盟按「載入先前分析（不重算）」。'}</div>)}
       {!analysisEnabled && <LeagueSetupPanel config={activeLeague}/>}
 
       {analysisEnabled && !activeBoard.length && <section className="emptyBoard"><div>⚾</div><h2>尚未建立今日盤口</h2><p>按上方按鈕後，Reader已同步的Tai888信用盤會一次列出。</p></section>}
-      {analysisEnabled && activeBoard.map(item => <GameCard key={`${league}-${item.game.gamePk}`} item={item} onBet={recordBet} onCancel={cancelBet} onRecheck={recheckReaderItem} recoveryBusy={busy || readerPolling || allLeaguePreparing || allLeagueRunning} getBetState={getBetState} now={clockNow} betsEnabled={bettingEnabled} shadowMode={shadowMode} cloudLedgerState={cloudLedgerActionState} readerAuthority={liveReaderAuthority} personnelObservation={personnelObservations[`${league}:${date}`]}/>) }
+      {analysisEnabled && activeBoard.map(item => <GameCard key={`${league}-${item.game.gamePk}`} item={item} onBet={recordBet} onCancel={cancelBet} onRecheck={recheckReaderItem} recoveryBusy={busy || readerPolling || baseballScopeBusy} getBetState={getBetState} now={clockNow} betsEnabled={bettingEnabled} shadowMode={shadowMode} cloudLedgerState={cloudLedgerActionState} readerAuthority={liveReaderAuthority} personnelObservation={personnelObservations[`${league}:${date}`]}/>) }
       {analysisEnabled && historicalIdentityBoard.length > 0 && <details className="panel historicalIdentityPanel">
         <summary>歷史識別衝突｜{historicalIdentityBoard.length} 場原始分析保留</summary>
         <p>官方最新清單使用另一個場次識別。以下原始分析僅供查閱，不列入今日盤口、影子排名或候選順序，也不能作為目前 Reader 的下注身分。原下注紀錄與 PIT 均保持原樣。</p>
@@ -5446,8 +5476,8 @@ export default function Home() {
         return <div className={`rankRow ${entry.researchPolicy ? 'researchOnlyRow' : ''} ${betState.latest ? 'betRecorded' : ''}`} data-rank-key={entry.stableKey} key={entry.stableKey}>
           <b>{entry.researchPolicy ? '研究' : index + 1}</b>
           <strong className={`rankScore ${entry.researchPolicy ? 'researchOnlyScore' : entry.score != null && entry.score >= 8.5 ? 'strongest' : ''}`} title="固定S分數">{icon} {scoreText}</strong>
-          <div><span>{entry.matchup}｜{entry.market}｜{translateTeamText(entry.pick)}｜{waterText(entry.water)}</span><RankingDiagnostics entry={entry} warnings={warnings}/><PersonnelFreshness item={entry.item} observation={personnelObservations[`${league}:${date}`]} now={clockNow} onRecheck={recheckReaderItem} busy={busy || readerPolling || allLeaguePreparing || allLeagueRunning} compact/>{entry.inactiveNotice && <small>{entry.inactiveNotice}</small>}</div>
-          <div className="rankActionStack"><button className={`mini ${action.kind === 'cancel' ? 'cancel' : betState.latest ? 'recorded' : action.recordable ? entry.researchPolicy ? 'researchLedger' : 'green' : 'unavailable'}`} disabled={action.disabled} title={action.title} onClick={() => action.kind === 'cancel' ? cancelBet(betState.latest) : recordBet(entry.item, entry.row)}>{researchLedgerActionText(action, entry.researchPolicy)}</button><ReaderRecovery action={action} onRecheck={() => recheckReaderItem(entry.item)} busy={busy || readerPolling || allLeaguePreparing || allLeagueRunning}/>{betState.latest && <BetPriceComparison bet={betState.latest} currentRow={entry.row} game={entry.item.game}/>}</div>
+          <div><span>{entry.matchup}｜{entry.market}｜{translateTeamText(entry.pick)}｜{waterText(entry.water)}</span><RankingDiagnostics entry={entry} warnings={warnings}/><PersonnelFreshness item={entry.item} observation={personnelObservations[`${league}:${date}`]} now={clockNow} onRecheck={recheckReaderItem} busy={busy || readerPolling || baseballScopeBusy} compact/>{entry.inactiveNotice && <small>{entry.inactiveNotice}</small>}</div>
+          <div className="rankActionStack"><button className={`mini ${action.kind === 'cancel' ? 'cancel' : betState.latest ? 'recorded' : action.recordable ? entry.researchPolicy ? 'researchLedger' : 'green' : 'unavailable'}`} disabled={action.disabled} title={action.title} onClick={() => action.kind === 'cancel' ? cancelBet(betState.latest) : recordBet(entry.item, entry.row)}>{researchLedgerActionText(action, entry.researchPolicy)}</button><ReaderRecovery action={action} onRecheck={() => recheckReaderItem(entry.item)} busy={busy || readerPolling || baseballScopeBusy}/>{betState.latest && <BetPriceComparison bet={betState.latest} currentRow={entry.row} game={entry.item.game}/>}</div>
         </div>;
       }) : <div className="emptySmall">目前沒有已完成分析的Reader實際盤方向。</div>}
     </section>}
@@ -5462,7 +5492,7 @@ export default function Home() {
           const scoreText = entry.score.toFixed(1);
           const warnings = diagnosticWarnings(entry.row);
           const icon = scoreIcon(entry.score, entry.qaPassed && entry.qualified);
-          return <div className={`rankRow betOrderRow ${betState.latest ? 'betRecorded' : ''}`} data-rank-key={entry.stableKey} key={entry.stableKey}><b>{entry.betOrderIndex}</b><strong className={`rankScore ${entry.score >= 8.5 ? 'strongest' : ''}`} title="固定S分數">{icon} {scoreText}</strong><div><span>{entry.market}｜{translateTeamText(entry.pick)}｜{waterText(entry.water)}</span><RankingDiagnostics entry={entry} warnings={warnings}/><PersonnelFreshness item={entry.item} observation={personnelObservations[`${league}:${date}`]} now={clockNow} onRecheck={recheckReaderItem} busy={busy || readerPolling || allLeaguePreparing || allLeagueRunning} compact/>{entry.inactiveNotice && <small>{entry.inactiveNotice}</small>}</div><div className="rankActionStack"><button className={`mini ${action.kind === 'cancel' ? 'cancel' : betState.latest ? 'recorded' : action.recordable ? 'green' : 'unavailable'}`} disabled={action.disabled} title={action.title} onClick={() => action.kind === 'cancel' ? cancelBet(betState.latest) : recordBet(entry.item, entry.row)}>{action.text}</button><ReaderRecovery action={action} onRecheck={() => recheckReaderItem(entry.item)} busy={busy || readerPolling || allLeaguePreparing || allLeagueRunning}/></div></div>;
+          return <div className={`rankRow betOrderRow ${betState.latest ? 'betRecorded' : ''}`} data-rank-key={entry.stableKey} key={entry.stableKey}><b>{entry.betOrderIndex}</b><strong className={`rankScore ${entry.score >= 8.5 ? 'strongest' : ''}`} title="固定S分數">{icon} {scoreText}</strong><div><span>{entry.market}｜{translateTeamText(entry.pick)}｜{waterText(entry.water)}</span><RankingDiagnostics entry={entry} warnings={warnings}/><PersonnelFreshness item={entry.item} observation={personnelObservations[`${league}:${date}`]} now={clockNow} onRecheck={recheckReaderItem} busy={busy || readerPolling || baseballScopeBusy} compact/>{entry.inactiveNotice && <small>{entry.inactiveNotice}</small>}</div><div className="rankActionStack"><button className={`mini ${action.kind === 'cancel' ? 'cancel' : betState.latest ? 'recorded' : action.recordable ? 'green' : 'unavailable'}`} disabled={action.disabled} title={action.title} onClick={() => action.kind === 'cancel' ? cancelBet(betState.latest) : recordBet(entry.item, entry.row)}>{action.text}</button><ReaderRecovery action={action} onRecheck={() => recheckReaderItem(entry.item)} busy={busy || readerPolling || baseballScopeBusy}/></div></div>;
         })}
       </div>) : <div className="emptySmall">目前沒有公式分數達 {BET_ORDER_MIN_SCORE.toFixed(1)} 且 W、R 都大於 0 的Reader實際盤方向。</div>}
     </section>}

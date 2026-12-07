@@ -49,7 +49,7 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function harness({ games = [game()], runId = '', date = games[0]?.date || '', saved = null, onState = null } = {}) {
+function harness({ games = [game()], runId = '', date = games[0]?.date || '', saved = null, onState = null, onLeagueSettled } = {}) {
   const state = [], refs = [], effects = [], changedEffects=[], calls = [], timers = new Map(), listeners = new Map();
   let si = 0, ri = 0, ei = 0, nextTimer = 0, mounted = false, clientNow = now, holdUpdates = false;const deferredUpdates=[];
   class ClientDate extends Date { static now() { return clientNow; } }
@@ -77,7 +77,7 @@ function harness({ games = [game()], runId = '', date = games[0]?.date || '', sa
     },
   });
   vm.runInContext(code, ctx);
-  function render(next={}) { if(next.games)games=next.games;if(next.date)date=next.date;si = 0; ri = 0; ei = 0; const tree=ctx.SoccerAnalysisProvider({ games, runId, date, children: [] });if(mounted)for(const apply of changedEffects.splice(0))apply();return tree; }
+  function render(next={}) { if(next.games)games=next.games;if(next.date)date=next.date;si = 0; ri = 0; ei = 0; const tree=ctx.SoccerAnalysisProvider({ games, runId, date, onLeagueSettled, children: [] });if(mounted)for(const apply of changedEffects.splice(0))apply();return tree; }
   function mount() { assert.equal(mounted, false); mounted = true; const tree = render(); for (const effect of effects) effect.cleanup = effect.effect(); return tree; }
   function unmount() { if (!mounted) return; mounted = false; for (const effect of effects) effect.cleanup?.(); }
   return {
@@ -392,6 +392,24 @@ await test('workflow completion during an initial saved read queues an immediate
   } finally { h.unmount(); await flush(); }
 });
 
+await test('refocusing after this league settles cannot reopen it while other leagues run', async () => {
+  const row=game(),runId='wrun_soccer_settled_101',observed=[];
+  const h=harness({games:[row],runId,onLeagueSettled:value=>observed.push(plain(value))});
+  try {
+    h.mount();h.reads[0].respond(head(row,null));await flush();
+    const update=workflow(row,runId,null,'running');
+    Object.assign(update.progress,{revision:3,runningGamePks:[],results:workflow(row,runId).result.results});
+    h.polls[0].respond(update);await flush();
+    h.reads[1].respond(head(row));await flush();h.render();
+    assert.deepEqual(observed.at(-1),{runId,league:'EPL',date:row.date,busy:false});
+    h.fire('focus');h.fire('storage');await flush();
+    assert.equal([...h.timers.values()].some(timer=>timer.delay===2500),false);
+    assert.equal(h.polls.length,1);
+    assert.equal(h.state[0].__soccerJob.status,'completed');
+    assert.equal(h.posts.length,0);
+  } finally {h.unmount();await flush();}
+});
+
 await test('an old saved GET cannot replace a newer explicit manual analysis', async () => {
   const row = game(), h = harness();
   try {
@@ -535,15 +553,36 @@ await test('one failed and one data-shortage workflow row preserve an independen
   } finally { h.unmount(); await flush(); }
 });
 
+await test('a compact saved receipt releases the finished step and reads the scoped server head', async () => {
+  const row=game('507'), runId='wrun_soccer_compact_507';
+  row.home.sourceId='22';row.away.sourceId='41';
+  const h=harness({games:[row],runId});
+  try {
+    h.mount(); h.reads[0].respond(head(row,null)); await flush();
+    h.polls[0].respond(workflow(row,runId,null,'running')); await flush();
+    const body=workflow(row,runId);
+    const result=body.result.results[0];delete result.payload;
+    result.saved=true;result.savedAnalysis={gameId:row.id,revision:'a'.repeat(64),analysisRunId:'soccer-saved-507'};
+    Object.assign(result.task.game,{startTime:row.startTime,homeTeamId:'22',awayTeamId:'41'});
+    await h.tick(2500);h.polls[1].respond(body); await flush();
+    assert.equal(h.reads.length,2);assert.equal(h.posts.length,0);
+    assert.equal(h.state[0][row.id].status,'unconfirmed');
+    assert.equal(h.state[0][row.id].data,undefined);
+    h.reads[1].respond(head(row)); await flush();
+    assert.equal(h.state[0][row.id].status,'done');assert.equal(h.counts().completed,1);
+  } finally { h.unmount(); await flush(); }
+});
+
 await test('unchanged queued and settled poll results do not repeatedly refetch every saved game', async () => {
   const games = [game('501'), game('502'), game('503')], runId = 'wrun_soccer_coalesced_501', h = harness({ games, runId });
   try {
     h.mount(); h.reads[0].respond(head(games[0], null)); h.reads[1].respond(head(games[1], null)); await flush();
     h.reads[2].respond(head(games[2], null)); await flush();
     const queued = workflow(games[0], runId, null, 'running');
-    queued.progress.total = 3; queued.progress.gamePks = games.map(row => Number(row.sourceId));
+    queued.progress.revision = 1; queued.progress.total = 3; queued.progress.gamePks = games.map(row => Number(row.sourceId));
     h.polls[0].respond(queued); await flush(); assert.equal(h.reads.length, 3);
-    await h.tick(2500); h.polls[1].respond(clone(queued)); await flush(); assert.equal(h.reads.length, 3, 'queued-only poll must not refetch any saved head');
+    assert.doesNotMatch(h.polls[0].url,/afterRevision/);
+    await h.tick(2500); assert.match(h.polls[1].url,/afterRevision=1/); h.polls[1].respond({...queued,progress:null}); await flush(); assert.equal(h.reads.length, 3, 'queued-only poll must not refetch any saved head');
     const settled = clone(queued); settled.progress.results = workflow(games[0], runId).result.results;
     settled.progress.runningGamePks = [Number(games[1].sourceId)];
     await h.tick(2500); h.polls[2].respond(settled); await flush();

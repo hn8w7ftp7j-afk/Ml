@@ -116,6 +116,34 @@ status = 'running'; published = completed;
 assert.equal((await (await get('&afterRevision=3')).json()).status, 'completed',
   'notification result remains available before workflow completion');
 
+// The status-only summary must not read immutable soccer revisions. Full
+// notification and league deliveries support legacy clients as well as the
+// card's explicitly requested lightweight response.
+const soccerBatch = { league: 'UCL', date: '2026-12-09', total: 1, completed: 1, results: [{ ok: true, saved: true }] };
+const matchCard = 'application/vnd.soccer.match-card+json';
+const soccerReads = [];
+route.SOCCER_MATCH_CARD_MEDIA_TYPE = matchCard;
+route.soccerJobBatchForResponse = async (batch, compact) => {
+  soccerReads.push([batch.league, compact]);
+  return { ...batch, compact };
+};
+route.getAnalysisJobProgress = async () => soccerBatch;
+const soccerGet = async (query, accept = 'application/json') => {
+  const response = await route.get(new Request('https://example.test/api/analysis-jobs?runId=run-test' + query,
+    { headers: { Accept: accept } }));
+  assert.equal(response.status, 200);
+  return response.json();
+};
+published = null;
+assert.equal((await soccerGet('&league=UCL', matchCard)).progress.compact, true);
+published = { mode: 'all-leagues', date: '2026-12-08', batches: [soccerBatch, completed] };
+assert.equal((await soccerGet('&league=UCL')).result.compact, false);
+const notification = await soccerGet('');
+assert.equal(notification.result.batches[0].compact, false);
+assert.deepEqual(notification.result.batches[1], completed);
+assert.equal((await soccerGet('&summary=1')).result.batches[0].results[0].saved, true);
+assert.deepEqual(soccerReads, [['UCL', true], ['UCL', false], ['UCL', false]]);
+
 // Exercise the page's actual transport dispatcher, with its normal HTTP parser.
 const page = read('app/page.js');
 const start = page.indexOf('async function requestJSON(');
