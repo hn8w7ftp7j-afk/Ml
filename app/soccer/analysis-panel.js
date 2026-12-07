@@ -478,7 +478,10 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   // budget; real identity, kickoff and lifecycle changes still restart them.
   },[currentScope,reminderOnly]);
   function pump(){
-    while(alive.current&&active.current<2&&queue.current.length){const task=queue.current.shift(),game=task.game;active.current++;const controller=new AbortController(),requestedAt=Date.now(),epoch=epochFor(game),receipt=beginReceipt(game);controllers.current.add(controller);let timedOut=false,refreshPredictionHistory=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},analysisRequestTimeoutMs);patch(game.id,{status:'loading',error:''});
+    while(alive.current&&queue.current.length){
+      const limit=queue.current[0].leagueBatch?3:2;
+      if(active.current>=limit)return;
+      const task=queue.current.shift(),game=task.game;active.current++;const controller=new AbortController(),requestedAt=Date.now(),epoch=epochFor(game),receipt=beginReceipt(game);controllers.current.add(controller);let timedOut=false,refreshPredictionHistory=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},analysisRequestTimeoutMs);patch(game.id,{status:'loading',error:''});
       fetch('/api/soccer/analysis',{method:'POST',headers:{...matchCardHeaders,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({league:game.league,date:game.date,eventId:game.sourceId})}).then(async r=>{
         if(r.status===401)throw Error('登入已過期');
         if([502,504].includes(r.status))throw interruptedResponse();
@@ -519,13 +522,13 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
       }).finally(()=>{clearTimeout(timer);controllers.current.delete(controller);pending.current.delete(game.id);active.current--;if(refreshPredictionHistory && alive.current)void refreshSavedGames.current?.([game.id]);pump();});
     }
   }
-  function run(game){if(pending.current.has(game.id))return pending.current.get(game.id);if(externalBusyRef.current)return Promise.resolve(null);epochs.current.set(game.id,(epochs.current.get(game.id)||0)+1);patch(game.id,{status:'queued',error:'',recoveryError:''});const promise=new Promise(resolve=>queue.current.push({game,resolve}));pending.current.set(game.id,promise);pump();return promise;}
+  function run(game,leagueBatch=false){if(pending.current.has(game.id))return pending.current.get(game.id);if(externalBusyRef.current)return Promise.resolve(null);epochs.current.set(game.id,(epochs.current.get(game.id)||0)+1);patch(game.id,{status:'queued',error:'',recoveryError:''});const promise=new Promise(resolve=>queue.current.push({game,resolve,leagueBatch:leagueBatch===true}));pending.current.set(game.id,promise);pump();return promise;}
   function batchTargets(){const ownLeague=String(league||'').toLowerCase(),now=Date.now();return [...new Map(gamesRef.current.filter(g=>g?.league===ownLeague&&g.id?.startsWith(`soccer:${ownLeague}:`)&&g.status==='scheduled'&&Number.isFinite(Date.parse(g.startTime))&&Date.parse(g.startTime)>now).map(g=>[g.id,g])).values()];}
   async function runAll(){
     if(batchFlight.current||externalBusyRef.current||active.current>0||queue.current.length>0||latestStates.current.__soccerJob?.status==='running')return;
     const targets=batchTargets();if(!targets.length)return;
     batchFlight.current=true;setBatch(true);
-    try{await Promise.all(targets.map(run));}finally{batchFlight.current=false;if(alive.current)setBatch(false);}
+    try{await Promise.all(targets.map(game=>run(game,true)));}finally{batchFlight.current=false;if(alive.current)setBatch(false);}
   }
   useEffect(()=>{
     if(!Number.isSafeInteger(batchRequest?.id)||batchRequest.id<=0||seenBatchRequests.current.has(batchRequest.id))return;
