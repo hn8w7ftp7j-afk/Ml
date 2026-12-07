@@ -134,14 +134,25 @@ try {
   };
   const scoped = evidenceFor(), independent = makeDeps(scoped);
   delete independent.enrichSoccerPrematchInputs;
-  let priorQuery, priorConsumed;
-  result = await analyzeSoccerGame(request, { ...independent,
+  let priorQuery, priorConsumed, releaseSources, workloadRead;
+  const heldSources = new Promise(resolve => { releaseSources = resolve; });
+  const workloadAvailable = new Promise(resolve => { workloadRead = resolve; });
+  const pending = analyzeSoccerGame(request, { ...independent,
     ensureSoccerMinutesForwardProtocol: observe('minutes-protocol', () => true),
     ensureSoccerForwardProtocol: observe('forward-protocol', () => true),
     beginSoccerAnalysisRun: observe('begin', independent.beginSoccerAnalysisRun),
     fetchSoccerWeather: observe('weather', () => { throw Error('provider offline'); }),
-    fetchSoccerWorkload: observe('workload', independent.fetchSoccerWorkload),
-    archiveSoccerSourceDocument: observe('document', archiveSoccerSourceDocument),
+    fetchSoccerWorkload: observe('workload', async (...args) => {
+      const workload = await independent.fetchSoccerWorkload(...args); workloadRead(); return workload;
+    }),
+    fetchSoccerMatchConditionsEvidence: observe('conditions', ({ game, evidence, workload }) => {
+      assert.equal(game, scoped.evidence.game);
+      assert.equal(evidence, scoped.evidence);
+      assert.equal(workload.status, 'INCOMPLETE');
+      return { travel: { status: 'UNKNOWN', reason: 'FIXTURE_TRAVEL_UNAVAILABLE' } };
+    }),
+    fetchSoccerTeamXg: observe('xg', async (...args) => { await heldSources; return independent.fetchSoccerTeamXg(...args); }),
+    archiveSoccerSourceDocument: observe('document', async (...args) => { await heldSources; return archiveSoccerSourceDocument(...args); }),
     loadSoccerReaderSnapshot: observe('reader', () => { throw Error('reader unavailable'); }),
     listSoccerAnalysis: observe('prior', (...args) => { priorQuery = args; return [{ revision: 'prior' }]; }),
     buildSoccerAnalysis: input => { priorConsumed = input.previous; return independent.buildSoccerAnalysis(input); },
@@ -151,6 +162,15 @@ try {
     captureSoccerForwardSnapshot: observe('forward', () => ({ status: 'FORWARD_FIXTURE' })),
     finishSoccerAnalysisRun: observe('publish', independent.finishSoccerAnalysisRun),
   });
+  await workloadAvailable;
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeRelease = [...serviceEvents];
+  releaseSources();
+  result = await pending;
+  assert.ok(beforeRelease.includes('conditions:start'), 'match conditions start while xG and the summary archive are held');
+  assert.ok(!beforeRelease.includes('reader:start'), 'the quote read still waits for all evidence');
+  assert.equal(serviceEvents.filter(event => event === 'conditions:start').length, 1);
+  assert.equal(result.payload.evidence.travel.reason, 'FIXTURE_TRAVEL_UNAVAILABLE');
   assert.equal(result.status, 200);
   assert.equal(result.payload.readerUnavailable, true);
   assert.equal(result.payload.evidence.weather.reason, 'WEATHER_SOURCE_UNAVAILABLE');

@@ -114,7 +114,7 @@ assert.equal(completedWhileReaderEmpty.preservedCurrentReaderGame, true);
 assert.match(completedWhileReaderEmpty.statusLabel, /保留已完成分析/);
 
 assert.match(workflow, /export async function analyzeAllLeaguesWorkflow[\s\S]*'use workflow'/, 'all leagues need one durable server workflow');
-assert.match(workflow, /for \(const batch of input\.batches\)[\s\S]*for \(let offset = 0; offset < tasks\.length; offset \+= concurrency\)/, 'league batches must execute sequentially with bounded per-league concurrency');
+assert.match(workflow, /for \(const batch of input\.batches\)[\s\S]*await analyzeLeagueTasks\(batch, tasks\)[\s\S]*batches\.push/, 'league batches must finish before the next league starts');
 assert.match(workflow, /Promise\.allSettled[\s\S]*batches\.push/, 'one game or league failure must not stop later league groups');
 assert.match(route, /body\?\.mode === 'all-leagues'[\s\S]*start\(analyzeAllLeaguesWorkflow/, 'job API must start the durable four-league workflow');
 assert.match(route, /new Set\(leagues\)\.size === leagues\.length/, 'batch leagues must be unique');

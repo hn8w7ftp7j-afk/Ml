@@ -208,7 +208,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   const currentScope=JSON.stringify(games.map(game=>[game.id,game.sourceId,game.league,game.date,game.startTime,game.status,game.home?.sourceId,game.away?.sourceId,Boolean(game.neutralSite)]));
   useEffect(()=>{
     if(!games.length)return undefined;
-    let stopped=false,historyTimer,pollTimer,reading=false,polling=false,job=null,jobKey='';
+    let stopped=false,historyTimer,pollTimer,reading=false,polling=false,job=null,jobKey='',headQueue=[];
     const reads=new Set(),queuedHistory=new Set(),queuedParents=new Map(),retryHeads=new Set(),settled=new Map();let jobEpochs=new Map();
     let missedHiddenRead=false,progressRevision=null,leagueFinished=false;
     const current=()=>!stopped&&alive.current;
@@ -253,7 +253,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         void loadSaved(ids);
       },delay);
     }
-    async function loadSaved(ids=null,parentReceipt=null){
+    async function loadSaved(ids=null,parentReceipt=null,priorityIds=ids){
       if(!current())return;const requested=new Set(ids||(retryHeads.size?retryHeads:gamesRef.current.map(game=>game.id)));
       if(parentReceipt)for(const game of gamesRef.current)if(requested.has(game.id)&&scopeKey(game)===parentReceipt.key)queuedParents.set(game.id,parentReceipt);
       if(readRetryAt.current>Date.now()){
@@ -261,11 +261,22 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         timedRead(null,Math.min(60000,readRetryAt.current-Date.now()));
         return;
       }
-      if(reading){for(const id of requested)queuedHistory.add(id);return;}
-      for(const id of requested)retryHeads.delete(id);
-      reading=true;clearTimeout(historyTimer);let index=0,nextExpiry=Infinity;const processing=[];
-      const targets=gamesRef.current.filter(game=>requested.has(game.id));
-      async function worker(){while(current()&&index<targets.length&&Date.now()>=readRetryAt.current){const game=targets[index++];if(pending.current.has(game.id))continue;const epoch=epochs.current.get(game.id)||0,requestedAt=Date.now(),receipt=beginReceipt(game,queuedParents.get(game.id));queuedParents.delete(game.id);
+      const priority=new Set(priorityIds);
+      if(reading){
+        // An undispatched GET starts after this update. A GET that already
+        // started still needs a fresh read after publication.
+        const waiting=new Set(headQueue.map(game=>game.id));
+        for(const id of requested)if(!waiting.has(id))queuedHistory.add(id);
+      }else{
+        for(const id of requested)retryHeads.delete(id);
+        headQueue=gamesRef.current.filter(game=>requested.has(game.id));
+      }
+      // The final poll reconciles the whole date. Give newly settled games
+      // the next worker slot before rechecking already displayed results.
+      if(priority.size)headQueue.sort((a,b)=>Number(priority.has(b.id))-Number(priority.has(a.id)));
+      if(reading)return;
+      reading=true;clearTimeout(historyTimer);let nextExpiry=Infinity;const processing=[];
+      async function worker(){while(current()&&headQueue.length&&Date.now()>=readRetryAt.current){const game=headQueue.shift();if(pending.current.has(game.id))continue;const epoch=epochs.current.get(game.id)||0,requestedAt=Date.now(),receipt=beginReceipt(game,queuedParents.get(game.id));queuedParents.delete(game.id);
         const previous=latestStates.current[game.id];
         if(previous?.recoveryError&&savedReadStatus(game,previous)==='RECOVERY_FAILED')recoverPatch(game.id,{recoveryError:'',savedHeadScope:undefined},epoch,'saved',receipt);
         try{const body=await json(`/api/soccer/analysis?${new URLSearchParams({league:game.league,date:game.date,eventId:game.sourceId,view:'head'})}`,matchCardHeaders);
@@ -288,7 +299,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
       }}
       try{await Promise.all([worker(),worker()]);}finally{reading=false;if(current()){
         // Retain throttled and undispatched games; successful cards stay in place.
-        for(const game of targets.slice(index))retryHeads.add(game.id);
+        for(const game of headQueue)retryHeads.add(game.id);
         if(retryHeads.size){
           for(const id of queuedHistory)retryHeads.add(id);
           queuedHistory.clear();
@@ -331,7 +342,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         const finished=response.status==='completed'||leagueSettled;
         if(['failed','cancelled'].includes(response.status))throw Object.assign(Error('足球背景工作未完成，可重新分析'),{terminal:true});
         patch('__soccerJob',{status:finished?'completed':'running',settledScope:leagueSettled?expected:null,message:finished?'背景工作已結束；各場分析狀態如下':'足球背景分析中，結果將逐場載入',error:''});
-        if(finished)void loadSaved(gamesRef.current.filter(game=>game.date===expected.date).map(game=>game.id));
+        if(finished)void loadSaved(gamesRef.current.filter(game=>game.date===expected.date).map(game=>game.id),null,changed);
         else if(changed.length)void loadSaved(changed);
         if(finished){leagueFinished=true;job=null;return;}
       }catch(error){if(current()&&job?.runId===expected.runId){

@@ -392,6 +392,57 @@ await test('workflow completion during an initial saved read queues an immediate
   } finally { h.unmount(); await flush(); }
 });
 
+await test('newly completed scores get the next head slots and pending full-board reads are shared', async () => {
+  const games=Array.from({length:9},(_,index)=>game(String(501+index),'2026-10-20','ucl'));
+  const runId='wrun_soccer_head_priority',rows=games.map(row=>workflow(row,runId).result.results[0]);
+  const result={...workflow(games[0],runId).result,total:games.length,gamePks:games.map(row=>Number(row.sourceId)),results:rows};
+  const complete={ok:true,runId,status:'completed',result};
+  for(const overlap of [false,true]){
+    const h=harness({games,runId});
+    let cursor=0;
+    async function resolveWave(saved){
+      const calls=h.reads.slice(cursor);cursor+=calls.length;
+      assert.ok(calls.length>0&&calls.length<=2,'at most two concurrent saved reads');
+      const ids=[];
+      for(const call of calls){
+        const id=new URL(call.url,'https://fixture.invalid').searchParams.get('eventId');
+        const row=games.find(game=>game.sourceId===id);ids.push(row.id);
+        call.respond(head(row,saved?analysis(row):null));
+      }
+      await flush();return ids;
+    }
+    try{
+      h.mount();
+      if(!overlap){
+        while(cursor<h.reads.length)await resolveWave(false);
+        h.polls[0].respond({ok:true,runId,status:'running',progress:{...result,
+          results:rows.slice(0,-1),runningGamePks:[Number(games.at(-1).sourceId)]}});
+        await flush();
+        while(cursor<h.reads.length)await resolveWave(true);
+        await h.tick(2500);
+      }
+      const before=h.reads.length;
+      h.polls.at(-1).respond(complete);await flush();
+      let wave=0,newestWave=null;
+      while(cursor<h.reads.length){
+        const ids=await resolveWave(true);wave++;
+        if(ids.includes(games.at(-1).id)&&newestWave===null)newestWave=wave;
+      }
+      const additional=h.reads.length-before;
+      if(overlap){
+        // Only the two requests already dispatched before the terminal signal need a second GET.
+        assert.equal(additional+before,games.length+2);
+        for(const game of games.slice(0,2))assert.equal(h.reads.filter(call=>new URL(call.url,'https://fixture.invalid').searchParams.get('eventId')===game.sourceId).length,2);
+      }else{
+        assert.equal(newestWave,1,'the ninth game displays before previously settled scores are rechecked');
+        assert.equal(additional,games.length,'the terminal sweep still reconciles the entire date');
+      }
+      for(const row of games)assert.deepEqual(plain(h.state[0][row.id].data),plain(analysis(row)));
+      assert.equal(h.posts.length,0);assert.equal(h.counts().completed,games.length);
+    }finally{h.unmount();await flush();}
+  }
+});
+
 await test('refocusing after this league settles cannot reopen it while other leagues run', async () => {
   const row=game(),runId='wrun_soccer_settled_101',observed=[];
   const h=harness({games:[row],runId,onLeagueSettled:value=>observed.push(plain(value))});
