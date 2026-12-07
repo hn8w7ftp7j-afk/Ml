@@ -102,10 +102,10 @@ assert.equal(JSON.stringify(result), original, 'retained presentation cannot mut
 assert.match(card({ ...row, canAnalyze: false }), /data-test="record"/,
   'ordinary manually recorded completed bets retain the existing independent ledger flow');
 
-const renderMain = readOnly => {
+const renderMain = (readOnly, props = {}, job = null) => {
   stateIndex = 0; stateOverrides = { 0: date, 1: [{ ...row, ...(readOnly ? { readOnly: true, scheduleVerified: false, quote: null } : {}) }],
-    7: game.sourceId, 11: now, 12: readOnly ? 'unverified' : 'fresh', 13: readOnly };
-  return renderToStaticMarkup(React.createElement(scope.Main, { active: true, otherBusy: false,
+    7: game.sourceId, 8: job, 11: now, 12: readOnly ? 'unverified' : 'fresh', 13: readOnly };
+  return renderToStaticMarkup(React.createElement(scope.Main, { active: true, otherBusy: false, ...props,
     onBusyChange: () => {}, onDateChange: () => {}, onAnalyzeAll: () => {} }));
 };
 const readonlyMain = renderMain(true), normalMain = renderMain(false);
@@ -118,6 +118,23 @@ assert.match(readonlyMain, /<button class="secondary allLeagueAnalyzeButton">一
 assert.match(normalMain, /<button class="primary giant">分析全部 NBA<\/button>/);
 assert.match(normalMain, /<button class="primary">只分析這一場<\/button>/);
 assert.match(normalMain, /data-test="record"/);
+
+// The global batch can be running another league after this NBA result loaded.
+const allRun = { runId: 'batch-live', state: 'running', leagues: { NBA: { boardDate: date, resultLoaded: true } } };
+const controls = renderMain(false, { allRun, otherBusy: true }, { runId: allRun.runId, date, status: 'completed' });
+assert.match(controls, /<button class="secondary">更新盤口<\/button>/);
+assert.match(controls, /<button class="primary giant">分析全部 NBA<\/button>/);
+assert.match(controls, /class="secondary allLeagueAnalyzeButton" disabled/);
+const awaitingNba = renderMain(false, { allRun: { ...allRun, leagues: { NBA: { status: 'result_pending' } } } });
+assert.match(awaitingNba, /<button class="secondary">更新盤口<\/button>/);
+assert.match(awaitingNba, /<button class="primary giant" disabled/);
+const staleReceipt = renderMain(false, { allRun, otherBusy: true }, { runId: 'older-job', date, status: 'completed' });
+assert.match(staleReceipt, /<button class="primary giant" disabled/);
+const priorBatch = { runId: 'independent-job', date, supersedesBatchRunId: allRun.runId };
+const resumedLocal = renderMain(false, { allRun, otherBusy: true }, { ...priorBatch, status: 'completed' });
+assert.match(resumedLocal, /<button class="primary giant">分析全部 NBA<\/button>/);
+const secondJob = renderMain(false, { allRun, otherBusy: true }, { ...priorBatch, status: 'running' });
+assert.match(secondJob, /<button class="primary giant" disabled/);
 
 // Execute the actual load boundary. A no-fallback source error must mark a
 // currently displayed earlier row read-only; recovery must restore fresh data.

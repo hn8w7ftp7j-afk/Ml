@@ -6,6 +6,7 @@ import { POST as analyzeRequest } from '../app/api/analyze/route.js';
 import { createBackgroundAnalysisAuthorization } from '../lib/security.js';
 import { analyzeNbaJobTask } from '../lib/nba/analysis-job.js';
 import { analyzeNhlJobTask } from '../lib/nhl/analysis-job.js';
+import { packSoccerJobResult } from '../lib/soccer/job-transport.js';
 import { analyzeSoccerJobTask } from '../lib/soccer/analysis-job.js';
 
 function resultTask(task) {
@@ -18,7 +19,7 @@ async function analyzeGameStep(task) {
 
   if (task.league === 'NBA') return analyzeNbaJobTask(task);
   if (task.league === 'NHL') return analyzeNhlJobTask(task);
-  if (['EPL', 'UCL'].includes(task.league)) return analyzeSoccerJobTask(task);
+  if (['EPL', 'UCL'].includes(task.league)) return packSoccerJobResult(await analyzeSoccerJobTask(task));
 
   const authorization = await createBackgroundAnalysisAuthorization(task.body);
   const response = await analyzeRequest(new Request('https://background-analysis.internal/api/analyze', {
@@ -91,8 +92,10 @@ export async function analyzeBoardWorkflow(input) {
       }
       results.push(result);
       pending.delete(Number(task.game.gamePk));
-      // Publish each settlement without waiting for its slower sibling.
-      await publishProgressStep(getWorkflowMetadata().workflowRunId, input, [...results], [...pending]);
+      // The next serial game publishes this settlement together with its start.
+      if (concurrency > 1 || offset + batch.length === input.tasks.length) {
+        await publishProgressStep(getWorkflowMetadata().workflowRunId, input, [...results], [...pending]);
+      }
     }));
   }
   const output = {
@@ -140,8 +143,10 @@ export async function analyzeAllLeaguesWorkflow(input) {
         }
         results.push(result);
         pending.delete(Number(task.game.gamePk));
-        // Publish each settlement without waiting for its slower sibling.
-        await publishProgressStep(getWorkflowMetadata().workflowRunId, batch, [...results], [...pending]);
+        // The next serial game publishes this settlement together with its start.
+        if (concurrency > 1 || offset + group.length === tasks.length) {
+          await publishProgressStep(getWorkflowMetadata().workflowRunId, batch, [...results], [...pending]);
+        }
       }));
     }
     batches.push({

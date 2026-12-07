@@ -72,7 +72,7 @@ const base = {
     submissions.push(JSON.parse(options.body)); return { runId: 'test-nba-date' };
   },
   requestRevision: { current: 0 }, dateRef: { current: today }, jobRef: { current: null },
-  explicitDate: { current: false }, operation: { current: false }, notification: { current: null }, busy: false,
+  explicitDate: { current: false }, operation: { current: false }, notification: { current: null }, busy: false, nbaBatchLoaded: false,
   setDate: date => screen.push(date), onDateChange: date => screen.push(date), setRows: () => {}, setSelected: () => {},
   setReaderStatus: () => {}, setReadOnlyBoard: () => {}, setReaderCoverage: () => {}, setLoading: () => {}, setError: value => { if (value) throw Error(value); },
   setProgress: () => {}, setStarting: () => {}, setMessage: () => {}, setJob: value => saved.push(value),

@@ -1,3 +1,4 @@
+import { baseballScopeReadyForIndependentRun, updateAllLeagueAnalysisLeague } from '../lib/all-league-analysis-v117.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -75,3 +76,25 @@ assert.equal(attached, 'NPB-run');
 assert.equal(context.independentRunsRef.current.get('NPB:2026-09-22').status, 'completed');
 assert.equal(context.independentRunsRef.current.get('CPBL:2026-09-22').status, 'running');
 console.log('Actual league navigation and recovery effect reattach the original job and isolate completion PASS');
+
+Object.assign(context, { analysisEnabled: true, allLeagueRunning: true, league: 'NPB',
+  allLeagueRunRef: { current: { runId: 'global-test-run', state: 'running', leagues: {
+    NPB: { boardDate: context.date, total: 1, status: 'result_pending' } } } },
+  baseballScopeReadyForIndependentRun, updateAllLeagueAnalysisLeague,
+  publishAllLeagueRun: value => { context.allLeagueRunRef.current = value; },
+  loadBackgroundJob: () => null });
+context.independentRunsRef.current.delete('NPB:' + context.date);
+assert.equal(await start(11), false, 'counters cannot release a pending scope');
+context.allLeagueRunRef.current.leagues.NPB.scopeResultVerified = true;
+const separated = start(11);
+assert.equal(context.allLeagueRunRef.current.leagues.NPB.resultSuperseded, true);
+assert.equal(await start(11), false, 'only one fresh independent baseball job can start');
+pending.get('NPB').resolve(batch('NPB', 11));
+assert.equal(await separated, true);
+context.independentRunsRef.current.clear();
+context.loadBackgroundJob = () => saved.at(-1);
+assert.equal(await start(11), false, 'reload reconnects the independent job without a duplicate submission');
+for (const status of ['no_games', 'waiting_reader', 'no_open_markets', 'failed']) {
+  assert.ok(baseballScopeReadyForIndependentRun({ state: 'running', runId: 'one-batch',
+    leagues: { NPB: { boardDate: context.date, total: 0, status } } }, 'NPB', context.date));
+}

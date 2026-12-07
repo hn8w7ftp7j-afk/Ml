@@ -1,4 +1,6 @@
 import { getAnalysisJobProgress, getAnalysisJobProgressSummaries } from '../../../lib/analysis-job-progress-store.js';
+import { soccerJobBatchForResponse } from '../../../lib/soccer/job-transport.js';
+import { SOCCER_MATCH_CARD_MEDIA_TYPE } from '../../../lib/soccer/match-card-transport.js';
 import { NextResponse } from 'next/server';
 import { getRun, start } from 'workflow/api';
 import { analyzeAllLeaguesWorkflow, analyzeBoardWorkflow } from '../../../workflows/analyze-board.js';
@@ -163,6 +165,11 @@ export async function POST(request) {
   }
 }
 
+function batchForResponse(batch, request) {
+  if (batch?.league !== 'EPL' && batch?.league !== 'UCL') return batch;
+  return soccerJobBatchForResponse(batch, request.headers.get('accept') === SOCCER_MATCH_CARD_MEDIA_TYPE);
+}
+
 export async function GET(request) {
   const startedAt = Date.now();
   const stages = [];
@@ -208,7 +215,8 @@ export async function GET(request) {
       if (requestedLeague && Array.isArray(result?.batches)) {
         const batch = result.batches.find(value => value?.league === requestedLeague);
         if (!batch) return NextResponse.json({ ok: false, code: 'BACKGROUND_JOB_LEAGUE_NOT_FOUND', error: '背景工作沒有這個聯盟' }, { status: 404 });
-        return NextResponse.json({ ok: true, runId, status, mode: result.mode, result: batch });
+        return NextResponse.json({ ok: true, runId, status, mode: result.mode, result: await batchForResponse(batch, request) },
+          { headers: { 'Cache-Control': 'no-store', Vary: 'Accept' } });
       }
       if (summaryOnly && Array.isArray(result?.batches)) {
         return NextResponse.json({
@@ -256,12 +264,17 @@ export async function GET(request) {
           },
         });
       }
-      return NextResponse.json({ ok: true, runId, status, result });
+      const delivered = Array.isArray(result?.batches)
+        ? { ...result, batches: await Promise.all(result.batches.map(batch => batchForResponse(batch, request))) }
+        : await batchForResponse(result, request);
+      return NextResponse.json({ ok: true, runId, status, result: delivered },
+        { headers: { 'Cache-Control': 'no-store', Vary: 'Accept' } });
     }
-    const progress = await progressRead;
+    const progress = await batchForResponse(await progressRead, request);
     const leagueProgress = summaryOnly
       ? await measure('progress_summary', () => getAnalysisJobProgressSummaries(runId)).catch(() => []) : undefined;
-    return NextResponse.json({ ok: true, runId, status, progress, ...(summaryOnly ? { leagueProgress } : {}) });
+    return NextResponse.json({ ok: true, runId, status, progress, ...(summaryOnly ? { leagueProgress } : {}) },
+      { headers: { 'Cache-Control': 'no-store', Vary: 'Accept' } });
   } catch (error) {
     return NextResponse.json({ ok: false, code: 'BACKGROUND_JOB_STATUS_FAILED', error: String(error?.message || error) }, { status: 500 });
   } finally {

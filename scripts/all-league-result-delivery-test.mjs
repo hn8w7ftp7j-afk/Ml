@@ -31,7 +31,7 @@ async function runSummary({ fresh = true, failLeague = '', switchLeague = false,
   let effect, published, shown = [], requests = [], caches = new Map(), verifications = [];
   const context = {
     storageReady: true, date, allLeagueRun: run, allLeagueRunRef: { current: run },
-    submittedAllLeagueRunRef: { current: fresh ? run.runId : null },
+    submittedAllLeagueRunRef: { current: fresh ? run.runId : null }, operationBusyRef: { current: false },
     allLeagueBoardsRef: { current: new Map() }, currentLeagueRef: { current: 'MLB' }, currentDateRef: { current: date }, boardRef: { current: [] },
     analysisGenerationRef: { current: 1 }, verifyCompletedBoard: async (board, league) => { verifications.push(league); return board; },
     ALL_LEAGUE_TERMINAL_STATUSES, LEAGUE_IDS: ids, analysisLeagueIdsForRun, isSoccerAnalysisLeague, useEffect: fn => { effect = fn; }, allLeagueBoardDate, summarizeAllLeagueBatchResult, updateAllLeagueAnalysisLeague, allLeagueStateForDisplay, allLeaguePreflightFailureState, materializeAllLeagueResult,
@@ -42,6 +42,7 @@ async function runSummary({ fresh = true, failLeague = '', switchLeague = false,
         return { status: 'completed', result: { batches } };
       }
       const league = new URL(url, 'http://test').searchParams.get('league');
+      if (supersedeAt === 'scope' && league === 'MLB') context.allLeagueRunRef.current.leagues.MLB.resultSuperseded = true;
       if (supersedeAt === 'full') context.allLeagueRunRef.current = { ...run, runId: 'newer-run-456' };
       if (switchLeague) context.currentLeagueRef.current = 'NPB';
       if (league === failLeague) throw new Error('network timeout');
@@ -89,6 +90,10 @@ for (const supersedeAt of ['summary', 'full']) {
   assert.equal(result.verifications.length, 0);
   assert.equal(result.requests.length, supersedeAt === 'summary' ? 1 : 2);
 }
+result = await runSummary({ supersedeAt: 'scope' });
+assert.equal(result.caches.has('MLB'), false, 'a delayed full response cannot replace a newer independent board');
+assert.equal(result.published.leagues.MLB.resultSuperseded, true);
+assert.equal(result.caches.size, 3);
 console.log('All-league result delivery: four immutable boards after reload, Reader authority separation, failure isolation and newer-run/selection races PASS');
 
 // Execute both real failure exits. A failure of the shared workflow cannot
