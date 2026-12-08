@@ -37,6 +37,7 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
   const [otherDateReceipts,setOtherDateReceipts]=useState([]);
   const [settlementPolicy,setSettlementPolicy]=useState(null),[settlementSummary,setSettlementSummary]=useState(null),[settlementError,setSettlementError]=useState('');
   const generation=useRef(0),flights=useRef(new Set()),activeRead=useRef(null),needsReadback=useRef(false);
+  const submittedQuotes=useRef(new Map());
   const ranges=recordReadRanges(date,through,dates),rangeKey=ranges.map(range=>`${range.date}:${range.through}`).join('|');
   const fixtureIds=[...new Set(gameIds)].sort();
   const queries=ranges.map(range=>({...range,ids:[]}));
@@ -71,7 +72,7 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
     }catch(e){if(current()){setLoadedScope(scope);setStatus('failed');setError(e.message);}}
     finally{if(activeRead.current===token)activeRead.current=null;}
   }
-  useEffect(()=>{needsReadback.current=false;flights.current.clear();setPending(new Set());setRecords([]);setOtherDateReceipts([]);setSettlementPolicy(null);setSettlementSummary(null);setSettlementError('');setLoadedScope('');void load();return()=>{generation.current++;};},[scope]);
+  useEffect(()=>{needsReadback.current=false;flights.current.clear();submittedQuotes.current.clear();setPending(new Set());setRecords([]);setOtherDateReceipts([]);setSettlementPolicy(null);setSettlementSummary(null);setSettlementError('');setLoadedScope('');void load();return()=>{generation.current++;};},[scope]);
   useEffect(()=>{
     if(typeof window==='undefined')return;
     const refresh=()=>{if(document.visibilityState!=='hidden')void load({background:true});};
@@ -87,9 +88,10 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
   const callback=useRef(onHighScoreStatusChange);callback.current=onHighScoreStatusChange;
   const published=useRef('');
   useEffect(()=>{if(!callback.current||!summary)return;const signature=JSON.stringify(summary);if(published.current===signature)return;published.current=signature;callback.current(summary);},[league,summaryDate,through,summary?.state,summary?.label,summary?.total,summary?.recorded,summary?.unbet]);
-  async function mutate(body,key){
+  async function mutate(body,key,submitted){
     if(currentScope.current!==scope||ledgerStatus!=='ready'||flights.current.has(key)||flights.current.has(SETTLEMENT_CHECK_KEY))return;
     activeRead.current=null;
+    if(submitted)submittedQuotes.current.set(key,submitted);
     const token=generation.current;flights.current.add(key);setPending(new Set(flights.current));setError('');
     try{const d=await request('/api/soccer/bet-records',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,league,date:body.date||date})});if(token!==generation.current)return;
       const saved=d.record;
@@ -105,7 +107,7 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
       setError(e.message);
       if(!e.status||e.status===409||e.status>=500){needsReadback.current=true;setStatus('failed');}
     }}
-    finally{if(token===generation.current){flights.current.delete(key);setPending(new Set(flights.current));}}
+    finally{if(token===generation.current){submittedQuotes.current.delete(key);flights.current.delete(key);setPending(new Set(flights.current));}}
     if(token===generation.current&&!flights.current.size&&needsReadback.current){needsReadback.current=false;await load();}
   }
   async function checkSettlement(){
@@ -122,7 +124,7 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
   }
   const scopeMatches=loadedScope===scope,ledgerError=scopeMatches?error:'',checkError=scopeMatches?settlementError:'';
   const rankedQuotes=new Set((ledgerStatus==='ready'?selectSoccerMarketEntries(candidates,directionRecords,{pending}):[]).map(entry=>entry.quote));
-  return <Ledger.Provider value={{league,date,rankedQuotes,directionRecords,records:scopeMatches?records:[],status:ledgerStatus,error:[ledgerError,checkError].filter(Boolean).join('；'),pending,load,mutate,checkSettlement,settlementPolicy,settlementSummary:scopeMatches?settlementSummary:null}}>{ledgerError&&<p className="errorBox" role="alert">{ledgerError}<button className="mini secondary" onClick={load}>重新同步</button></p>}{checkError&&<p className="errorBox" role="alert">{checkError}<button className="mini secondary" disabled={ledgerStatus!=='ready'||pending.size>0} onClick={checkSettlement}>重新核對結算</button></p>}{children}</Ledger.Provider>;
+  return <Ledger.Provider value={{league,date,rankedQuotes,directionRecords,submittedQuotes:[...submittedQuotes.current.values()],records:scopeMatches?records:[],status:ledgerStatus,error:[ledgerError,checkError].filter(Boolean).join('；'),pending,load,mutate,checkSettlement,settlementPolicy,settlementSummary:scopeMatches?settlementSummary:null}}>{ledgerError&&<p className="errorBox" role="alert">{ledgerError}<button className="mini secondary" onClick={load}>重新同步</button></p>}{checkError&&<p className="errorBox" role="alert">{checkError}<button className="mini secondary" disabled={ledgerStatus!=='ready'||pending.size>0} onClick={checkSettlement}>重新核對結算</button></p>}{children}</Ledger.Provider>;
 }
 // All manual record buttons in a market card refer to the same analysis.
 export function SoccerRecordButtonGroup({result,game,direction,provisionalQuotes,children}){
@@ -138,7 +140,7 @@ export function SoccerRecordButtonGroup({result,game,direction,provisionalQuotes
   const identity={result,verified:soccerReaderIdentityVerified(result)};
   return <MatchIdentity.Provider value={identity}>{children}</MatchIdentity.Provider>;
 }
-function SoccerSavedDirection({ledger,record}){
+export function SoccerSavedDirection({ledger,record}){
   const ready=ledger.status==='ready',key=soccerRecordDirectionKey(record);
   const busy=ledger.pending.has(key)||ledger.pending.has(SETTLEMENT_CHECK_KEY);
   return <div className="soccerRecordAction" data-pick-state={ready&&!busy?'recorded':undefined}>
@@ -164,7 +166,7 @@ export function SoccerRecordButton({game,result,quote,provisional=false,historic
   const recommended=ready&&!busy&&!active&&!historicalRevision&&!provisional&&ledger.rankedQuotes?.has(quote);
   const pickState=placed?'recorded':recommended?'recommended':undefined;
   const statusLabel=busy?'':placed?'已下注 ✓':ready&&cancelled?'已取消紀錄':record?'下注狀態待同步':recommended?'高分推薦':'';
-  return <div className="soccerRecordAction" data-pick-state={pickState}>{statusLabel&&<strong>{statusLabel}</strong>}<button className="mini secondary" disabled={!ready||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision,quoteKey:quote.key},key)}>{busy?'儲存中…':!ready?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
+  return <div className="soccerRecordAction" data-pick-state={pickState}>{statusLabel&&<strong>{statusLabel}</strong>}<button className="mini secondary" disabled={!ready||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision,quoteKey:quote.key},key,active?null:record||position)}>{busy?'儲存中…':!ready?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
 }
 function AccountSettlementConfirm({record,ledger}){
   const [amount,setAmount]=useState(''),[confirmed,setConfirmed]=useState(false),[finalAmount,setFinalAmount]=useState(false);
