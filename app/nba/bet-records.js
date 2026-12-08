@@ -63,11 +63,6 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
   }, [load]);
   const confirmedKeys = new Set(records.filter(record => record.date === date && record.status !== 'CANCELLED').map(key));
   const candidateKey = candidate => key({ date, gameId: candidate.game.id, marketKey: candidate.marketKey, side: candidate.side });
-  function isCandidateAvailable(candidate) {
-    const identity = candidateKey(candidate);
-    return ledgerStatus === 'ready' && !confirmedKeys.has(identity)
-      && !attempts.current.has(identity) && !pending.has(identity);
-  }
   const awaitingReceipt = candidates.some(candidate => attempts.current.has(candidateKey(candidate)));
   const summary = summarizeHighScoreBets(candidates, {
     analysisReady: boardReady && analysisReady,
@@ -132,7 +127,7 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
     }
     finally { inFlight.current.delete(identity); setPending(new Set(inFlight.current)); }
   }
-  return <Ledger.Provider value={{ date, records: recordsDate === date ? records : [], status: ledgerStatus, isCandidateAvailable, error, load, save, changeStatus, pending, failed, attempts: attempts.current, settle, settling, settlementNotice }}>
+  return <Ledger.Provider value={{ date, records: recordsDate === date ? records : [], status: ledgerStatus, error, load, save, changeStatus, pending, failed, attempts: attempts.current, settle, settling, settlementNotice }}>
     {error && active && <div className="errorBox" role="alert">{error}</div>}{children}
   </Ledger.Provider>;
 }

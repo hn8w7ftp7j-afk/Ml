@@ -122,7 +122,7 @@ await state.flush();
 assert.equal(changes.at(-1).state, 'pending');
 assert.equal(changes.at(-1).label, '下注狀態待同步');
 assert.equal(state.requests.length, 1, 'unselected NBA must still load its ledger');
-assert.equal(state.ledger().isCandidateAvailable(moved), false, 'unknown ledger state must not list a new candidate');
+assert.ok(state.button({entry:moved}).props.disabled, 'unknown ledger state cannot create a new record');
 assert.match(state.requests[0].url, /date=2026-10-19$/);
 await state.respond(state.requests.shift(), { ok: true, records: [] });
 assert.equal(changes.at(-1).state, 'unbet');
@@ -138,7 +138,7 @@ assert.equal(currentButton.props.children, '紀錄實際下注');
 let action = currentButton.props.onClick();
 await state.flush();
 assert.equal(changes.at(-1).state, 'pending', 'a pending write cannot report a confirmed or unrecorded bet');
-assert.equal(state.ledger().isCandidateAvailable(moved), false, 'a second price cannot enter the order while the original save is pending');
+assert.ok(state.button({entry:moved}).props.disabled, 'a second price cannot be recorded while the first receipt is pending');
 assert.equal(JSON.parse(state.requests[0].options.body).stake, 10000);
 await state.tick();
 assert.equal(state.requests.length, 1, 'background refresh must not invalidate an in-flight save');
@@ -156,7 +156,7 @@ assert.equal(changes.at(-1).label, '高分已全下注｜盤口待更新');
 await state.update({ quotesCurrent: true });
 
 const movedText = state.actionText({ entry: moved });
-assert.equal(state.ledger().isCandidateAvailable(moved), false, 'the saved over stays out of the candidate order after repricing');
+assert.equal(state.button({entry:moved}).props.children, '取消下注', 'the recorded direction stays manageable after repricing');
 assert.match(movedText, /已下注/);
 assert.match(movedText, /115平/, 'after a reprice the saved contract must be visible without opening any details');
 assert.match(movedText, /0\.94/, 'show the original water with the saved line');
@@ -170,7 +170,7 @@ for (const differentPosition of [
   { ...moved, game: { ...game, id: 'nba:espn:game:401999002' } },
 ]) {
   const otherText = state.actionText({ entry: differentPosition });
-  assert.equal(state.ledger().isCandidateAvailable(differentPosition), true);
+  assert.equal(state.button({entry:differentPosition}).props.disabled, false);
   assert.match(otherText, /紀錄實際下注/);
   assert.doesNotMatch(otherText, /已下注|115平/, 'a confirmed record belongs only to its game, period, market and direction');
   assert.equal(state.actionText({ entry: differentPosition, readOnly: true }), '');
@@ -186,7 +186,7 @@ for (const [operation, status, expected] of [['cancel', 'CANCELLED', 'unbet'], [
   await state.respond(state.requests.shift(), { ok: true, record: { ...record, status }, persistence: 'durable_database' });
   await action; await state.flush();
   assert.equal(changes.at(-1).state, expected, `${operation} must update the outer summary from the saved response`);
-  assert.equal(state.ledger().isCandidateAvailable(moved), operation === 'cancel');
+  assert.equal(state.button({entry:moved}).props.children, operation === 'cancel' ? '重新紀錄下注' : '取消下注');
   assert.match(state.actionText({ entry: moved }), /115平/, 'cancel and restore must retain the original price');
 }
 
@@ -201,9 +201,9 @@ const homeSpread = { ...record, id: 'saved-half-spread', marketKey: 'firstHalfRu
 await state.tick();
 await state.respond(state.requests.shift(), { ok: true, records: [record, homeSpread] });
 const flippedSpread = { ...entry, marketKey: homeSpread.marketKey, side: 'home', lineSide: 'home', line: '1-50' };
-assert.equal(state.ledger().isCandidateAvailable(flippedSpread), false, 'a settled original stays recorded even when the favorite flips');
+assert.equal(state.button({entry:flippedSpread}).props.children, '取消下注', 'a settled original stays recorded even when the favorite flips');
 assert.match(state.actionText({ entry: flippedSpread }), /受讓 2平/);
-assert.equal(state.ledger().isCandidateAvailable({ ...flippedSpread, side: 'away' }), true, 'the opposing team remains independent');
+assert.equal(state.button({entry:{...flippedSpread,side:'away'}}).props.children, '紀錄實際下注', 'the opposing team remains independent');
 
 await state.update({ analysisReady: false });
 assert.equal(changes.at(-1).state, 'analysis_pending', 'a newer NBA job must fence the previous all-bet result');

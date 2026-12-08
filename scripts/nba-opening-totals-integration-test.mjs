@@ -10,6 +10,8 @@ import {analyzeNbaOpeningTotalsV6Released} from '../lib/nba/opening-totals-v6-re
 import {mergeNbaOpeningTotals,NBA_OPENING_COMPOSITE_VERSION} from '../lib/nba/opening-totals-integration.js';
 import {TOTALS_V6_PROTOCOL,TOTALS_V6_PROTOCOL_HASH} from '../lib/nba/opening-research-v6.js';
 import {loadNbaAnalysis} from '../lib/nba/analysis-service.js';
+import {loadNbaAnalysisBoard} from '../lib/nba/analysis-board.js';
+import {analyzeNbaJobTask} from '../lib/nba/analysis-job.js';
 import {defaultTraining} from '../lib/nba/analysis-training.js';
 import {quarterTraining} from '../lib/nba/quarter-training.js';
 import {openingVariableAccepted} from '../lib/nba/opening-core.js';
@@ -26,7 +28,7 @@ const team=id=>({id:`nba:espn:team:${id}`,sourceId:String(id),abbreviation:ESPN_
 const game={league:'NBA',id:'nba:espn:game:401999001',sourceId:'401999001',gamePk:401999001,taipeiDate:date,
   season:{year:2027,type:'regular'},seasonType:'regular',home:team(18),away:team(20),neutralSite:false,
   startTime:'2026-10-21T23:00:00Z',status:'scheduled',completed:false,timeConfirmed:true};
-const quotes={fullTotal:{line:'235.5',overWater:.94,underWater:.94},fullRunline:{line:'3-50',lineSide:'home',homeWater:.95,awayWater:.95},
+const quotes={fullTotal:{line:'235.5',overWater:.94,underWater:.94},fullRunline:{line:'9.5',lineSide:'away',homeWater:.95,awayWater:.95},
   firstHalfTotal:{line:'115+50',overWater:.94,underWater:.94},firstHalfRunline:{line:'2+50',lineSide:'home',homeWater:.95,awayWater:.95}};
 const history={regularHistory:defaultTraining.history,halfHistory:quarterTraining.history};
 const legacy=analyzeNbaOpening(game,quotes,history),totals=analyzeNbaOpeningTotalsV6Released(game,quotes,history);
@@ -84,6 +86,31 @@ assert.equal(validOpeningResult(service,date),true);assert.equal(nbaResultQuoteC
 assert.equal(buildNbaShadowRanking([row],date,now).entries.length,8);
 const batch={league:'NBA',date,results:[{ok:true,task:{game,nbaQuery:query},payload:service}]};
 assert.equal(mergeNbaAnalysisResults(batch,[row],date)[0].result.modelVersion,NBA_OPENING_COMPOSITE_VERSION);
+
+// A single-game reanalysis requested at 9.5 must use the replacement Reader contract.
+const previousBoard = await loadNbaAnalysisBoard(date, options);
+const updatedSnapshot = structuredClone(snapshot);
+const refreshedNow = now + 1000;
+updatedSnapshot.observedAt = updatedSnapshot.pageActivityAt = new Date(refreshedNow).toISOString();
+updatedSnapshot.games[0].fullRunline.line = '9-25';
+const refreshedOptions = { ...options, now: refreshedNow, loadReader: async () => updatedSnapshot,
+  saveCapture: async () => ({ persisted: true }) };
+const updatedBoard = await loadNbaAnalysisBoard(date, refreshedOptions);
+const updatedRow = { ...updatedBoard.rows[0], result: service, jobState: 'ready' };
+assert.equal(nbaResultQuoteCurrent(updatedRow, refreshedNow), false);
+assert.equal(buildNbaShadowRanking([updatedRow], date, refreshedNow, 'fullRunline').entries.length, 0);
+const refreshed = await analyzeNbaJobTask(previousBoard.tasks[0], q => loadNbaAnalysis(q, refreshedOptions),
+  d => loadNbaAnalysisBoard(d, refreshedOptions));
+assert.equal(refreshed.ok, true);
+assert.equal(refreshed.task.nbaQuery.quoteFingerprint, updatedBoard.tasks[0].nbaQuery.quoteFingerprint);
+assert.notEqual(refreshed.task.nbaQuery.quoteFingerprint, previousBoard.tasks[0].nbaQuery.quoteFingerprint);
+const refreshedRows = mergeNbaAnalysisResults({ league: 'NBA', date, results: [refreshed] }, [updatedRow], date);
+assert.equal(nbaResultQuoteCurrent(refreshedRows[0], refreshedNow), true);
+const homeSpread = buildNbaShadowRanking(refreshedRows, date, refreshedNow, 'fullRunline').entries.find(entry => entry.side === 'home');
+assert.equal(homeSpread.line, '9-25');
+assert.equal(homeSpread.role, '受讓');
+assert.equal(saved.payload.quotes.fullRunline.line, '9.5', 'the original capture retains its original quote');
+
 const noQuoteReader=structuredClone(snapshot);delete noQuoteReader.games[0].firstHalfTotal;
 const absentHalf=await loadNbaAnalysis(query,{...options,loadReader:async()=>noQuoteReader,saveCapture:async()=>({persisted:true})});
 assert.equal(absentHalf.marketAnalyses.firstHalfTotal.status,'unavailable');
