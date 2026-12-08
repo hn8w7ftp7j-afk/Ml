@@ -55,7 +55,7 @@ const count=async()=>(await db.query('SELECT count(*)::int AS n FROM sports_socc
 try{
  Date.now=()=>now;delete process.env.DATABASE_V2_URL;process.env.DATABASE_URL='postgres://fixture.invalid/analysis';process.env.APP_PASSWORD='fixture-soccer';process.env.SESSION_SECRET='fixture-soccer-session';
  let calls=0;globalThis.fetch=async url=>{calls++;assert.match(String(url),/^https:\/\/site.api.espn.com\/apis\/site\/v2\/sports\/soccer\/eng.1\/(?:summary\?event=401878769|scoreboard\?dates=202610(?:17|18|19))$/);if(String(url).includes('summary'))return Response.json(p);return Response.json({leagues:[p.header.league],events:[{...p.header,date:p.header.competitions[0].date,status:p.header.competitions[0].status}]});};
- const {POST,GET}=await import('../app/api/soccer/analysis/route.js'),{createSessionToken}=await import('../lib/security.js'),{listSoccerAnalysis,listSoccerAnalysisHistorySummaries,saveSoccerAnalysis,readVerifiedSoccerSave}=await import('../lib/soccer/analysis-store.js');
+ const {POST,GET}=await import('../app/api/soccer/analysis/route.js'),{createSessionToken}=await import('../lib/security.js'),{listSoccerAnalysis,listSoccerAnalysisHistorySummaries,listSoccerHistoryIndex,readSoccerHistoryVersion,saveSoccerAnalysis,readVerifiedSoccerSave}=await import('../lib/soccer/analysis-store.js');
  const token=await createSessionToken(),body={league:'epl',date:game.date,eventId:game.sourceId};
  const request=(b=body,headers={})=>new Request('https://fixture.invalid/api/soccer/analysis',{method:'POST',headers:{cookie:`mlb_session=${token}`,'Content-Type':'application/json',Origin:'https://fixture.invalid',...headers},body:JSON.stringify(b)});
  assert.equal((await POST(request(body,{cookie:''}))).status,401);assert.equal((await POST(request(body,{Origin:'https://evil.invalid'}))).status,403);assert.equal(calls,0);
@@ -86,6 +86,33 @@ try{
  const bytes=value=>Buffer.byteLength(JSON.stringify(value));
  assert.ok(bytes(summary)<bytes(saved)/5,'the drawer sends only its displayed history');
  console.log(`Scoped history API fixture: ${saved.versions.length} versions, ${bytes(saved)} full bytes, ${bytes(summary)} summary bytes`);
+ const indexQuery=new URLSearchParams(historyQuery);indexQuery.set('view','history-index');
+ const readQuery=params=>GET(historyRequest(params.toString()));
+ assert.equal((await GET(historyRequest(indexQuery.toString(),false))).status,401);
+ const indexResponse=await readQuery(indexQuery),index=await indexResponse.json();
+ assert.equal(indexResponse.status,200,JSON.stringify(index));assert.equal(indexResponse.headers.get('cache-control'),'no-store');
+ assert.deepEqual(Object.keys(index).sort(),['ok','view','league','date','gameId','entries','runs'].sort());
+ assert.deepEqual(index.runs,summary.runs);
+ assert.deepEqual(index.entries.map(entry=>entry.revision),summary.versions.map(version=>version.revision));
+ for(const [position,entry] of index.entries.entries()){
+   assert.deepEqual(Object.keys(entry).sort(),['revision','version']);
+   if(entry.version)assert.deepEqual(entry.version,summary.versions[position]);
+   const one=new URLSearchParams(indexQuery);one.set('view','history-version');one.set('revision',entry.revision);
+   const response=await readQuery(one),pinned=await response.json();
+   assert.equal(response.status,200,JSON.stringify(pinned));assert.equal(response.headers.get('cache-control'),'no-store');
+   assert.deepEqual(Object.keys(pinned).sort(),['ok','view','league','date','gameId','version'].sort());
+   assert.equal(pinned.gameId,game.id);assert.deepEqual(pinned.version,summary.versions[position]);
+ }
+ const pinnedQuery=new URLSearchParams(indexQuery);pinnedQuery.set('view','history-version');
+ assert.equal((await readQuery(pinnedQuery)).status,400,'a pinned read requires exactly one canonical revision');
+ pinnedQuery.set('revision','not-a-hash');assert.equal((await readQuery(pinnedQuery)).status,400);
+ pinnedQuery.set('revision',index.entries[0].revision);
+ assert.equal((await GET(historyRequest(pinnedQuery.toString(),false))).status,401);
+ for(const [key,value] of [['league','ucl'],['date','2026-10-19'],['eventId','123456']]){
+   const foreign=new URLSearchParams(pinnedQuery);foreign.set(key,value);assert.equal((await readQuery(foreign)).status,404);
+ }
+ pinnedQuery.append('revision',index.entries[0].revision);assert.equal((await readQuery(pinnedQuery)).status,400);
+ indexQuery.set('revision',index.entries[0].revision);assert.equal((await readQuery(indexQuery)).status,400);
  for(const key of ['revision='+ 'b'.repeat(64),'view=head','unexpected=1'])
    assert.equal((await GET(historyRequest(historyQuery+'&'+key))).status,400);
  historyQuery.set('league','ucl');
@@ -120,6 +147,10 @@ try{
    for(const other of [{...fresh,league:'ucl'},{...fresh,gameId:fresh.gameId+'1'},{...fresh,date:'2031-01-02'}])
      assert.equal(readVerifiedSoccerSave(receipt,other,revision),null);
    assert.equal(readVerifiedSoccerSave(receipt,fresh,'0'.repeat(64)),null);
+   const certified=(await db.query(`SELECT p.payload_digest=encode(sha256(convert_to(a.payload::text,'UTF8')),'hex') AS matches
+     FROM sports_soccer_history_proofs_v1 p JOIN sports_soccer_analysis_v1 a USING(league,game_id,analysis_hash)
+     WHERE p.analysis_hash=$1`,[revision])).rows;
+   assert.deepEqual(certified,[{matches:true}],'successful post-commit write verification also anchors the database-native digest');
    assert.equal(await count(),before+1);
    assert.deepEqual(readbacks,[{differing_payload:null},{differing_payload:null}]);
    const {captureSoccerCalibrationShadow}=await import('../lib/soccer/calibration-shadow-store.js');
@@ -185,6 +216,8 @@ try{
      unrendered:i===5?'賽😀'.repeat(670000):'input-'+i};
    await addHistory(payload);originals.push(payload);
  }
+ const pendingIndex=await listSoccerHistoryIndex('epl',summaryGame,dayA);
+ assert.ok(pendingIndex.length===5&&pendingIndex.every(row=>row.version===null),'uncertified originals stay pending on the lightweight index');
  const rawHistoryTransport=globalThis.__SOCCER_TEST_SQL,chunkSizes=[];
  globalThis.__SOCCER_TEST_SQL=async(...args)=>{
    const result=await rawHistoryTransport(...args);
@@ -202,6 +235,26 @@ try{
    ({league,gameId,date,revision,persisted:true,executable,status,analysisStatus,observedAt,readerEvidence,prediction})));
  assert.ok(chunkSizes.length>summaries.length&&Math.max(...chunkSizes)<=2*1024*1024);
  assert.ok(Buffer.byteLength(JSON.stringify(summaries))<4096);
+ globalThis.__SOCCER_TEST_SQL=async(queries,transaction)=>{
+   assert.ok(queries.every(item=>!item.query.includes('encode(substring(bytes')),'certified revisions never download original chunks');
+   return rawHistoryTransport(queries,transaction);
+ };
+ try{
+   assert.deepEqual(await listSoccerHistoryIndex('epl',summaryGame,dayA),summaries.map(version=>({revision:version.revision,version})));
+   assert.deepEqual(await listSoccerAnalysisHistorySummaries('epl',summaryGame,dayA),summaries);
+   assert.deepEqual(await readSoccerHistoryVersion('epl',summaryGame,dayA,summaries[0].revision),summaries[0]);
+ }finally{globalThis.__SOCCER_TEST_SQL=rawHistoryTransport;}
+ const signingSecret=process.env.SESSION_SECRET;
+ try{
+   process.env.SESSION_SECRET='rotated-fixture-only';
+   assert.ok((await listSoccerHistoryIndex('epl',summaryGame,dayA)).every(row=>row.version===null));
+   assert.deepEqual(await readSoccerHistoryVersion('epl',summaryGame,dayA,summaries[0].revision),summaries[0]);
+   assert.deepEqual((await listSoccerHistoryIndex('epl',summaryGame,dayA))[0].version,summaries[0]);
+   delete process.env.SESSION_SECRET;
+   assert.deepEqual(await readSoccerHistoryVersion('epl',summaryGame,dayA,summaries[0].revision),summaries[0]);
+ }finally{process.env.SESSION_SECRET=signingSecret;}
+ assert.equal(await readSoccerHistoryVersion('epl',summaryGame,dayB,summaries[0].revision),null,'a pinned revision cannot cross the board date');
+ assert.equal(await readSoccerHistoryVersion('epl',summaryGame,dayA,'0'.repeat(64)),null);
  assert.deepEqual(await listSoccerAnalysisHistorySummaries('epl',summaryGame,'2030-01-01'),[]);
  await assert.rejects(()=>listSoccerAnalysisHistorySummaries('ucl',summaryGame,dayA),/SCOPE_INVALID/);
  const legacy={...originals[0],date:dayB,observedAt:new Date(now+3900).toISOString(),prediction:{outcomes:{home:0,draw:null}}};
@@ -216,6 +269,19 @@ try{
  const original={...originals[5],observedAt:new Date(now+5000).toISOString()};
  await addHistory({...original,unrendered:original.unrendered+'X'},soccerForwardAnalysisRevision(original));
  await assert.rejects(()=>listSoccerAnalysisHistorySummaries('epl',summaryGame,dayA,{limit:1}),/HISTORY_CORRUPTED/);
+ // Simulate damaged historical storage in the isolated DB. A new self-asserted
+ // native digest must not authorize the surviving visible fields.
+ const anchored=summaries[1].revision;
+ await db.exec('ALTER TABLE sports_soccer_analysis_v1 DISABLE TRIGGER sports_soccer_immutable_v2');
+ try{
+   await db.query(`UPDATE sports_soccer_analysis_v1 SET payload=jsonb_set(payload,'{unrendered}','"damaged"'::jsonb) WHERE analysis_hash=$1`,[anchored]);
+ }finally{await db.exec('ALTER TABLE sports_soccer_analysis_v1 ENABLE TRIGGER sports_soccer_immutable_v2');}
+ await db.query(`INSERT INTO sports_soccer_history_proofs_v1(proof_id,league,game_id,analysis_hash,payload_digest)
+   SELECT repeat('0',64),league,game_id,analysis_hash,encode(sha256(convert_to(payload::text,'UTF8')),'hex')
+     FROM sports_soccer_analysis_v1 WHERE analysis_hash=$1`,[anchored]);
+ assert.equal((await listSoccerHistoryIndex('epl',summaryGame,dayA)).find(r=>r.revision===anchored).version,null);
+ await assert.rejects(()=>readSoccerHistoryVersion('epl',summaryGame,dayA,anchored),/HISTORY_CORRUPTED/);
+ await assert.rejects(()=>db.query('UPDATE sports_soccer_history_proofs_v1 SET payload_digest=payload_digest WHERE analysis_hash=$1',[anchored]),/SOCCER_IMMUTABLE_HISTORY/);
  const corrupt={league:'epl',gameId:rescheduled,date:dayA,observedAt:new Date(now+5000).toISOString()};
  await db.query(`INSERT INTO sports_soccer_analysis_v1(league,game_id,analysis_hash,observed_at,payload)
    VALUES('epl',$1,$2,$3,$4)`,[rescheduled,'f'.repeat(64),corrupt.observedAt,JSON.stringify(corrupt)]);

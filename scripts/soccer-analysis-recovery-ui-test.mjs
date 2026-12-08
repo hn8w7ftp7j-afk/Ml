@@ -834,6 +834,157 @@ function atomicBody(row,value,sequence='2',checkedAt=now+30000){
     currentRun:{analysisRunId:value.analysisRunId,revision:value.revision,requestSeq:sequence,quoteGeneration:'1',analysisStatus:'COMPLETED',publishedCurrent:true,validUntil:deadline}};
 }
 
+function terminalFixture(count) {
+  const runId='wrun_soccer_compact_terminal';
+  const rows=Array.from({length:count},(_,i)=>{
+    const row=game(String(801+i),'2026-10-20','ucl');
+    return {...row,home:{...row.home,sourceId:String(100+i)},away:{...row.away,sourceId:String(200+i)}};
+  });
+  const heads=rows.map((row,i)=>atomicBody(row,analysis(row,{revision:(i+1).toString(16).padStart(64,'0')}),'1',now));
+  const receipts=rows.map((row,i)=>{
+    const {task}=workflow(row,runId).result.results[0];
+    return {ok:true,saved:true,task:{...task,game:{...task.game,startTime:row.startTime,
+      homeTeamId:row.home.sourceId,awayTeamId:row.away.sourceId}},
+      savedAnalysis:{gameId:row.id,revision:heads[i].currentVersion.revision,analysisRunId:heads[i].currentVersion.analysisRunId}};
+  });
+  const message=(finished,items=receipts)=>{
+    const batch={league:'UCL',date:rows[0].date,total:count,revision:2,gamePks:rows.map(row=>Number(row.sourceId)),results:items,
+      runningGamePks:finished?[]:rows.slice(items.length).map(row=>Number(row.sourceId))};
+    return {ok:true,runId,status:finished?'completed':'running',[finished?'result':'progress']:batch};
+  };
+  const h=harness({games:rows,runId});
+  let cursor=0;
+  async function drain(reply){
+    const requests=[];
+    while(cursor<h.reads.length){
+      const wave=h.reads.slice(cursor);cursor+=wave.length;
+      assert.ok(wave.length<=2,'terminal and recovery reads share two workers');
+      for(const call of wave){
+        const params=new URL(call.url,'https://fixture.invalid').searchParams;
+        const i=rows.findIndex(row=>row.sourceId===params.get('eventId'));
+        assert.ok(i>=0);assert.equal(params.get('league'),'ucl');assert.equal(params.get('date'),rows[i].date);
+        requests.push({i,view:params.get('view'),revision:params.get('revision')});
+        call.respond(reply(i,params));
+      }
+      await flush();h.render();
+    }
+    return requests;
+  }
+  const metadata=i=>({ok:true,league:'ucl',gameId:rows[i].id,date:rows[i].date,currentResearch:heads[i].currentResearch});
+  async function hydrate(){
+    h.mount();
+    await drain(i=>heads[i]);
+    assert.equal(h.counts().completed,count);
+  }
+  return {h,heads,rows,runId,receipts,message,drain,metadata,hydrate};
+}
+
+await test('compact terminal receipt rechecks seven restored games and hydrates two missing games within the shared limit',async()=>{
+  const {h,heads,rows,receipts,message,drain,metadata}=terminalFixture(9);
+  try{
+    h.mount();await drain(i=>head(rows[i],null));
+    h.polls[0].respond(message(false,receipts.slice(0,7)));await flush();
+    const restored=await drain(i=>heads[i]);
+    assert.equal(restored.length,7);assert.equal(h.counts().completed,7);
+    const bodies=rows.slice(0,7).map(row=>h.state[0][row.id].data);
+    await h.tick(2500);h.polls.at(-1).respond(message(true));await flush();
+    const checks=await drain((i,params)=>params.get('view')==='current'?metadata(i):heads[i]);
+    assert.deepEqual(checks.slice(0,2).map(request=>request.i),[7,8],'newly completed games receive the next two slots');
+    assert.equal(checks.length,9);
+    for(let i=0;i<9;i++){
+      const requests=checks.filter(check=>check.i===i);assert.equal(requests.length,1);
+      assert.equal(requests[0].view,i<7?'current':'head');assert.equal(requests[0].revision,i<7?receipts[i].savedAnalysis.revision:null);
+      assert.equal(h.state[0][rows[i].id].data.revision,receipts[i].savedAnalysis.revision);
+      if(i<7)assert.equal(h.state[0][rows[i].id].data,bodies[i],'unchanged receipt retains this exact hydrated body');
+    }
+    assert.equal(h.counts().completed,9);assert.equal(h.posts.length,0);
+  }finally{h.unmount();await flush();}
+});
+
+await test('terminal reconciliation revokes changed or malformed authority before a full head can restore it',async()=>{
+  for(const change of ['repriced','foreign','expired','failed']){
+    const {h,heads,rows,metadata,message,hydrate}=terminalFixture(1),row=rows[0];
+    try{
+      await hydrate();h.polls[0].respond(message(true));await flush();
+      assert.equal(new URL(h.reads[1].url,'https://fixture.invalid').searchParams.get('view'),'current');
+      const reply=structuredClone(metadata(0));
+      if(change==='repriced')reply.currentResearch.quoteGeneration='2';
+      if(change==='foreign')reply.gameId='soccer:epl:801';
+      if(change==='expired')reply.currentResearch.validUntil=new Date(now-1000).toISOString();
+      if(change==='failed')h.reads[1].respond({ok:false},503);else h.reads[1].respond(reply);
+      await flush();h.render();
+      assert.equal(h.counts().completed,0,change);assert.equal(h.reads.length,3);
+      assert.equal(new URL(h.reads[2].url,'https://fixture.invalid').searchParams.get('view'),'head');
+      const fresh=atomicBody(row,analysis(row,{revision:'b'.repeat(64),analysisRunId:'soccer-next-valid-run'}),'2',now);
+      h.reads[2].respond(fresh);await flush();h.render();assert.equal(h.counts().completed,1);
+      assert.notEqual(h.state[0][row.id].data.revision,heads[0].currentVersion.revision);
+      assert.equal(h.posts.length,0);
+    }finally{h.unmount();await flush();}
+  }
+});
+
+await test('expired local authority or a different terminal run or revision goes straight to a scoped full head',async()=>{
+  for(const change of ['expired','revision','run']){
+    const {h,heads,rows,receipts,message,hydrate}=terminalFixture(1),row=rows[0];
+    try{
+      await hydrate();
+      const final=structuredClone(receipts),at=change==='expired'?now+45001:now;
+      if(change==='expired')h.setNow(at);
+      if(change==='revision')final[0].savedAnalysis.revision='b'.repeat(64);
+      if(change==='run')final[0].savedAnalysis.analysisRunId='soccer-another-analysis-run';
+      h.polls[0].respond(message(true,final));await flush();
+      const params=new URL(h.reads[1].url,'https://fixture.invalid').searchParams;
+      assert.deepEqual(Object.fromEntries(params),{league:row.league,date:row.date,eventId:row.sourceId,view:'head'});
+      const fresh=atomicBody(row,{...heads[0].currentVersion,...final[0].savedAnalysis},'2',at);
+      h.reads[1].respond(fresh);await flush();h.render();
+      assert.equal(h.state[0][row.id].data.analysisRunId,final[0].savedAnalysis.analysisRunId);
+      assert.equal(h.state[0][row.id].data.revision,final[0].savedAnalysis.revision);
+      assert.equal(h.counts().completed,1);assert.equal(h.reads.length,2);assert.equal(h.posts.length,0);
+    }finally{h.unmount();await flush();}
+  }
+});
+
+await test('a delayed terminal receipt cannot clear a newer explicit manual result or launch an obsolete fallback',async()=>{
+  const {h,rows,metadata,message,hydrate}=terminalFixture(1),row=rows[0];
+  try{
+    await hydrate();h.polls[0].respond(message(true));await flush();
+    const held=h.reads[1];assert.equal(new URL(held.url,'https://fixture.invalid').searchParams.get('view'),'current');
+    const manual=h.render().props.value.run(row),fresh=atomicBody(row,analysis(row,{
+      revision:'b'.repeat(64),analysisRunId:'soccer-replacement-manual'}),'2',now).currentVersion;
+    h.posts[0].respond({...fresh,historicalPrediction:null});await manual;await flush();h.render();
+    const readCount=h.reads.length,reply=structuredClone(metadata(0));reply.currentResearch.reason='QUOTE_CHANGED';reply.currentResearch.publishedCurrent=false;
+    held.respond(reply);await flush();h.render();
+    assert.equal(h.state[0][row.id].data.revision,fresh.revision);
+    assert.equal(h.state[0][row.id].data.analysisRunId,fresh.analysisRunId);
+    assert.equal(h.counts().completed,1);assert.equal(h.reads.length,readCount);assert.equal(h.posts.length,1);
+  }finally{h.unmount();await flush();}
+});
+
+await test('a terminal compact recheck respects Retry-After and recovers all throttled and waiting games through scoped full heads',async()=>{
+  const {h,heads,rows,metadata,message,hydrate}=terminalFixture(4);
+  const view=call=>new URL(call.url,'https://fixture.invalid').searchParams.get('view');
+  try{
+    await hydrate();const start=h.reads.length;h.polls[0].respond(message(true));await flush();
+    assert.deepEqual(h.reads.slice(start).map(view),['current','current']);
+    h.reads[start].respond({},429,{'Retry-After':'4'});await flush();
+    h.reads[start+1].respond(metadata(1));await flush();h.render();
+    assert.equal(h.reads.length,start+2);assert.equal(h.ctx.soccerResearchIsCurrent(h.state[0][rows[0].id]),false);
+    h.setNow(now+4000);await h.tick(4000);
+    assert.deepEqual(h.reads.slice(start+2).map(view),['head','head']);
+    const seen=[];
+    for(let index=start+2;index<h.reads.length;){
+      const wave=h.reads.slice(index);index+=wave.length;assert.ok(wave.length<=2);
+      for(const call of wave){
+        const params=new URL(call.url,'https://fixture.invalid').searchParams;
+        assert.equal(params.get('view'),'head');
+        const i=rows.findIndex(row=>row.sourceId===params.get('eventId'));seen.push(i);call.respond(heads[i]);
+      }
+      await flush();h.render();
+    }
+    assert.deepEqual(seen.sort(),[0,2,3]);assert.equal(h.counts().completed,4);assert.equal(h.posts.length,0);
+  }finally{h.unmount();await flush();}
+});
+
 await test('conditional current response atomically replaces real model rankings without an empty intermediate state', async () => {
   const f=await soccerPredictionLiveFixture({now}),raw=f.build(),row=f.game;
   const base={...raw,persisted:true,publishedCurrent:true,analysisStatus:'COMPLETED',selectionResult:'RESEARCH_SHADOW',validUntil:new Date(now+180000).toISOString()};
