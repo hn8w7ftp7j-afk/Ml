@@ -55,7 +55,7 @@ const count=async()=>(await db.query('SELECT count(*)::int AS n FROM sports_socc
 try{
  Date.now=()=>now;delete process.env.DATABASE_V2_URL;process.env.DATABASE_URL='postgres://fixture.invalid/analysis';process.env.APP_PASSWORD='fixture-soccer';process.env.SESSION_SECRET='fixture-soccer-session';
  let calls=0;globalThis.fetch=async url=>{calls++;assert.match(String(url),/^https:\/\/site.api.espn.com\/apis\/site\/v2\/sports\/soccer\/eng.1\/(?:summary\?event=401878769|scoreboard\?dates=202610(?:17|18|19))$/);if(String(url).includes('summary'))return Response.json(p);return Response.json({leagues:[p.header.league],events:[{...p.header,date:p.header.competitions[0].date,status:p.header.competitions[0].status}]});};
- const {POST,GET}=await import('../app/api/soccer/analysis/route.js'),{createSessionToken}=await import('../lib/security.js'),{listSoccerAnalysis,saveSoccerAnalysis}=await import('../lib/soccer/analysis-store.js');
+ const {POST,GET}=await import('../app/api/soccer/analysis/route.js'),{createSessionToken}=await import('../lib/security.js'),{listSoccerAnalysis,saveSoccerAnalysis,readVerifiedSoccerSave}=await import('../lib/soccer/analysis-store.js');
  const token=await createSessionToken(),body={league:'epl',date:game.date,eventId:game.sourceId};
  const request=(b=body,headers={})=>new Request('https://fixture.invalid/api/soccer/analysis',{method:'POST',headers:{cookie:`mlb_session=${token}`,'Content-Type':'application/json',Origin:'https://fixture.invalid',...headers},body:JSON.stringify(b)});
  assert.equal((await POST(request(body,{cookie:''}))).status,401);assert.equal((await POST(request(body,{Origin:'https://evil.invalid'}))).status,403);assert.equal(calls,0);
@@ -76,19 +76,43 @@ try{
  const snapshot=probe=>{const payload={...originalAnalysis,readbackProbe:probe};return {...payload,analysisHash:soccerAnalysisHash(payload)};};
  const fresh=snapshot(1),revision=soccerForwardAnalysisRevision(fresh);
  const before=await count(),transport=globalThis.__SOCCER_TEST_SQL,readbacks=[];
+ let originalTransfers=0;
  globalThis.__SOCCER_TEST_SQL=async(queries,transaction)=>{
    const result=await transport(queries,transaction);
-   for(const rows of result) for(const row of rows) if(Object.hasOwn(row,'differing_payload'))readbacks.push(row);
+   for(const rows of result) for(const row of rows){
+     if(Object.hasOwn(row,'differing_payload'))readbacks.push(row);
+     if(row.payload?.analysisHash===fresh.analysisHash)originalTransfers++;
+   }
    return result;
  };
  try{
    const saved=await Promise.all([saveSoccerAnalysis(fresh),saveSoccerAnalysis(fresh)]);
    assert.deepEqual(saved,[{persisted:true,revision},{persisted:true,revision}]);
+   const receipt=saved[0],read=()=>readVerifiedSoccerSave(receipt,fresh,revision);
+   assert.deepEqual(read(),(await db.query('SELECT payload FROM sports_soccer_analysis_v1 WHERE analysis_hash=$1',[revision])).rows[0].payload);
+   read().evidence.game.home.sourceId='mutated-copy';
+   assert.equal(read().evidence.game.home.sourceId,fresh.evidence.game.home.sourceId);
+   assert.equal(readVerifiedSoccerSave({...receipt},fresh,revision),null);
+   for(const other of [{...fresh,league:'ucl'},{...fresh,gameId:fresh.gameId+'1'},{...fresh,date:'2031-01-02'}])
+     assert.equal(readVerifiedSoccerSave(receipt,other,revision),null);
+   assert.equal(readVerifiedSoccerSave(receipt,fresh,'0'.repeat(64)),null);
    assert.equal(await count(),before+1);
    assert.deepEqual(readbacks,[{differing_payload:null},{differing_payload:null}]);
+   const {captureSoccerCalibrationShadow}=await import('../lib/soccer/calibration-shadow-store.js');
+   const {captureSoccerMinutesForward}=await import('../lib/soccer/minutes-forward-validation.js');
+   const {captureSoccerForwardSnapshot}=await import('../lib/soccer/forward-validation-service.js');
+   const captures=saveReceipt=>Promise.all([captureSoccerCalibrationShadow,captureSoccerMinutesForward,captureSoccerForwardSnapshot]
+     .map(capture=>capture(fresh,revision,{saveReceipt})));
+   const fromDatabase=await captures({...receipt});
+   const fallbackTransfers=originalTransfers;
+   assert.ok(fallbackTransfers>=2,JSON.stringify(fromDatabase));
+   assert.deepEqual(await captures(receipt),fromDatabase);
+   assert.equal(originalTransfers,fallbackTransfers,'the verified save adds zero whole-analysis transfers');
    const changing=snapshot(7),submittedRevision=soccerForwardAnalysisRevision(changing);
    const pending=saveSoccerAnalysis(changing);changing.readbackProbe=8;
-   assert.deepEqual(await pending,{persisted:true,revision:submittedRevision});
+   const submitted=await pending;
+   assert.deepEqual(submitted,{persisted:true,revision:submittedRevision});
+   assert.equal(readVerifiedSoccerSave(submitted,changing,submittedRevision).readbackProbe,7);
    const frozen=await db.query("SELECT payload->>'readbackProbe' AS probe FROM sports_soccer_analysis_v1 WHERE analysis_hash=$1",[submittedRevision]);
    assert.equal(frozen.rows[0].probe,'7');
    for(const [value,storedValue,valid] of [[2,'2.000',true],[3,'4',false]]){

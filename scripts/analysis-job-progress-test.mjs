@@ -92,7 +92,7 @@ console.log('PASS: both workflows publish fast MLB game before held sibling, iso
 // Hold the first game while every later slot turns over. The progress stream
 // must expose actual settlements without changing the order of final results.
 for (const [name, league] of [['analyzeBoardWorkflow', 'EPL'], ['analyzeAllLeaguesWorkflow', 'UCL']]) {
-  const games = [11, 12, 13, 14].map(gamePk => ({ league, game: { gamePk } }));
+  const games = [11, 12, 13, 14, 15].map(gamePk => ({ league, game: { gamePk } }));
   const soccer = { league, date: '2026-12-08', tasks: games };
   const finishGame = new Map();
   const started = [], published = [];
@@ -109,26 +109,33 @@ for (const [name, league] of [['analyzeBoardWorkflow', 'EPL'], ['analyzeAllLeagu
   }
   const run = new AsyncFunction('saveAnalysisJobProgress', 'createAnalysisJobProgress', 'getWorkflowMetadata',
     'analyzeSoccerJobTask', 'packSoccerJobResult', 'input', `${workflowSource}\nreturn ${name}(input);`);
-  const promise = run(async (_id, value) => { published.push(structuredClone(value)); return true; },
-    createAnalysisJobProgress, () => ({ workflowRunId: 'run-soccer-progress' }), analyzeSoccer, row => row,
+  let releaseWrite;
+  const heldWrite = new Promise(resolve => { releaseWrite = resolve; });
+  const promise = run(async (_id, value) => {
+    published.push(structuredClone(value));
+    if (value.results.length === 1) await heldWrite;
+    return true;
+  }, createAnalysisJobProgress, () => ({ workflowRunId: 'run-soccer-progress' }), analyzeSoccer, row => row,
     name === 'analyzeBoardWorkflow' ? soccer : { date: soccer.date, batches: [soccer, { ...batch, tasks: [] }] });
   await new Promise(setImmediate);
-  assert.deepEqual(started, [11, 12]);
-  for (const pk of [12, 13, 14, 11]) {
+  assert.deepEqual(started, [11, 12, 13]);
+  for (const pk of [12, 13, 15, 14, 11]) {
     finishGame.get(pk)();
     await new Promise(setImmediate);
-    if (pk === 12) assert.deepEqual(started, [11, 12, 13], 'Fast slot starts next game while first stays in flight');
+    if (pk === 12) assert.deepEqual(started, [11, 12, 13, 14], 'Next game starts while prior progress write is pending');
+    if (pk === 13) releaseWrite();
   }
   const final = await promise;
   const result = final.batches?.[0] || final;
-  assert.equal(peak, 2);
-  assert.deepEqual(result.results.map(row => row.task.game.gamePk), [11, 12, 13, 14]);
-  assert.equal(result.completed, 3);
+  assert.equal(peak, 3);
+  assert.deepEqual(result.results.map(row => row.task.game.gamePk), [11, 12, 13, 14, 15]);
+  assert.equal(result.completed, 4);
   assert.equal(result.results[2].code, 'BACKGROUND_STEP_FAILED');
   assert.deepEqual(published.map(p => [p.results.map(row => row.task.game.gamePk), p.runningGamePks]), [
-    [[], [11, 12]], [[12], [11, 13]], [[12, 13], [11, 14]], [[12, 13, 14], [11]], [[11, 12, 13, 14], []],
+    [[], [11, 12, 13]], [[12], [11, 13, 14]], [[12, 13], [11, 14, 15]],
+    [[12, 13, 15], [11, 14]], [[12, 13, 14, 15], [11]], [[11, 12, 13, 14, 15], []],
   ]);
   assert.ok(published.slice(1).every((p, i) => p.revision > published[i].revision), 'Out-of-order DB writes are fenced by strict revisions');
   if (final.batches) assert.equal(final.batches[1].total, 0, 'Later leagues continue after a failed soccer game');
 }
-console.log('PASS: EPL/UCL process at most two games, refill a fast slot, preserve fixture order and publish exactly one settlement per game');
+console.log('PASS: EPL/UCL process at most three games, overlap progress with the next game, preserve fixture order and publish exactly one settlement per game');
