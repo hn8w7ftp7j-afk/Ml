@@ -565,13 +565,44 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   const counts=soccerAnalysisCounts(games,workspaceStates);
   return <Context.Provider value={{states:displayStates,run,externalBusy}}>{!reminderOnly&&<><div className="soccerAnalysisToolbar"><button type="button" className="primary soccerLeagueAnalyzeButton" disabled={busy||externalBusy||!available} onClick={runAll}>{busy?`${batchLeagueName}分析中…`:`一鍵分析${batchLeagueName}（${targets.length} 場）`}</button><button type="button" className="secondary" onClick={()=>refreshSaved.current?.()}>載入已保存分析</button><span>{available?`僅分析本頁${batchLeagueName}未開賽賽事，不包含其他聯盟。`:'目前沒有可分析的未開賽賽事。'}</span><span>依現有資料預測・缺項已標示</span><a href="/soccer/specification">分析規格 2.2</a></div>{background?.message&&<p className="soccerAvailability" role="status">{background.message}</p>}{background?.error&&<p className="soccerAnalysisWarning" role="alert">{background.error}；可按「載入已保存分析」重試。</p>}<div className="soccerAnalysisSummary" role="status" aria-live="polite"><strong>{readIncomplete?`已載回 ${readProgress.loaded}/${readProgress.total} 場`:`目前候選 ${counts.candidates} 場`}</strong>{readIncomplete&&counts.candidates>0&&<span>已載回資料有 {counts.candidates} 場候選</span>}<span>本頁範圍 {counts.total} 場</span>{counts.restoring>0&&<span>讀取已保存分析 {counts.restoring}</span>}{counts.recoveryFailed>0&&<span>已保存分析讀取失敗 {counts.recoveryFailed}</span>}<span>待分析／重核 {counts.waiting}</span><span>處理中 {counts.processing}</span><span>比分研究完成 {counts.completed}</span>{counts.historical>0&&<span>已開賽／歷史 {counts.historical}</span>}<span>資料不足 {counts.insufficient}</span><span>失敗 {counts.failed}</span><span>研究中 {counts.research}</span></div></>}<SoccerWorkspace reminderReady={reminderReady} coverageComplete={coverageComplete} reminderOnly={reminderOnly} games={games} states={workspaceStates} readProgress={readProgress} onRetryReads={retryReads} run={run} league={league} date={date} analysisReady={!batchPending&&!batch&&background?.status!=='running'} onHighScoreStatusChange={onHighScoreStatusChange} externalBusy={externalBusy}>{children}</SoccerWorkspace></Context.Provider>;
 }
+const emptyHistory={versions:[],runs:[],loading:false,error:'',loaded:false};
 export default function SoccerAnalysisPanel({game}){
-  const [history,setHistory]=useState({versions:[],runs:[],loading:false,error:'',loaded:false});
+  const [storedHistory,setHistory]=useState(emptyHistory);
+  const historyScope=JSON.stringify([game.league,game.date,game.id]);
+  const history=storedHistory.scope===historyScope?storedHistory:emptyHistory;
   const context=useContext(Context);if(!context)return null;
   const state=context.states[game.id],data=state?.data,e=data?.evidence,prediction=data?.prediction,busy=['queued','loading'].includes(state?.status);
   const presentation=soccerAnalysisPresentation(state,Date.now(),game),currentAttempt=state?.status==='done'&&(presentation.current||presentation.analysisStatus==='INSUFFICIENT_DATA'),historical=Boolean(data&&!currentAttempt),qaFlag=state?.status==='error'?state.qaFlag:currentAttempt?data?.qaFlag:null;
   const prestart=game.status==='scheduled'&&Date.parse(game.startTime)>Date.now(),stale=prestart&&data&&Date.now()-Date.parse(data.observedAt)>180000;
-  async function loadHistory(){setHistory(old=>({...old,loading:true,error:''}));try{const r=await fetch(`/api/soccer/analysis?${new URLSearchParams({league:game.league,date:game.date,eventId:game.sourceId})}`,{cache:'no-store',signal:AbortSignal.timeout(15000)}),d=await r.json(),runs=d.runs===undefined?[]:d.runs;if(!r.ok||!d.ok||d.gameId!==game.id||d.date!==game.date||d.league!==game.league||!Array.isArray(d.versions)||d.versions.some(v=>v.gameId!==game.id||v.date!==game.date||v.league!==game.league||v.executable!==false)||!Array.isArray(runs)||runs.some(run=>!run||typeof run.analysisRunId!=='string'||!Number.isFinite(Date.parse(run.startedAt))||!['PROCESSING','COMPLETED','FAILED','INSUFFICIENT_DATA'].includes(run.analysisStatus)||run.selectionResult!=null&&(run.analysisStatus!=='COMPLETED'||run.selectionResult!=='RESEARCH_SHADOW')||run.reasons!=null&&(!Array.isArray(run.reasons)||run.reasons.some(reason=>typeof reason!=='string'))))throw Error('版本讀取未通過核對');setHistory({versions:d.versions,runs,loading:false,error:'',loaded:true});}catch{setHistory(old=>({...old,loading:false,error:'已保存版本暫時無法讀取。'}));}}
+  async function loadHistory(){
+    const request={};
+    setHistory({...history,scope:historyScope,request,loading:true,error:''});
+    try{
+      const params=new URLSearchParams({league:game.league,date:game.date,eventId:game.sourceId,view:'history-summary'});
+      const response=await fetch(`/api/soccer/analysis?${params}`,{cache:'no-store',signal:AbortSignal.timeout(15000)});
+      const body=await response.json(),runs=body.runs===undefined?[]:body.runs;
+      if(!response.ok || body.ok!==true || body.view!=='history-summary'
+        || body.gameId!==game.id || body.date!==game.date || body.league!==game.league
+        || !Array.isArray(body.versions) || body.versions.length>5
+        || body.versions.some(version=>!version || version.gameId!==game.id || version.date!==game.date
+          || version.league!==game.league || version.executable!==false || version.persisted!==true
+          || !/^[a-f0-9]{64}$/.test(version.revision) || !Number.isFinite(Date.parse(version.observedAt))
+          || version.readerEvidence?.observedAt!=null && !Number.isFinite(Date.parse(version.readerEvidence.observedAt))
+          || version.prediction!=null && ['home','draw','away'].some(side=>{
+            const probability=version.prediction.outcomes?.[side];
+            return probability!==null && (!Number.isFinite(probability) || probability<0 || probability>1);
+          }))
+        || !Array.isArray(runs) || runs.length>50 || runs.some(run=>!run || typeof run.analysisRunId!=='string'
+          || !Number.isFinite(Date.parse(run.startedAt)) || !['PROCESSING','COMPLETED','FAILED','INSUFFICIENT_DATA'].includes(run.analysisStatus)
+          || run.selectionResult!=null && (run.analysisStatus!=='COMPLETED' || run.selectionResult!=='RESEARCH_SHADOW')
+          || run.reasons!=null && (!Array.isArray(run.reasons) || run.reasons.some(reason=>typeof reason!=='string')))){
+        throw Error('版本讀取未通過核對');
+      }
+      setHistory(old=>old.request===request?{scope:historyScope,versions:body.versions,runs,loading:false,error:'',loaded:true}:old);
+    }catch{
+      setHistory(old=>old.request===request?{...old,request:null,loading:false,error:'已保存版本暫時無法讀取。'}:old);
+    }
+  }
   return <section className="soccerAnalysis" aria-label={`${game.home.name}對${game.away.name}資料核對`}><button type="button" className="secondary" disabled={busy||Boolean(context.externalBusy)} onClick={()=>context.run(game)}>{state?.status==='queued'?'等待核對…':busy?'核對中…':prestart?data?'重新核對賽前資料':'核對賽前資料':'檢視賽後資料'}</button>
     <div className="soccerAnalysisStatuses" data-analysis-status={presentation.analysisStatus}><span>分析：<strong>{presentation.analysisLabel}</strong></span><span>篩選：<strong>{presentation.selectionLabel}</strong></span>{qaFlag&&<span>{qaLabels[qaFlag]||'檢核狀態待確認'}</span>}</div>
     {state?.error&&<p className="soccerAnalysisWarning" role="alert">{state.error}{data?'；上次資料僅供歷史查閱，不代表本次完成。':''}</p>}
@@ -606,6 +637,6 @@ export default function SoccerAnalysisPanel({game}){
       {data.researchValidation.rolling&&<details className="soccerDetails"><summary>逐年滾動研究檢查</summary><p>每期只用更早資料選參數。這是事後取得資料的診斷，不是新的未碰過測試或投注績效。</p><div className="soccerTableWrap"><table className="soccerAuditTable"><thead><tr><th>年份</th><th>覆蓋</th><th>低比分模型誤差</th><th>獨立模型誤差</th><th>差異區間</th></tr></thead><tbody>{data.researchValidation.rolling.folds.map(f=><tr key={f.testYear}><td>{f.testYear}</td><td>{f.metrics.count}／{f.metrics.total}</td><td>{f.metrics.logLoss?.toFixed(3)??'—'}</td><td>{f.referenceMetrics.logLoss?.toFixed(3)??'—'}</td><td>{f.comparison.interval?`${f.comparison.interval.lower.toFixed(4)} ～ ${f.comparison.interval.upper.toFixed(4)}`:'樣本不足'}</td></tr>)}</tbody></table></div><p>誤差採 1X2 Log Loss，越低越好。差異為「低比分模型減獨立模型」，區間以 UTC 週為單位重抽樣；不含選模或資料取得偏誤。各年度尚未呈現一致改善，維持研究模式。</p></details>}
       </>}</SoccerDeferredDetails>
     </div>}
-    <details className="soccerDetails"><summary>已保存版本與嘗試</summary><button type="button" className="secondary" disabled={history.loading} onClick={loadHistory}>{history.loading?'讀取中…':'讀取最近紀錄'}</button>{history.error&&<p role="alert">{history.error}</p>}{history.loaded&&!history.versions.length&&<p>此場尚無已保存資料版本。</p>}<SoccerRunHistory runs={history.runs||[]}/>{history.versions.map(v=><div className="soccerSavedVersion" key={v.revision}><p>{clock(v.observedAt)}｜{v.analysisStatus==='INSUFFICIENT_DATA'?'資料不足':v.status==='POSTSTART_AUDIT'?'賽後核對':'賽前研究'}</p>{v.prediction&&<p>主 {pct(v.prediction.outcomes.home)}／和 {pct(v.prediction.outcomes.draw)}／客 {pct(v.prediction.outcomes.away)}</p>}<p className="soccerAvailability">當時原盤：{v.readerEvidence.observedAt?clock(v.readerEvidence.observedAt):'無已配對原盤'}；資料與盤口保留原版本。</p></div>)}</details>
+    <details className="soccerDetails"><summary>已保存版本與嘗試</summary><button type="button" className="secondary" disabled={history.loading} onClick={loadHistory}>{history.loading?'讀取中…':'讀取最近紀錄'}</button>{history.error&&<p role="alert">{history.error}</p>}{history.loaded&&!history.versions.length&&<p>此場尚無已保存資料版本。</p>}<SoccerRunHistory runs={history.runs||[]}/>{history.versions.map(v=><div className="soccerSavedVersion" key={v.revision}><p>{clock(v.observedAt)}｜{v.analysisStatus==='INSUFFICIENT_DATA'?'資料不足':v.status==='POSTSTART_AUDIT'?'賽後核對':'賽前研究'}</p>{v.prediction&&<p>主 {pct(v.prediction.outcomes.home)}／和 {pct(v.prediction.outcomes.draw)}／客 {pct(v.prediction.outcomes.away)}</p>}<p className="soccerAvailability">當時原盤：{v.readerEvidence?.observedAt?clock(v.readerEvidence.observedAt):'無已配對原盤'}；資料與盤口保留原版本。</p></div>)}</details>
   </section>;
 }
