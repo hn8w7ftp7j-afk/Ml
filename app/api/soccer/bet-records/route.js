@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireApiAuth,validateSameOrigin,originErrorResponse,checkRateLimit,rateLimitResponse,readJsonBody } from '../../../../lib/security.js';
 import { loadSoccerAnalysisRevision } from '../../../../lib/soccer/analysis-store.js';
-import { listSoccerManualRecords,archiveSoccerManualRecord,changeSoccerManualRecordStatus,confirmSoccerAccountSettlement,amendSoccerAccountSettlement } from '../../../../lib/soccer/manual-record-store.js';
+import { listSoccerManualRecords,listSoccerOpenFixtureRecords,archiveSoccerManualRecord,changeSoccerManualRecordStatus,confirmSoccerAccountSettlement,amendSoccerAccountSettlement } from '../../../../lib/soccer/manual-record-store.js';
 import { settleOpenSoccerManualRecords } from '../../../../lib/soccer/manual-settlement-service.js';
 import { soccerSettlementMissingTerms,SOCCER_PUBLIC_TERM_EVIDENCE } from '../../../../lib/soccer/settlement-contract.js';
 import { soccerProviderPolicy } from '../../../../lib/soccer/provider-policy.js';
@@ -16,8 +16,10 @@ export async function GET(request){
   const rate=checkRateLimit(request,{id:'soccer-record-read',limit:90,windowMs:60000});if(!rate.allowed)return rateLimitResponse(rate);
   const q=new URL(request.url).searchParams,league=q.get('league'),date=q.get('date'),through=q.get('through')||date;
   try{
-    const records=await listSoccerManualRecords(league,date,{through}),now=Date.now();
-    return response({ok:true,league,date,through,records,settlementPolicy:{...soccerProviderPolicy({asOf:now}),
+    const gameIds=q.has('gameIds')?q.get('gameIds').split(','):null;
+    const [records,directionRecords]=await Promise.all([listSoccerManualRecords(league,date,{through}),
+      gameIds?listSoccerOpenFixtureRecords(league,gameIds,date,through):null]),now=Date.now();
+    return response({ok:true,league,date,through,records,...(gameIds?{gameIds,directionRecords}:{}),settlementPolicy:{...soccerProviderPolicy({asOf:now}),
       status:'SOURCE_TERMS_UNVERIFIED',missingTerms:soccerSettlementMissingTerms(now),sourceEvidence:SOCCER_PUBLIC_TERM_EVIDENCE,
       creditRuleConfirmation:soccerCreditRuleConfirmation(now)}});
   }catch(e){return fail(e);}

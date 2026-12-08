@@ -48,7 +48,7 @@ for(const patch of [{period:null},{unit:'CORNERS'},{water:NaN},{provenance:{game
 assert.throws(()=>soccerManualRecordFromSnapshot(result,'forged',{identityUnverifiedAcknowledged:true}));
 const fixture=await soccerSqlFixture();process.env.DATABASE_URL='postgres://fixture.invalid/workspace';delete process.env.DATABASE_V2_URL;
 try{
-  const {archiveSoccerManualRecord,listSoccerManualRecords,changeSoccerManualRecordStatus}=await import('../lib/soccer/manual-record-store.js');
+  const {archiveSoccerManualRecord,listSoccerManualRecords,listSoccerOpenFixtureRecords,changeSoccerManualRecordStatus}=await import('../lib/soccer/manual-record-store.js');
   const {saveSoccerAnalysis,listSoccerAnalysisBoard,loadSoccerAnalysisRevision}=await import('../lib/soccer/analysis-store.js');
   const {soccerAnalysisHash,SOCCER_ANALYSIS_VERSION}=await import('../lib/soccer/analysis.js');
   const {beginSoccerAnalysisRun,finishSoccerAnalysisRun}=await import('../lib/soccer/journal.js');
@@ -68,6 +68,33 @@ try{
   const restored=await changeSoccerManualRecordStatus('epl',date,first.record.id,'restore');assert.equal(restored.record.status,'OPEN');assert.equal(restored.record.history.length,2);
   for(const key of ['line','water','stake','recordedAt','analysisRevision','sourceQuote','rebateRate','rebateBasis','rebatePolicyVersion','rebatePolicyAsOf','rebatePolicyScope'])assert.deepEqual(restored.record[key],first.record[key]);
   assert.equal(first.record.rebatePolicyAsOf,first.record.recordedAt,'policy metadata uses the exact durable record creation time');
+  const tomorrow=new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
+  function recordAlternate(overrides,boardDate=date){
+    const alternate={...quote,...overrides,key:'alternate'};
+    const snapshot={...original,date:boardDate,evidence:{...original.evidence,game:{...original.evidence.game,date:boardDate}},
+      directions:[{quotes:[alternate]}]};
+    return archiveSoccerManualRecord(snapshot,alternate.key,{identityUnverifiedAcknowledged:true});
+  }
+  const movedPrice=await recordAlternate({line:'3.5',water:1.2},tomorrow);
+  assert.equal(movedPrice.created,false);
+  assert.deepEqual(movedPrice.record,restored.record,'a changed price and changed board date preserve the original active receipt');
+  assert.deepEqual((await listSoccerOpenFixtureRecords('epl',[game.id],tomorrow,tomorrow)).map(r=>r.id),[first.record.id]);
+  assert.deepEqual(await listSoccerOpenFixtureRecords('epl',[game.id],date,date),[],'do not transmit in-range receipts twice');
+  await assert.rejects(()=>listSoccerOpenFixtureRecords('ucl',[game.id],tomorrow,tomorrow),/場次識別/);
+  await changeSoccerManualRecordStatus('epl',date,first.record.id,'cancel');
+  const newPrice=await recordAlternate({line:'3.5',water:1.2},tomorrow);
+  assert.equal(newPrice.created,true);
+  await assert.rejects(()=>changeSoccerManualRecordStatus('epl',date,first.record.id,'restore'),error=>error.status===409);
+  assert.deepEqual(await listSoccerOpenFixtureRecords('epl',[game.id],tomorrow,tomorrow),[],'cancelled originals do not hold a side');
+  const under=await recordAlternate({side:'under',label:'小 3+50'});
+  assert.equal(under.created,true,'the opposite total can be recorded');
+  const halfHome={period:'HT',kind:'HANDICAP',side:'home',lineSide:'home',line:'0',water:0.81};
+  const held=await recordAlternate(halfHome);
+  const movedHandicap=await recordAlternate({...halfHome,line:'0-50',lineSide:'away',water:1.2});
+  assert.equal(movedHandicap.record.id,held.record.id,'the chosen team stays the same when the giving team changes');
+  assert.equal(movedHandicap.record.water,0.81);
+  assert.equal((await recordAlternate({...halfHome,side:'away'})).created,true,'opposite team stays available');
+  assert.equal((await recordAlternate({...halfHome,period:'FT'})).created,true,'full time is a separate market');
   assert.equal(soccerRecordStats([restored.record]).stake,10000);assert.equal(soccerRecordStats([cancelled.record]).stake,0);assert.equal(soccerRecordStats([restored.record]).profit,null);
   await fixture.db.query(`UPDATE sports_soccer_analysis_heads_v2 SET valid_until=now()-interval '1 second'`);
   assert.equal((await listSoccerAnalysisBoard('epl',date,date))[0].publishedCurrent,false,'restored history does not authorize expired projection');

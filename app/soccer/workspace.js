@@ -2,7 +2,7 @@
 import { useEffect,useState } from 'react';
 import { buildSoccerRanking,SOCCER_RANK_MARKETS } from '../../lib/soccer/ranking.js';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-import { SoccerRecordProvider,SoccerRecordButton,SoccerBetRecords } from './bet-records.js';
+import { SoccerRecordProvider,SoccerRecordButton,SoccerBetRecords,useSoccerRecordLedger } from './bet-records.js';
 import { soccerValidationArtifacts } from '../../lib/soccer/validation-frozen.js';
 import { soccerHalfTimeArtifacts } from '../../lib/soccer/half-time-frozen.js';
 import { SoccerCalibrationPanel } from './calibration-panel.js';
@@ -38,7 +38,9 @@ export function SoccerValidationPanel({league}){
 }
 export function SoccerRanking({games,states,run,now,externalBusy=false,onShowResults,readProgress,onRetryReads}){
   const [view,setView]=useState('ranking'),[filter,setFilter]=useState('all');
-  const ranking=buildSoccerRanking(games,states,{now,market:filter,includePrevious:true}),entries=view==='order'?ranking.order:ranking.entries;
+  const ledger=useSoccerRecordLedger();
+  if(ledger?.status!=='ready')return <section className="panel soccerRanking" aria-label="足球分析排名"><h2>足球分析排名</h2><p role="status">{ledger?.status==='failed'?'下注紀錄讀取失敗，排名待核對。':'正在核對已下注方向…'}</p></section>;
+  const ranking=buildSoccerRanking(games,states,{now,market:filter,includePrevious:true,records:ledger.directionRecords??ledger.records,pending:ledger.pending}),entries=view==='order'?ranking.order:ranking.entries;
   const previous=view==='order'?ranking.previousOrder:ranking.previousEntries;
   const incomplete=readProgress&&readProgress.loaded<readProgress.total;
   const loading=incomplete&&readProgress.loaded+readProgress.failed<readProgress.total;
@@ -61,7 +63,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
     {(!incomplete||entries.length>0||previous.length>0)&&<p>{ranking.currentGames} 場分析有效｜{incomplete?'已載回範圍':'目前'} {entries.length} 個候選方向{previous.length>0&&`｜上次達標 ${previous.length} 個方向`}</p>}
     {view==='order'?groups.map((group,index)=><section className="soccerOrderGame" key={group.game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{matchTitle(group.game)}</strong></div><time dateTime={group.game.startTime}>{time(group.game.startTime)}（台灣）</time></header>{group.entries.map(({entry,index})=>renderEntry(entry,index))}</section>):entries.map(renderEntry)}
     {readProgress?.total===0&&<p>目前範圍沒有未開賽場次。</p>}
-    {!incomplete&&readProgress?.total!==0&&!entries.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R 及目前盤口核對的候選。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
+    {!incomplete&&readProgress?.total!==0&&!entries.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R 及目前盤口核對的未下注方向。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
     {previous.length>0&&<section aria-label="上次分析｜盤口待更新">
       <h3>上次分析｜盤口待更新</h3>
       <p>這是上次達標時的盤口。已自行下注且盤口、水位相符，可按「紀錄實際下注」。</p>
@@ -76,7 +78,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
         <div className="soccerRankActions"><SoccerRecordButton game={entry.game} quote={entry.quote} historicalRevision={entry.recordRevision}/></div>
       </article>)}
     </section>}
-    <p className="soccerAvailability">同場同期間同盤種只列 EV（W）最高的合格盤口。預測候選・S ≥ 7.2、W／R 為正。完整模型誤差未驗證。</p>
+    <p className="soccerAvailability">同場同期間同盤種只列未下注方向中 EV（W）最高的合格盤口。預測候選・S ≥ 7.2、W／R 為正。完整模型誤差未驗證。</p>
     {ranking.outdatedGames>0&&<p>{ranking.outdatedGames} 場賽前資料已過期或待核對，請重新核對。</p>}{!incomplete&&ranking.pendingGames>0&&<p>{ranking.pendingGames} 場尚無已核對的目前評分。</p>}
     <details className="soccerDetails"><summary>排序與評分說明</summary><p>預測候選維持 S ≥ 7.2、W &gt; 0、模型情境 R &gt; 0，並通過場次、期間與盤口時效核對。依現有資料預測，缺項及未驗證狀態另行標示。</p><p>全部排名依 S、W、R 排序；時間順序排名依開賽時間分場，同場依全場讓球、全場大小、上半讓球、上半大小排列，每個市場先從合格盤口中選 W 最高的一筆，W 相同時依 R、固定盤口識別排序。其他原盤保留在分析結果。場次與方向序號分開顯示。</p></details>
   </section>;
@@ -90,7 +92,7 @@ export default function SoccerWorkspace({games,states,run,league,date,children,a
   const name=league==='ucl'?'歐冠':'英超';
   const dates=[...new Set([date,...games.map(g=>g.date)])].sort();
   const reminder=games.length||onHighScoreStatusChange?soccerHighScoreCandidates(games,states,{league,date,through:dates.at(-1),now,analysisReady,coverageComplete,reminderReady}):null;
-  return <SoccerRecordProvider visibleView={reminderOnly?null:view} league={league} date={dates[0]} through={dates.at(-1)} dates={dates} summaryDate={date} candidates={reminder?.candidates||[]} previousEntries={reminder?.previousEntries} historyReady={reminder?.historyReady} partialAnalysis={reminder?.partialAnalysis} analysisReady={reminder?.analysisReady??analysisReady} onHighScoreStatusChange={onHighScoreStatusChange}>{!reminderOnly&&<><nav className="mainTabs soccerWorkspaceTabs" aria-label="足球主站功能">{[['board','盤口'],['results','分析結果'],['ranking','排名'],['records','下注紀錄'],['data','賽程與球員'],['validation','模型驗證']].map(([key,label])=><button key={key} className={view===key?'active':''} aria-pressed={view===key} onClick={()=>setView(key)}>{label}</button>)}</nav>
+  return <SoccerRecordProvider gameIds={games.map(game=>game.id)} visibleView={reminderOnly?null:view} league={league} date={dates[0]} through={dates.at(-1)} dates={dates} summaryDate={date} candidates={reminder?.candidates||[]} previousEntries={reminder?.previousEntries} historyReady={reminder?.historyReady} partialAnalysis={reminder?.partialAnalysis} analysisReady={reminder?.analysisReady??analysisReady} onHighScoreStatusChange={onHighScoreStatusChange}>{!reminderOnly&&<><nav className="mainTabs soccerWorkspaceTabs" aria-label="足球主站功能">{[['board','盤口'],['results','分析結果'],['ranking','排名'],['records','下注紀錄'],['data','賽程與球員'],['validation','模型驗證']].map(([key,label])=><button key={key} className={view===key?'active':''} aria-pressed={view===key} onClick={()=>setView(key)}>{label}</button>)}</nav>
     {view==='ranking'&&<SoccerRanking games={games} states={states} run={run} now={now} externalBusy={externalBusy} readProgress={readProgress} onRetryReads={onRetryReads} onShowResults={()=>setView('results')}/>}
     {view==='records'&&<SoccerBetRecords/>}
     {view==='results'&&<section className="panel"><h2>{name}｜分析結果</h2><p>已載入分析 {games.filter(g=>states[g.id]?.data).length}／{games.length} 場。展開各場查看八方向原盤、比分研究與核對紀錄。</p></section>}

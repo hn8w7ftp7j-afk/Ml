@@ -1113,7 +1113,7 @@ console.log(`Soccer automatic recovery UI: ${passed} shipped-provider behavior g
   let wallTime=baseTime+30000,index=0,effectCount=0,timerCount=0,cleanupCount=0;
   const hookState=[],effects=[],intervals=new Map();
   class WorkspaceDate extends Date {static now(){return wallTime;}}
-  const live=vm.createContext({React,Date:WorkspaceDate,buildSoccerRanking,SOCCER_RANK_MARKETS,soccerTeamLabel,soccerHighScoreCandidates,
+  const live=vm.createContext({React,Date:WorkspaceDate,useSoccerRecordLedger:()=>({status:'ready',records:[]}),buildSoccerRanking,SOCCER_RANK_MARKETS,soccerTeamLabel,soccerHighScoreCandidates,
     SoccerRecordProvider:({children})=>children,SoccerRecordButton:()=>null,SoccerBetRecords:()=>null,
     useState:initial=>{const at=index++;if(!(at in hookState))hookState[at]=typeof initial==='function'?initial():initial;
       return[hookState[at],value=>{hookState[at]=typeof value==='function'?value(hookState[at]):value;}];},

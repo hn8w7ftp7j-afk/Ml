@@ -5,8 +5,8 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
-import { buildSoccerRanking,SOCCER_RANK_MARKETS,soccerMarketName } from '../lib/soccer/ranking.js';
-import { soccerRecordKey,soccerRecordStats } from '../lib/soccer/manual-record.js';
+import { selectSoccerMarketEntries,buildSoccerRanking,SOCCER_RANK_MARKETS,soccerMarketName } from '../lib/soccer/ranking.js';
+import { soccerRecordDirectionKey, soccerRecordKey,soccerRecordStats } from '../lib/soccer/manual-record.js';
 import { soccerReaderIdentityVerified } from '../lib/soccer/reader-identity-proof.js';
 import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
 import { soccerValidationArtifacts } from '../lib/soccer/validation-frozen.js';
@@ -17,7 +17,8 @@ const compiled=await transform(source,{filename:'workspace.jsx',jsc:{parser:{syn
 const calibrationSource=fs.readFileSync('app/soccer/calibration-panel.js','utf8').replace(/export function/g,'function');
 const calibrationCompiled=await transform(calibrationSource,{filename:'calibration-panel.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}}});
 let states=[],si=0;
-const ctx=vm.createContext({React,Date,soccerTeamLabel,buildSoccerRanking,SOCCER_RANK_MARKETS,soccerValidationArtifacts,soccerHalfTimeArtifacts,
+let rankingLedger={status:'ready',records:[]};
+const ctx=vm.createContext({React,Date,useSoccerRecordLedger:()=>rankingLedger,soccerTeamLabel,buildSoccerRanking,SOCCER_RANK_MARKETS,soccerValidationArtifacts,soccerHalfTimeArtifacts,
   SoccerRecordProvider:({children})=>children,SoccerRecordButton:()=>null,SoccerBetRecords:()=>React.createElement('p',null,'實際下注帳本'),
   SoccerForwardValidationPanel:({league})=>React.createElement('p',null,`${league} 前瞻封存與賽果核對`),
   // Child request/state behavior is exercised by soccer-model-family-panel-test;
@@ -76,6 +77,13 @@ for(const league of ['epl','ucl']){
     const halfTime=rankMarkup(view,'HT:HANDICAP');assert.match(halfTime,/合格早場/);assert.doesNotMatch(halfTime,/合格高分/);
     const empty=rankMarkup(view,'all',games.slice(2));assert.match(empty,/目前沒有通過 S／W／R/);assert.match(empty,/研究原盤仍可在「分析結果」查閱/);assert.doesNotMatch(empty,/class="soccerRankRow"/);
   }
+  rankingLedger={status:'ready',records:[],pending:new Set([soccerRecordDirectionKey({league,gameId:games[0].id,kind:'TOTAL',period:'FT',side:'over'})])};
+  assert.equal(rankedKeys(rankMarkup('ranking')).length,1,'the rank UI omits the in-flight direction');
+  for (const status of ['loading','failed']) {
+    rankingLedger={status,records:[]};
+    assert.equal(rankedKeys(rankMarkup('ranking')).length,0,'unknown ledger state cannot recommend another bet');
+  }
+  rankingLedger={status:'ready',records:[]};
   assert.equal(JSON.stringify(analysisStates),original,'rendering either ranking cannot mutate research snapshots or quotes');
 }
 console.log('PASS shipped ranking JSX: EPL/UCL score and time views exclude research, low scores, missing scores, nonpositive W/R and failed formal QA; valid candidates, original quotes, ordering, filters and honest empty states remain');
@@ -88,7 +96,7 @@ const recordCode=await transform(recordSource,{filename:'records.jsx',jsc:{parse
 let ledger,matchIdentity;
 const contexts=[];
 function createRecordContext() { const value={Provider:'fixture-provider'}; contexts.push(value); return value; }
-const recordCtx=vm.createContext({React,Date,soccerTeamLabel,createContext:createRecordContext,useContext:ctx=>ctx===contexts[0]?ledger:matchIdentity,soccerRecordKey,soccerRecordStats,soccerMarketName,soccerReaderIdentityVerified});
+const recordCtx=vm.createContext({React,Date,soccerTeamLabel,createContext:createRecordContext,useContext:ctx=>ctx===contexts[0]?ledger:matchIdentity,selectSoccerMarketEntries,soccerRecordDirectionKey,soccerRecordKey,soccerRecordStats,soccerMarketName,soccerReaderIdentityVerified});
 vm.runInContext(recordCode.code,recordCtx);
 const game={id:'soccer:epl:123',league:'epl',date:'2026-10-20'},quote={period:'FT',kind:'TOTAL',side:'over',line:'3+50',lineSide:null,water:.95,key:'q1',unit:'GOALS'},result={persisted:true,revision:'a'.repeat(64)};
 const record={home:'Hull City',away:'Brighton & Hove Albion',...quote,gameId:game.id,league:'epl',date:game.date,id:'id',status:'OPEN',stake:10000,recordedAt:'2026-10-19T00:00:00Z'};
@@ -126,17 +134,65 @@ recordCtx.SoccerRecordButton({game,result,quote}).props.children[1].props.onClic
 assert.equal(selfCheckedAction.identityUnverifiedAcknowledged,true,'legacy records require explicit self-check acknowledgment');
 assert.equal(selfCheckedAction.alreadyPlaced,true,'recording never places the bet');
 assert.equal(recordCtx.SoccerRecordButton({game,result,quote:{...quote,period:null}}),null);
+{
+  const original={...record,period:'HT',kind:'HANDICAP',side:'home',lineSide:'home',line:'0',water:.81,label:'主隊讓 0'};
+  const prices=[{...quote,...original,line:'0-50',water:1.2},{...quote,...original,water:.75}];
+  ledger={...ledger,records:[original],rankedQuotes:new Set(prices)};
+  function card(quotes,period='HT',side='home'){
+    const children=quotes.map((price,index)=>React.createElement(recordCtx.SoccerRecordButton,{key:index,game,result,quote:price,grouped:true}));
+    return renderToStaticMarkup(recordCtx.SoccerRecordButtonGroup({game,result,direction:{period,direction:`HANDICAP_${side.toUpperCase()}`},children}));
+  }
+  for(const offers of [prices,prices.slice(0,1),[]]){
+    const html=card(offers);
+    assert.equal(html.split('已下注 ✓').length-1,1,'one immutable receipt even if its original line or every offer disappears');
+    assert.match(html,/原盤 0｜水位 0.81｜10,000 元/);
+    assert.match(html,/取消下注/);
+    assert.doesNotMatch(html,/紀錄實際下注|自行核對後記錄已下注|高分推薦/);
+  }
+  assert.match(card([{...prices[0],side:'away'}],'HT','away'),/記錄已下注|紀錄實際下注/);
+  assert.match(card([{...prices[0],period:'FT'}],'FT','home'),/記錄已下注|紀錄實際下注/);
+  const marketCode=await transform(fs.readFileSync('app/soccer/market-panel.js','utf8').replace(/^import .*?;\n/gm,'').replace(/export function/g,'function'),
+    {filename:'receipt-panels.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}}});
+  const marketCtx=vm.createContext({React,Date,SoccerRecordButton:recordCtx.SoccerRecordButton,SoccerRecordButtonGroup:recordCtx.SoccerRecordButtonGroup});
+  vm.runInContext(marketCode.code,marketCtx);
+  const provisional={gameId:game.id,league:game.league,date:game.date,status:'UNVERIFIED_SCHEDULE_SCOPE',
+    identityScope:'UNIQUE_AMONG_FETCHED_SCHEDULE_ONLY',scheduleCompletenessVerified:false,formalEligible:false,
+    calibrationEligible:false,promotionEligible:false,executable:false,W:null,R:null,S:null,quotes:[prices[0]]};
+  const provisionalCard=shownDirections=>renderToStaticMarkup(marketCtx.SoccerProvisionalMarketResearch({value:provisional,result,game,shownDirections}));
+  assert.match(provisionalCard([]),/已下注 ✓/,'standalone provisional markets retain the original receipt');
+  for(const quotes of [prices,[]]){
+    const shown=[{period:'HT',direction:'HANDICAP_HOME',quotes}];
+    const both=card(quotes)+provisionalCard(shown);
+    assert.equal(both.split('已下注 ✓').length-1,1,'regular and provisional panels share the original receipt');
+    assert.equal(both.split('取消下注').length-1,1);
+    assert.doesNotMatch(both,/紀錄實際下注|自行核對後記錄已下注/);
+  }
+  ledger.records=[];
+  assert.match(provisionalCard([]),/自行核對後記錄已下注/,'standalone provisional quote is recordable');
+  assert.doesNotMatch(provisionalCard([{period:'HT',direction:'HANDICAP_HOME',quotes:prices}]),/自行核對後記錄已下注/,'the same direction with valid regular quotes has no extra provisional CTA');
+  assert.match(provisionalCard([{period:'HT',direction:'HANDICAP_HOME',quotes:[]}]),/自行核對後記錄已下注/,'an empty regular panel does not remove a valid manual record entry');
+  ledger.records=[original];
+  const pendingKey=soccerRecordDirectionKey(original);
+  ledger.pending=new Set([pendingKey]);
+  assert.match(card(prices),/儲存中/);
+  assert.doesNotMatch(card(prices),/已下注 ✓|高分推薦/,'cancel in flight stays unconfirmed');
+  ledger.records=[];
+  const savingCard=card(prices);
+  assert.match(savingCard,/儲存中/);
+  assert.doesNotMatch(savingCard,/已下注 ✓|紀錄實際下注|高分推薦/,'alternate lines wait for the same receipt');
+  ledger.pending.clear();
+}
 console.log('PASS shipped record JSX: original prices, recorded/cancelled/restore states, 1% football policy and unknown-period exclusion');
 
 // Execute the shipped provider hooks. Only React scheduling and HTTP are fixtures.
 let cursor=0,hooks=[],effects=[],dirty=false,tree,props={league:'epl',date:game.date,children:[]};
 const requests=[];
-const hookCtx=vm.createContext({React,Date,soccerTeamLabel,URLSearchParams,AbortSignal,soccerRecordKey,soccerRecordStats,soccerMarketName,soccerReaderIdentityVerified,
+const hookCtx=vm.createContext({React,Date,soccerTeamLabel,URLSearchParams,AbortSignal,selectSoccerMarketEntries,soccerRecordDirectionKey,soccerRecordKey,soccerRecordStats,soccerMarketName,soccerReaderIdentityVerified,
   createContext:()=>({Provider:'provider'}),
   useState:initial=>{const i=cursor++;if(!(i in hooks))hooks[i]=typeof initial==='function'?initial():initial;return[hooks[i],v=>{hooks[i]=typeof v==='function'?v(hooks[i]):v;dirty=true;}];},
   useRef:initial=>{const i=cursor++;return hooks[i]??={current:initial};},
   useEffect:(fn,deps)=>{const i=cursor++,old=hooks[i];if(old?.deps&&deps.every((d,j)=>Object.is(d,old.deps[j])))return;hooks[i]={deps};effects.push(()=>{old?.cleanup?.();hooks[i].cleanup=fn();});},
-  fetch:(url,options)=>new Promise(resolve=>requests.push({url,options,resolve})),
+  fetch:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject})),
 });
 vm.runInContext(recordCode.code,hookCtx);
 const rerender=()=>{cursor=0;dirty=false;tree=hookCtx.SoccerRecordProvider(props);const queued=effects;effects=[];queued.forEach(f=>f());};
@@ -145,11 +201,11 @@ const ledgerNow=()=>tree.props.value;
 const respond=async(req,value)=>{req.resolve({ok:true,json:async()=>value});await flush();};
 rerender();await flush();await respond(requests.shift(),{ok:true,league:'epl',date:game.date,through:game.date,records:[]});
 assert.equal(ledgerNow().status,'ready');
-const saving=ledgerNow().mutate({action:'record',gameId:game.id,alreadyPlaced:true},'position');await flush();
+const saving=ledgerNow().mutate({action:'record',gameId:game.id,alreadyPlaced:true},soccerRecordDirectionKey(record));await flush();
 await ledgerNow().load();await flush();assert.equal(requests.length,1,'manual refresh cannot supersede an in-flight durable write');
 await respond(requests.shift(),{ok:true,record,persistence:'durable_database'});await saving;await flush();
 assert.equal(ledgerNow().records.length,1);
-const cancelling=ledgerNow().mutate({action:'cancel',id:record.id},'position');await flush();const late=requests.shift();
+const cancelling=ledgerNow().mutate({action:'cancel',id:record.id},soccerRecordDirectionKey(record));await flush();const late=requests.shift();
 props={...props,league:'ucl'};rerender();await flush();
 assert.equal(requests.length,1,'switching scope must still load its ledger while an old-scope write is pending');
 await respond(requests.shift(),{ok:true,league:'ucl',date:game.date,through:game.date,records:[]});
@@ -158,7 +214,7 @@ assert.equal(ledgerNow().league,'ucl');assert.equal(ledgerNow().records.length,0
 const checking=ledgerNow().checkSettlement();await flush();
 assert.equal(requests.length,1);
 assert.deepEqual(JSON.parse(requests[0].options.body),{action:'check-settlement',league:'ucl',date:game.date});
-await ledgerNow().checkSettlement();await ledgerNow().mutate({action:'record',gameId:game.id,alreadyPlaced:true},'position');await flush();
+await ledgerNow().checkSettlement();await ledgerNow().mutate({action:'record',gameId:game.id,alreadyPlaced:true},soccerRecordDirectionKey(record));await flush();
 assert.equal(requests.length,1,'duplicate checks and record writes cannot race a result check');
 await respond(requests.shift(),{ok:true,league:'ucl',date:game.date,summary:{checked:1,resultVerified:1,settled:0,pending:1,deferred:0}});
 assert.equal(requests.length,1,'result checks reload durable records instead of inventing settled records');
@@ -173,6 +229,54 @@ await respond(oldScopeRequest,{ok:true,league:'ucl',date:game.date,summary:{chec
 await oldScopeCheck;await flush();
 assert.equal(ledgerNow().league,'epl');assert.equal(ledgerNow().settlementSummary,null,'late checks cannot show another league settlement counts');
 assert.equal(requests.length,0,'late checks cannot reload the old league');
+// Rescheduled game: an active receipt from the old date locks the market without entering the date ledger.
+props={...props,gameIds:[game.id]};rerender();await flush();
+const priorDate={...record,date:'2026-10-19'};
+const fixtureRead={ok:true,league:'epl',date:game.date,through:game.date,records:[],gameIds:[game.id],directionRecords:[priorDate]};
+const readByFixture=requests.shift();
+assert.equal(new URL(readByFixture.url,'https://fixture.invalid').searchParams.get('gameIds'),game.id);
+await respond(readByFixture,fixtureRead);
+assert.equal(ledgerNow().records.length,0);
+assert.deepEqual(Array.from(ledgerNow().directionRecords,r=>r.id),[priorDate.id]);
+const directionKey=soccerRecordDirectionKey(priorDate);
+for(const [body,wrong] of [
+  [{action:'record',gameId:game.id},{...priorDate,side:'under'}],
+  [{action:'cancel',id:priorDate.id,date:priorDate.date},{...priorDate,id:'wrong',status:'CANCELLED'}],
+  [{action:'cancel',id:priorDate.id,date:priorDate.date},priorDate],
+  [{action:'restore',id:priorDate.id,date:priorDate.date},{...priorDate,status:'CANCELLED'}]
+]){
+  const attempt=ledgerNow().mutate(body,directionKey);await flush();
+  await respond(requests.shift(),{ok:true,record:wrong,persistence:'durable_database'});
+  assert.notEqual(ledgerNow().status,'ready','wrong-side, wrong-record and wrong-status receipts block buttons until readback');
+  assert.equal(requests.length,1);
+  await respond(requests.shift(),fixtureRead);await attempt;await flush();
+  assert.equal(ledgerNow().status,'ready');
+  assert.equal(ledgerNow().directionRecords[0].id,priorDate.id);
+}
+for(const response of [503,'network','timeout']){
+  const body={action:'record',gameId:game.id};
+  const attempt=ledgerNow().mutate(body,directionKey);
+  await flush();
+  assert.ok(ledgerNow().pending.has(directionKey));
+  await ledgerNow().mutate(body,directionKey);await flush();
+  assert.equal(requests.length,1,'same-direction actions share the pending write');
+  const failedWrite=requests.shift();
+  if(response===503)failedWrite.resolve({status:503,ok:false,json:async()=>({ok:false,error:'temporarily unavailable'})});
+  else failedWrite.reject(Object.assign(Error(response),{name:response==='timeout'?'TimeoutError':'TypeError'}));
+  await flush();
+  assert.notEqual(ledgerNow().status,'ready','ambiguous write waits for server readback');
+  const readback=requests.shift();assert.equal(readback.options.method,undefined);
+  await ledgerNow().mutate(body,directionKey);await flush();
+  assert.equal(requests.length,0,'no new record before the original has been checked');
+  await respond(readback,fixtureRead);await attempt;await flush();
+  assert.equal(ledgerNow().status,'ready');assert.equal(ledgerNow().directionRecords[0].id,priorDate.id);
+}
+const changedPrice=ledgerNow().mutate({action:'record',gameId:game.id},directionKey);await flush();
+await respond(requests.shift(),{ok:true,created:false,record:priorDate,persistence:'durable_database'});
+await changedPrice;await flush();
+assert.equal(ledgerNow().records.length,0);
+assert.equal(ledgerNow().directionRecords.length,1);
+assert.equal(ledgerNow().directionRecords[0].line,record.line);
 hooks.forEach(h=>h?.cleanup?.());
 console.log('PASS actual record hooks: durable-write vs refresh fencing, scope switch during a write, late response isolation and stable effects');
 console.log('PASS settlement hooks: duplicate/write fencing, result vs payout separation, durable readback, missing policy and late cross-league responses');

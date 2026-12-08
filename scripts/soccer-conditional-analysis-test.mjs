@@ -95,6 +95,7 @@ const result={...liveResult,directions:['FT','HT'].map(period=>({period,quotes:l
 const code=fs.readFileSync('app/soccer/market-panel.js','utf8').replace(/^import .*?;\n/gm,'').replace(/export function/g,'function');
 const built=await transform(code,{filename:'conditional.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}}});
 const ctx=vm.createContext({React,Date,soccerScoringReadiness,
+  SoccerRecordButtonGroup:({children})=>children,
   SoccerRecordButton:({provisional})=>React.createElement('button',{'data-provisional':String(provisional)},'自行核對後記錄已下注')});vm.runInContext(built.code,ctx);
 const provisional=buildSoccerAnalysis({evidence,reader,schedule:{...schedule,coverage:{complete:true}},now});
 assert.equal(provisional.directions.flatMap(d=>d.quotes).length,0);
