@@ -96,6 +96,56 @@ try {
   assert.equal(futureReceipt.timingStatus, 'QUARANTINED_SOURCE_TIME_AFTER_DATABASE_RECEIPT');
   const tamperedQuery = async (sql, params) => (await db.query(sql, params)).rows.map(row => ({ ...row, document_text: '{}', document_bytes: 2 }));
   await assert.rejects(() => loadSoccerSourceDocument(receipt.receiptId, { query: tamperedQuery }), /READBACK_FAILED/);
+  const { withSoccerCaptureSourceReads } = await import('../lib/soccer/capture-source-reads.js');
+  const captureEvidence={...first.evidence,sourceDocumentArchive:receipt};
+  const rawTransport=globalThis.__SOCCER_TEST_SQL;
+  let reads=0,failNext=null;
+  globalThis.__SOCCER_TEST_SQL=async(queries,transaction)=>{
+    if(queries.some(item=>item.query.includes('FROM sports_soccer_source_document_observations_v1 o JOIN'))){
+      reads++;
+      const failure=failNext;failNext=null;
+      if(failure==='reject')throw Error('TEMPORARY_DATABASE_READ_FAILURE');
+      if(failure==='absent')return [[]];
+    }
+    return rawTransport(queries,transaction);
+  };
+  try{
+    const read=()=>loadSoccerSourceDocument(receipt.receiptId);
+    await withSoccerCaptureSourceReads(captureEvidence,async()=>{
+      const [a,b]=await Promise.all([read(),read()]);
+      a.document.header.id='changed';a.receipt.league='changed';
+      assert.deepEqual(b,await read());
+      assert.equal(b.document.header.id,first.payload.header.id);
+      assert.equal(reads,1,'two simultaneous plus one later immutable source read use one SQL query');
+      await assert.rejects(()=>loadSoccerSourceDocument(receipt.receiptId,{query:tamperedQuery}),/READBACK_FAILED/);
+      for(const wrongGame of [{...captureEvidence.game,league:'ucl'},{...captureEvidence.game,date:'2000-01-01'},
+        {...captureEvidence.game,away:captureEvidence.game.home}]){
+        const before=reads;
+        await withSoccerCaptureSourceReads({...captureEvidence,game:wrongGame},()=>Promise.all([read(),read()]));
+        assert.equal(reads-before,2,'a foreign match/date/side cannot retain another scope’s read');
+      }
+      const before=reads;await read();assert.equal(reads,before,'nested requests cannot replace the outer verified receipt');
+    });
+    for(const failure of ['reject','absent']){
+      const start=reads;
+      await withSoccerCaptureSourceReads(captureEvidence,async()=>{
+        failNext=failure;
+        const [leader,follower]=await Promise.allSettled([read(),read()]);
+        assert.equal(leader.status,'rejected');
+        assert.equal(follower.status,'fulfilled');
+        assert.equal(follower.value.receipt.receiptId,receipt.receiptId);
+      });
+      assert.equal(reads-start,2,'a follower still gets its own attempt if the leader failed');
+    }
+    const before=reads;
+    await withSoccerCaptureSourceReads(captureEvidence,async()=>{
+      failNext='reject';await assert.rejects(read,/TEMPORARY_DATABASE_READ_FAILURE/);
+      failNext='absent';await assert.rejects(read,/READBACK_FAILED/);
+      await read();await read();
+    });
+    assert.equal(reads-before,3,'rejected and missing reads retry inside the same capture');
+    await read();await read();assert.equal(reads-before,5,'outside the capture every audit reads the DB again');
+  }finally{globalThis.__SOCCER_TEST_SQL=rawTransport;}
   console.log('PASS source document PostgreSQL archive: exact normalized JSON hash/readback, body dedup, per-fetch immutable DB clock, bounded private proof, scope/tamper/clone rejection, compact receipts, no historical or formal promotion');
 
   // Exercise the shipped service, including storage loss. Override only the

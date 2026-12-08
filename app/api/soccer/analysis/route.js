@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireApiAuth,validateSameOrigin,originErrorResponse,checkRateLimit,rateLimitResponse,readJsonBody } from '../../../../lib/security.js';
 import { soccerLeague,validSoccerDate } from '../../../../lib/soccer/contracts.js';
-import { listSoccerAnalysis,listSoccerAnalysisHistorySummaries,loadSoccerHistoricalPrediction } from '../../../../lib/soccer/analysis-store.js';
+import { listSoccerAnalysis,listSoccerAnalysisHistorySummaries,listSoccerHistoryIndex,readSoccerHistoryVersion,loadSoccerHistoricalPrediction } from '../../../../lib/soccer/analysis-store.js';
 import { listSoccerRunHistory, getSoccerCurrentResearchStatus } from '../../../../lib/soccer/journal.js';
 import { analyzeSoccerGame, loadSoccerCurrentAnalysis, validSoccerAnalysisQuery } from '../../../../lib/soccer/analysis-service.js';
 import { soccerMatchCard, SOCCER_MATCH_CARD_MEDIA_TYPE } from '../../../../lib/soccer/match-card-transport.js';
@@ -28,10 +28,19 @@ export async function GET(request){
   const denied=await requireApiAuth(request);if(denied)return denied;
   const rate=checkRateLimit(request,{id:'soccer-evidence-history',limit:90,windowMs:60000});if(!rate.allowed)return rateLimitResponse(rate);
   const p=new URL(request.url).searchParams,league=soccerLeague(p.get('league')),date=p.get('date'),eventId=p.get('eventId'),view=p.get('view'),knownRevision=p.get('revision');
-  if(!league||!validSoccerDate(date)||!validSoccerAnalysisQuery({league:league?.id,date,eventId})||['league','date','eventId'].some(k=>p.getAll(k).length!==1)||p.getAll('view').length>1||p.getAll('revision').length>1||(view!==null&&!['current','head','history-summary'].includes(view))||(knownRevision!==null&&(view!=='current'||!/^[a-f0-9]{64}$/.test(knownRevision)))||[...p.keys()].some(k=>!['league','date','eventId','view','revision'].includes(k)))return response({ok:false,error:'歷史查詢條件無效'},400);
+  if(!league||!validSoccerDate(date)||!validSoccerAnalysisQuery({league:league?.id,date,eventId})||['league','date','eventId'].some(k=>p.getAll(k).length!==1)||p.getAll('view').length>1||p.getAll('revision').length>1||(view!==null&&!['current','head','history-summary','history-index','history-version'].includes(view))||(view==='history-version'&&knownRevision===null)||(knownRevision!==null&&(!['current','history-version'].includes(view)||!/^[a-f0-9]{64}$/.test(knownRevision)))||[...p.keys()].some(k=>!['league','date','eventId','view','revision'].includes(k)))return response({ok:false,error:'歷史查詢條件無效'},400);
   try{
     const gameId=`soccer:${league.id}:${eventId}`;
     const matchCard=request.headers.get('accept')===SOCCER_MATCH_CARD_MEDIA_TYPE;
+    if(view==='history-index'){
+      const [entries,runs]=await Promise.all([listSoccerHistoryIndex(league.id,gameId,date),listSoccerRunHistory(league.id,date,gameId)]);
+      return response({ok:true,view,league:league.id,date,gameId,entries,runs});
+    }
+    if(view==='history-version'){
+      const version=await readSoccerHistoryVersion(league.id,gameId,date,knownRevision);
+      if(!version)return response({ok:false,error:'找不到此場的指定版本'},404);
+      return response({ok:true,view,league:league.id,date,gameId,version});
+    }
     if(view==='history-summary'){
       const [versions,runs]=await Promise.all([
         listSoccerAnalysisHistorySummaries(league.id,gameId,date),

@@ -63,11 +63,41 @@ try {
     const late=await captureSoccerMinutesForward(early.payload,early.payload.revision);
     assert.equal(late.persisted,false);assert.equal(late.status,'NOT_CAPTURED');
     assert.equal(late.reason,'MINUTES_FORWARD_DATABASE_CAPTURE_TIME_INVALID','freezing after an existing run/source never backdates its capture');
-    const result=await analyzeSoccerGame(query,dependencies);
+    const rawTransport=globalThis.__SOCCER_TEST_SQL,reads=new Map();
+    let afterSave=false,readCapture=false,replayedRevision=false;
+    globalThis.__SOCCER_TEST_SQL=async(queries,transaction)=>{
+      const result=await rawTransport(queries,transaction);
+      for(const {query,params} of queries){
+        if(query.includes('END AS differing_payload FROM sports_soccer_analysis_v1'))afterSave=true;
+        if(query.includes('INSERT INTO sports_soccer_analysis_events_v2'))afterSave=false;
+        if(!afterSave)continue;
+        if(query.includes('FROM sports_soccer_minutes_forward_captures_v1 c')&&query.includes('SELECT c.*'))readCapture=true;
+        if(readCapture&&query.includes('SELECT analysis_hash,payload FROM sports_soccer_analysis_v1'))replayedRevision=true;
+        if(/FROM sports_soccer_source_document_observations_v1 o JOIN|FROM sports_soccer_observations_v1 WHERE receipt_id|FROM sports_soccer_observation_documents_v1 WHERE content_hash/.test(query)){
+          const key=JSON.stringify([query,params]);reads.set(key,(reads.get(key)||0)+1);
+        }
+      }
+      return result;
+    };
+    let result;
+    try{result=await analyzeSoccerGame(query,dependencies);}
+    finally{globalThis.__SOCCER_TEST_SQL=rawTransport;}
+    assert.deepEqual([...reads.values()],[1,1,1,1,1],'both sides and the summary need five distinct SQL reads across capture + write verification');
+    assert.ok(readCapture&&replayedRevision,'the capture row and its original analysis are independently read after writing');
     assert.equal(result.status,200,JSON.stringify(result.payload));
     const captureResult=result.payload.minutesForwardCapture;
     assert.equal(captureResult.persisted,true,JSON.stringify({captureResult,status:result.payload.status,analysisStatus:result.payload.analysisStatus,phase:result.payload.evidence?.phase,cutoff:result.payload.analysisCutoff,startTime:result.payload.evidence?.game?.startTime,now:iso(Date.now())}));assert.equal(captureResult.receipt.status,'DATABASE_PREGAME_CAPTURED');
     const revision=captureResult.receipt.analysisRevision,original=await loadSoccerAnalysisRevision(league,game.id,game.date,revision);
+    const calibration=await import('../lib/soccer/calibration-shadow-store.js'),forward=await import('../lib/soccer/forward-validation-service.js');
+    const verifyAll=async payload=>{
+      const archives=await Promise.all([calibration.captureSoccerCalibrationShadow,forward.captureSoccerForwardSnapshot,captureSoccerMinutesForward]
+        .map(capture=>capture(payload,payload.revision)));
+      assert.deepEqual(archives,[payload.calibrationShadowCapture,payload.forwardCapture,payload.minutesForwardCapture]);
+    };
+    await verifyAll(result.payload);
+    const missing=await analyzeSoccerGame(query,{...dependencies,enrichSoccerPrematchInputs:async e=>e});
+    assert.equal(missing.status,200);assert.equal(missing.payload.minutesForwardCapture.persisted,false);
+    await verifyAll(missing.payload);
     const prepared=await prepareSoccerMinutesForwardCapture(original,revision);assert.ok(getSoccerMinutesForwardCaptureProof(prepared));
     prepared.body.teams.home.model[0].expectedMinutes+=1;assert.equal(getSoccerMinutesForwardCaptureProof(prepared),null);
     const denied=await store.archiveSoccerMinutesForwardCapture(prepared);assert.equal(denied.persisted,false);
