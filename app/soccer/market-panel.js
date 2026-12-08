@@ -348,7 +348,7 @@ function SoccerRawMarketQuote({quote,unassigned=false,expectedPeriod=null,index=
       {blockers.length>0&&<p className="soccerMarketCaution">無法評分：{blockers.slice(0,1).map(item=>item.label).join('；')}。</p>}
     </div></div>
     {!periodConfirmed&&<p className="soccerMarketCaution">期間待確認，暫不計算</p>}
-    {periodConfirmed&&<SoccerRecordButton game={game} result={result} quote={q}/>}
+    {periodConfirmed&&<SoccerRecordButton game={game} result={result} quote={q} grouped/>}
     <SoccerDeferredDetails className="soccerDetails soccerQuoteDetails" label="原盤與評分明細">
       {() => <SoccerQuoteEvidence quote={q} game={game} result={result} now={now}
         periodConfirmed={periodConfirmed} scoreKind={presentation.scoreKind}/>}
@@ -365,12 +365,12 @@ export function SoccerProvisionalMarketResearch({value,result,game,now=Date.now(
     <h3>來源範圍內的原盤條件試算</h3>
     <p className="soccerMarketCaution">僅在本次取回的賽程中找到唯一對應，來源清單完整性尚未驗證，不能確認此原盤必屬本場。以下僅供研究，不列正式方向、收益驗證、W／R／S 或候選。</p>
     <p>如已自行核對場次並實際下注，可手動記錄；不會送單，身分及結算仍待核對。</p>
-    {value.quotes.map((quote,index)=>{const state=soccerConditionalState({quote,result,game,now,provisional:true}),c=state.analysis;
+    <SoccerRecordButtonGroup game={game} result={result} provisionalQuotes={value.quotes}>{value.quotes.map((quote,index)=>{const state=soccerConditionalState({quote,result,game,now,provisional:true}),c=state.analysis;
       return <article key={`${quote.key||index}:${index}`}><strong>{textValue(quote.label)||'原盤'}｜{periods[quote.period]||'期間待確認'}</strong>
         <p>球頭 {textValue(quote.line)||'未提供'}｜水位 {textValue(quote.water)||'未提供'}</p>
         {state.status==='UNAVAILABLE'?<p>條件試算尚不可用。</p>:<p>{state.status==='HISTORICAL'?'歷史':''}假設期望淨收益 {returnPct(c.netReturnBounds.lower)} ～ {returnPct(c.netReturnBounds.upper)}（每元本金）</p>}
-        <SoccerRecordButton game={game} result={result} quote={quote} provisional/>
-      </article>;})}
+        <SoccerRecordButton game={game} result={result} quote={quote} provisional grouped/>
+      </article>;})}</SoccerRecordButtonGroup>
   </section>;
 }
 
@@ -390,7 +390,7 @@ export function SoccerMarketDirections({directions=[],unassignedQuotes=[],histor
       const emptyReason=Array.isArray(d.unknownPeriodQuotes)&&d.unknownPeriodQuotes.length?'已有原盤，但尚未確認屬全場或上半場。':diagnostic&&diagnostic.status!=='READY'?readerMessage(diagnostic,game,now):'缺少此方向可確認期間的原盤。';
       const rawReasons=diagnostic&&diagnostic.status!=='READY'?reasons.filter(reason=>reason!==reasonNames.MATCHED_READER_QUOTE_MISSING):reasons;
       const shownReasons=result?.predictionContext?.mode==='PREDICTION'||quotes.some(q=>q.predictionScore?.status==='PREDICTION_SCORE_AVAILABLE')?rawReasons.filter(reason=>![reasonNames.SOCCER_MODEL_NOT_PROMOTED,reasonNames.SOCCER_PERIOD_SETTLEMENT_REBATE_UNVERIFIED].includes(reason)):rawReasons;
-      return <section className="soccerMarketDirection" key={`${d.period}:${d.direction}:${index}`}><h4>{periods[d.period]||'期間待確認'} {directionNames[d.direction]||'盤口方向待確認'}</h4>{quotes.length>1&&<p className="soccerMarketNote">共 {quotes.length} 筆原盤，保留全部替代盤；未指定主盤。</p>}{quotes.length?quotes.map((quote,i)=><SoccerRawMarketQuote archivedRow={archivedByKey.get(quote.key)} score={scores.get(direction)?.get(quote)} quote={quote} expectedPeriod={d.period} index={i} game={game} result={result} direction={d} now={now} key={`${quote.key||i}:${i}`}/>):<div className="soccerQuoteScoreRow"><div className="soccerQuoteScore pending" aria-label="尚未產生 S 分數"><span>S 分數</span><strong>—</strong><small>10 分制</small></div><div className="soccerQuoteScoreBody"><strong>尚無此方向評分</strong><p className="soccerMarketEmpty">{emptyReason}</p></div></div>}{shownReasons.length>0&&<p className="soccerMarketNote">{shownReasons.join('；')}。</p>}</section>;
+      return <section className="soccerMarketDirection" key={`${d.period}:${d.direction}:${index}`}><h4>{periods[d.period]||'期間待確認'} {directionNames[d.direction]||'盤口方向待確認'}</h4><SoccerRecordButtonGroup result={result} game={game} direction={d}>{quotes.length>1&&<p className="soccerMarketNote">共 {quotes.length} 筆原盤，保留全部替代盤；未指定主盤。</p>}{quotes.length?quotes.map((quote,i)=><SoccerRawMarketQuote archivedRow={archivedByKey.get(quote.key)} score={scores.get(direction)?.get(quote)} quote={quote} expectedPeriod={d.period} index={i} game={game} result={result} direction={d} now={now} key={`${quote.key||i}:${i}`}/>):<div className="soccerQuoteScoreRow"><div className="soccerQuoteScore pending" aria-label="尚未產生 S 分數"><span>S 分數</span><strong>—</strong><small>10 分制</small></div><div className="soccerQuoteScoreBody"><strong>尚無此方向評分</strong><p className="soccerMarketEmpty">{emptyReason}</p></div></div>}{shownReasons.length>0&&<p className="soccerMarketNote">{shownReasons.join('；')}。</p>}</SoccerRecordButtonGroup></section>;
     })}</div></SoccerRecordButtonGroup>
     {!items.length&&<p className="soccerMarketEmpty">尚無八方向分析，請先核對賽前資料。</p>}
     {unknown.length>0&&<section className="soccerMarketUnassigned"><h4>期間待確認的原盤</h4><p className="soccerMarketCaution">以下原盤未能確認屬全場或上半場，暫不配入八方向。</p>{unknown.map((quote,i)=><SoccerRawMarketQuote quote={quote} unassigned index={i} key={`${quote.key||i}:${i}`}/>)}</section>}

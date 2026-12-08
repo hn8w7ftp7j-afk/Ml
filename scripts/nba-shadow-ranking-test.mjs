@@ -81,13 +81,15 @@ const compiled = await transform(readFileSync(new URL('../app/nba/shadow-ranking
  jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'automatic'}},target:'es2022'},
 });
 let uiView='ranking',uiFilter='all',uiHook=0;
+const recordedPositions = new Set();
+const uiLedger = { status: 'ready', isCandidateAvailable: entry => !recordedPositions.has(entry.stableKey) };
 const sandbox={exports:{},Intl,Date,require(id){
  if(id==='react') return {useState:()=>[uiHook++===0?uiView:uiFilter,()=>{}]};
  if(id==='react/jsx-runtime')return {jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})};
  if(id.endsWith('/shadow-ranking.js'))return rankingModule;
  if(id.endsWith('/analysis-job-display.js'))return displayModule;
  if(id.endsWith('/labels.js'))return {NBA_TEAM_LABELS:{}};
- if(id.endsWith('/bet-records.js'))return {NbaBetRecordButton:'BetRecordButton'};
+ if(id.endsWith('/bet-records.js'))return {NbaBetRecordButton:'BetRecordButton', useNbaBetLedger: () => uiLedger};
  throw Error(id);
 }};
 vm.runInNewContext(compiled.code,sandbox);
@@ -138,6 +140,16 @@ assert.ok(!historicalHome({...changedRow,quote:{...latest,firstHalfRunline:saved
 uiView='order';
 const staleOrderUi=render([row],now+180001);
 assert.equal(staleOrderUi.filter(n=>n?.props?.['data-nba-rank-key']).length,buildNbaShadowOrder(previous.entries).flatMap(group=>group.entries).length);
+const qualifiedKeys = buildNbaShadowOrder(all.entries).flatMap(group => group.entries.map(entry => entry.stableKey));
+assert.ok(qualifiedKeys.length > 0);
+recordedPositions.add(qualifiedKeys[0]);
+for (const at of [now, now + 180001]) {
+ const visibleKeys = render([row], at).map(node => node?.props?.['data-nba-rank-key']).filter(Boolean);
+ assert.deepEqual(visibleKeys, qualifiedKeys.slice(1), 'only the recorded direction leaves the current and previous candidate orders');
+}
+uiView = 'ranking';
+assert.ok(render([row], now).some(node => node?.props?.['data-nba-rank-key'] === qualifiedKeys[0]), 'the saved direction remains inspectable in all directions');
+uiView = 'order';
 console.log('NBA ranking UI PASS: accepted stale results and record controls stay visible with original-price warning; fresh results are not duplicated and candidate gates remain intact');
 
 // Header-only display fixtures: legacy and composite opening results share the

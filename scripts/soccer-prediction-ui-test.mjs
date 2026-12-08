@@ -11,7 +11,7 @@ import { soccerScoringReadiness, soccerQuoteScoringBlockers } from '../lib/socce
 import { buildSoccerRanking, SOCCER_RANK_MARKETS } from '../lib/soccer/ranking.js';
 import { soccerHighScoreCandidates, summarizeSoccerHighScoreBets } from '../lib/soccer/league-bet-status.js';
 import { soccerQuoteIdentity } from '../lib/soccer/candidate-qualification.js';
-import { soccerRecordKey } from '../lib/soccer/manual-record.js';
+import { soccerRecordDirectionKey, soccerRecordKey } from '../lib/soccer/manual-record.js';
 import { soccerReaderIdentityVerified } from '../lib/soccer/reader-identity-proof.js';
 import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
 import { soccerMatchCard } from '../lib/soccer/match-card-transport.js';
@@ -121,6 +121,24 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   const scopeRank = rank(scoped);
   assert.deepEqual(scopeRank.entries.map(e => e.marketKey).sort(), ['FT:HANDICAP', 'FT:TOTAL', 'HT:HANDICAP', 'HT:TOTAL']);
   assert.equal(scopeRank.entries.find(e => e.marketKey === 'FT:HANDICAP').quote.side, 'away', 'opposite directions share one market winner');
+  const scopedStates = {[scoped.game.id]:{status:'done',data:scoped.result}};
+  const occupied = {...opposite.result.directions[0].quotes[0], league, gameId:scoped.game.id, date:scoped.game.date,
+    line:'0',lineSide:'home',water:.81,status:'OPEN'};
+  const rerank = records=>buildSoccerRanking([scoped.game],scopedStates,{now,records});
+  const afterBet = rerank([occupied]);
+  const otherSide = afterBet.entries.find(entry=>entry.marketKey==='FT:HANDICAP');
+  assert.equal(otherSide.quote.side,'home','a recorded away bet on an older line yields the best qualifying home alternative');
+  assert.equal(afterBet.order.find(entry=>entry.marketKey==='FT:HANDICAP').stableKey,otherSide.stableKey);
+  const bothSides = [occupied,{...occupied,side:'home'}];
+  assert.equal(rerank(bothSides).entries.filter(entry=>entry.marketKey==='FT:HANDICAP').length,0);
+  assert.equal(rerank(bothSides).entries.length,3,'totals and half-time directions remain independent');
+  assert.equal(rerank([{...occupied,status:'CANCELLED'}]).entries.find(entry=>entry.marketKey==='FT:HANDICAP').quote.side,'away');
+  const report = soccerHighScoreCandidates([scoped.game],scopedStates,{league,date:scoped.game.date,now});
+  const market = report.candidates.filter(entry=>entry.marketKey==='FT:HANDICAP');
+  const badge = records=>summarizeSoccerHighScoreBets(market,{league,date:scoped.game.date,ledgerReady:true,records});
+  assert.equal(badge([occupied]).unbet,1,'the reminder uses the eligible opposite after excluding occupied directions');
+  assert.equal(badge(bothSides).state,'all_bet');
+  assert.equal(badge(bothSides).total,1,'the badge counts each eligible market once');
   const filtered = buildSoccerRanking([scoped.game], { [scoped.game.id]: { status: 'done', data: scoped.result } }, { now, market: 'HT:HANDICAP' });
   assert.equal(filtered.entries.length, 1); assert.equal(filtered.entries[0].marketKey, 'HT:HANDICAP');
   const low = fixture(league, .001, -.0001);
@@ -250,11 +268,11 @@ const recordReact = {...React, createElement(type, props, ...children) {
   return React.createElement(type, props, ...children);
 }};
 const recordContext = vm.createContext({React:recordReact, Date, createContext:React.createContext,
-  useContext:React.useContext, soccerReaderIdentityVerified, soccerRecordKey});
+  useContext:React.useContext, soccerReaderIdentityVerified, soccerRecordDirectionKey, soccerRecordKey});
 vm.runInContext(recordCode.code, recordContext);
 const recordLedger = vm.runInContext('Ledger', recordContext);
 let stateIndex = 0, rankingView = 'ranking';
-const rankingContext = vm.createContext({ React, Date, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel,
+const rankingContext = vm.createContext({ React, Date, useSoccerRecordLedger:()=>ledger, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel,
   useState: initial => [stateIndex++ === 0 ? rankingView : initial, () => {}],
   SoccerRecordButtonGroup:({children})=>children, SoccerRecordButton: props => React.createElement(recordLedger.Provider,
     {value:ledger}, React.createElement(recordContext.SoccerRecordButton, props)) });
@@ -346,12 +364,14 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   assert.equal(reminderFor(restored, [receipt], now, { ledgerReady: false }).state, 'pending');
   assert.equal(reminderFor(restored, [receipt], now, { coverageComplete: false }).state, 'historical');
   assert.equal(reminderFor(restored, [receipt], now, { analysisReady: false }).state, 'analysis_pending');
-  for (const change of [{ status: 'CANCELLED' }, { status: undefined }, { line: '2.5' }, { side: 'under' }, { period: 'HT' },
-    { league: league === 'epl' ? 'ucl' : 'epl' }, { date: '2026-11-11' }]) {
+  for (const change of [{ status: 'CANCELLED' }, { status: undefined }, { side: 'under' }, { period: 'HT' },
+    { league: league === 'epl' ? 'ucl' : 'epl' }, { gameId:'soccer:epl:0' }]) {
     const unmatched = reminderFor(restored, [{ ...receipt, ...change }]);
     assert.equal(unmatched.state, 'historical', 'an unrelated or cancelled record cannot light the all-bet signal');
     assert.equal(unmatched.recorded, 0);
   }
+  assert.equal(reminderFor(restored,[{...receipt,date:'2026-11-11',line:'2.5'}]).state,'historical_all_bet',
+    'the same recorded side covers a different archived line of the same fixture');
   assert.notEqual(reminderFor(restored, [receipt], Date.parse(game.startTime)).state, 'historical_all_bet');
   const liveHalf = marketFixture(league, 'HT', 'HANDICAP_HOME', 'mixed-half').result;
   liveHalf.status = 'RESEARCH_ONLY';
@@ -406,17 +426,16 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
       assert.equal(body.revision, revision); assert.equal(body.quoteKey, quote.key);
       assert.equal(body.gameId, game.id); assert.equal(body.date, game.date);
       const record = {...quote, id:'saved-bet', league, gameId:game.id, date:game.date, status:'OPEN', stake:10000};
-      assert.equal(key, soccerRecordKey(record));
-      for (const [status, action, label] of [['OPEN', 'cancel', /取消下注/], ['CANCELLED', 'restore', /重新紀錄下注/]]) {
-        ledger.records = [{...record, status}];
-        const rendered = renderHistory(state, clock);
-        assert.match(rendered, label);
-        assert.equal(rendered.includes('data-pick-state="recorded"'), status === 'OPEN',
-          'only a confirmed active receipt highlights an archived quote');
-        const transition = clickRecord();
-        assert.equal(transition.key, key);
-        assert.deepEqual({...transition.body}, {action, id:record.id, date:game.date});
-      }
+      assert.equal(key, soccerRecordDirectionKey(record));
+      ledger.records = [{...record,line:'2-50',water:.8}];
+      const occupiedHistory = renderHistory(state,clock);
+      assert.doesNotMatch(occupiedHistory,/data-soccer-history-key=/,'a recorded side never reappears as a historical candidate');
+      assert.equal(recordButtons.length,0);
+      ledger.records = [{...record,status:'CANCELLED'}];
+      assert.match(renderHistory(state,clock),/重新紀錄下注/);
+      const transition = clickRecord();
+      assert.equal(transition.key,key);
+      assert.deepEqual({...transition.body},{action:'restore',id:record.id,date:game.date});
     }
   }
   ledger.records = [];

@@ -6,8 +6,8 @@ import vm from 'node:vm';
 import React from 'react';
 import { transform } from 'next/dist/build/swc/index.js';
 import { soccerHighScoreCandidates, summarizeSoccerHighScoreBets } from '../lib/soccer/league-bet-status.js';
-import { soccerRecordKey, soccerRecordStats } from '../lib/soccer/manual-record.js';
-import { soccerMarketName } from '../lib/soccer/ranking.js';
+import { soccerRecordDirectionKey, soccerRecordKey, soccerRecordStats } from '../lib/soccer/manual-record.js';
+import { selectSoccerMarketEntries,soccerMarketName } from '../lib/soccer/ranking.js';
 
 const now=Date.now(),date='2026-10-20',league='epl';
 const game={id:'soccer:epl:123',sourceId:'123',league,date,status:'scheduled',startTime:new Date(now+86400000).toISOString(),home:{sourceId:'359'},away:{sourceId:'364'}};
@@ -22,7 +22,9 @@ assert.equal(summary().state,'all_bet');assert.equal(summary().league,'EPL');ass
 assert.equal(summary([records[0]]).unbet,1,'a full-time record cannot cover the half-time candidate');
 assert.equal(summary(records.map((r,i)=>i?{...r,status:'CANCELLED'}:r)).state,'unbet');
 assert.equal(summary(records.map(r=>({...r,status:'OPEN'}))).state,'all_bet');
-for(const mutate of [r=>({...r,league:'ucl'}),r=>({...r,date:'2026-10-21'}),r=>({...r,side:'under'}),r=>({...r,line:'2+50'})])assert.equal(summary(records.map(mutate)).unbet,2);
+for(const mutate of [r=>({...r,league:'ucl'}),r=>({...r,gameId:'soccer:epl:999'}),r=>({...r,side:'under'})])assert.equal(summary(records.map(mutate)).unbet,2);
+assert.equal(summary(records.map(r=>({...r,line:'2+50',water:.8,date:'2026-10-21'}))).state,'all_bet',
+  'a recorded direction remains occupied across quote and board-date changes for the same fixture');
 assert.equal(summary(records,{ledgerReady:false}).state,'pending');
 assert.equal(summary(records,{analysisReady:false}).state,'analysis_pending');
 assert.equal(soccerHighScoreCandidates([game],{}, {league,date,now}).analysisReady,false,'unloaded analysis must not publish an empty confirmed summary');
@@ -54,10 +56,10 @@ const nextRecords=crossReport.candidates.filter(entry=>entry.game.date===tomorro
 const crossSummary=(rows,extra={})=>summarizeSoccerHighScoreBets(crossReport.candidates,{records:rows,league,date,through:tomorrow,ledgerReady:true,analysisReady:true,...extra});
 assert.equal(crossSummary(records).unbet,2,'today records cannot conceal tomorrow unrecorded candidates');
 assert.equal(crossSummary([...records,...nextRecords]).state,'all_bet');
-assert.equal(crossSummary([...records,...nextRecords.map(record=>({...record,date}))]).unbet,2,'range summaries still require each record actual date');
+assert.equal(crossSummary([...records,...nextRecords.map(record=>({...record,date}))]).unbet,0,'a moved board date cannot reopen the same immutable fixture direction');
 assert.equal(crossSummary([...records,...nextRecords.map(record=>({...record,league:'ucl'}))]).unbet,2,'range summaries never mix leagues');
 assert.equal(crossSummary([...records,{...nextRecords[0],status:'CANCELLED'},nextRecords[1]]).unbet,1);
-console.log('PASS soccer card summary with mocked synthetic schedule authority: ranking candidates, research exclusion, exact date/league/FT/HT/side/line isolation, unloaded/failed/expired analysis, pending ledger, cancel and restore');
+console.log('PASS soccer card summary with mocked synthetic schedule authority: ranking candidates, research exclusion, fixture/league/FT/HT/side isolation across line changes, unloaded/failed/expired analysis, pending ledger, cancel and restore');
 
 const workspaceSource=fs.readFileSync('app/soccer/workspace.js','utf8').replace(/^import .*?;\n/gm,'').replace(/export default function|export function/g,'function');
 const workspaceCode=await transform(workspaceSource,{filename:'soccer-card-workspace.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}}});
@@ -92,7 +94,7 @@ const eventTarget=surface=>({
 const window={...eventTarget('window'),setInterval:(fn,ms)=>{intervals.set(++intervalId,{fn,ms});return intervalId;},clearInterval:id=>intervals.delete(id)};
 const document={...eventTarget('document'),visibilityState:'visible'};
 let props={league,date,candidates:report.candidates,analysisReady:true,onHighScoreStatusChange:value=>updates.push(value),children:[]};
-const context=vm.createContext({React,Date,window,document,soccerTeamLabel,URLSearchParams,AbortSignal,soccerRecordKey,soccerRecordStats,soccerMarketName,summarizeSoccerHighScoreBets,
+const context=vm.createContext({React,Date,window,document,soccerTeamLabel,URLSearchParams,AbortSignal,selectSoccerMarketEntries,soccerRecordDirectionKey,soccerRecordKey,soccerRecordStats,soccerMarketName,summarizeSoccerHighScoreBets,
   createContext:()=>({Provider:'provider'}),
   useState:initial=>{const i=cursor++;if(!(i in hooks))hooks[i]=typeof initial==='function'?initial():initial;return[hooks[i],value=>{hooks[i]=typeof value==='function'?value(hooks[i]):value;dirty=true;}];},
   useRef:initial=>{const i=cursor++;return hooks[i]??={current:initial};},
@@ -115,7 +117,7 @@ document.visibilityState='visible';events.get('document:visibilitychange')();eve
 assert.equal(requests.length,1,'focus, tab visibility and timer refresh share one ledger read');
 await respond(requests.shift(),readBody(records));assert.equal(updates.at(-1).state,'all_bet');
 tick();const staleRead=requests.shift();
-const cancelFlight=ledger().mutate({action:'cancel',id:records[0].id},soccerRecordKey(records[0]));
+const cancelFlight=ledger().mutate({action:'cancel',id:records[0].id},soccerRecordDirectionKey(records[0]));
 await flush();events.get('window:focus')();tick();assert.equal(requests.length,1,'a pending cancel takes precedence over polling');
 await respond(requests.shift(),{ok:true,persistence:'durable_database',record:{...records[0],status:'CANCELLED'}});
 await cancelFlight;
@@ -125,7 +127,7 @@ tick();await respond(requests.shift(),readBody([]));assert.equal(updates.at(-1).
 props={...props,visibleView:'ranking'};render();await flush();
 assert.equal(requests.length,1,'opening ranking reloads receipts immediately without waiting for the next timer');
 await respond(requests.shift(),readBody([]));assert.equal(updates.at(-1).unbet,2);
-async function write(record){const flight=ledger().mutate({action:'record',gameId:game.id},soccerRecordKey(record));await flush();await respond(requests.shift(),{ok:true,persistence:'durable_database',record});await flight;await flush();}
+async function write(record){const action=record.status==='CANCELLED'?'cancel':'record';const flight=ledger().mutate(action==='cancel'?{action,id:record.id}:{action,gameId:game.id},soccerRecordDirectionKey(record));await flush();await respond(requests.shift(),{ok:true,persistence:'durable_database',record});await flight;await flush();}
 await write(records[0]);assert.equal(updates.at(-1).unbet,1);
 await write(records[1]);assert.equal(updates.at(-1).state,'all_bet');
 await write({...records[0],status:'CANCELLED'});assert.equal(updates.at(-1).state,'unbet');
@@ -151,7 +153,7 @@ props={...props,league,date,through:tomorrow,candidates:crossReport.candidates};
 render();await flush();assert.equal(updates.at(-1).state,'pending');
 const crossRead=requests.shift();assert.equal(new URL(crossRead.url,'https://fixture.invalid').searchParams.get('through'),tomorrow);
 await respond(crossRead,readBody(records));assert.equal(updates.at(-1).total,4);assert.equal(updates.at(-1).unbet,2);
-const nextWrite=ledger().mutate({action:'record',date:tomorrow,gameId:nextGame.id},soccerRecordKey(nextRecords[0]));await flush();
+const nextWrite=ledger().mutate({action:'record',date:tomorrow,gameId:nextGame.id},soccerRecordDirectionKey(nextRecords[0]));await flush();
 const crossPost=requests.shift();assert.equal(JSON.parse(crossPost.options.body).date,tomorrow);
 await respond(crossPost,{ok:true,persistence:'durable_database',record:nextRecords[0]});await nextWrite;await flush();
 assert.equal(updates.at(-1).unbet,1,'recording the next-date selection refreshes the combined reminder');

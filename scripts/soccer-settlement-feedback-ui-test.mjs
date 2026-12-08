@@ -1,3 +1,5 @@
+import { selectSoccerMarketEntries } from '../lib/soccer/ranking.js';
+import { soccerRecordDirectionKey } from '../lib/soccer/manual-record.js';
 import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,6 +18,7 @@ let cursor=0,hooks=[],effects=[],dirty=false,tree;
 let props={league:'epl',date:'2026-11-07',children:[]};
 const requests=[];
 const ctx=vm.createContext({React,Date,soccerTeamLabel,URLSearchParams,AbortSignal,
+  selectSoccerMarketEntries,soccerRecordDirectionKey,
   soccerRecordKey:r=>r.id||r.gameId,
   soccerRecordStats:()=>({active:0,cancelled:0,stake:0,settled:0,selfReportedSettled:0,pending:0,winRate:null,profit:0,roi:null}),
   soccerMarketName:()=>'',soccerReaderIdentityVerified:()=>false,

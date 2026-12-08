@@ -4,6 +4,9 @@ import { nbaManualRecordStats } from '../../lib/nba/manual-bet-stats.js';
 import { readNbaBetRetries, storeNbaBetRetries } from '../../lib/nba/manual-bet-retry.js';
 import { summarizeHighScoreBets } from '../../lib/league-bet-status.js';
 const Ledger = createContext(null);
+export function useNbaBetLedger() {
+  return useContext(Ledger);
+}
 const marketNames = { fullTotal: '全場大小', fullRunline: '全場讓分', firstHalfTotal: '上半大小', firstHalfRunline: '上半讓分' };
 const key = value => [value.date, value.gameId, value.marketKey, value.side].join('|');
 const pick = value => value.side === 'over' ? '大分' : value.side === 'under' ? '小分' : `${value[value.side]} ${value.side === value.lineSide ? '讓分' : '受讓'}`;
@@ -60,6 +63,11 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
   }, [load]);
   const confirmedKeys = new Set(records.filter(record => record.date === date && record.status !== 'CANCELLED').map(key));
   const candidateKey = candidate => key({ date, gameId: candidate.game.id, marketKey: candidate.marketKey, side: candidate.side });
+  function isCandidateAvailable(candidate) {
+    const identity = candidateKey(candidate);
+    return ledgerStatus === 'ready' && !confirmedKeys.has(identity)
+      && !attempts.current.has(identity) && !pending.has(identity);
+  }
   const awaitingReceipt = candidates.some(candidate => attempts.current.has(candidateKey(candidate)));
   const summary = summarizeHighScoreBets(candidates, {
     analysisReady: boardReady && analysisReady,
@@ -124,12 +132,12 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
     }
     finally { inFlight.current.delete(identity); setPending(new Set(inFlight.current)); }
   }
-  return <Ledger.Provider value={{ date, records: recordsDate === date ? records : [], status: ledgerStatus, error, load, save, changeStatus, pending, failed, attempts: attempts.current, settle, settling, settlementNotice }}>
+  return <Ledger.Provider value={{ date, records: recordsDate === date ? records : [], status: ledgerStatus, isCandidateAvailable, error, load, save, changeStatus, pending, failed, attempts: attempts.current, settle, settling, settlementNotice }}>
     {error && active && <div className="errorBox" role="alert">{error}</div>}{children}
   </Ledger.Provider>;
 }
 export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false }) {
-  const ledger = useContext(Ledger);
+  const ledger = useNbaBetLedger();
   const identity = key({ ...entry, gameId: entry.game.id, date: ledger.date });
   const recorded = ledger.records.find(row => key(row) === identity);
   const saving = ledger.pending.has(identity);
@@ -156,7 +164,7 @@ export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false })
   </div>;
 }
 export function NbaBetRecords() {
-  const ledger = useContext(Ledger);
+  const ledger = useNbaBetLedger();
   const stats = nbaManualRecordStats(ledger.records);
   const writePending = [...ledger.pending].some(identity => identity.startsWith(`${ledger.date}|`));
   return <section className="panel" aria-label="NBA 下注紀錄"><div className="panelHead"><h2>NBA｜下注紀錄</h2><div><button className="mini secondary" disabled={writePending || ledger.status !== 'ready'} onClick={ledger.settle}>{ledger.settling ? '核對官方賽果中…' : '核對賽果並結算'}</button><button className="mini secondary" onClick={ledger.load}>重新讀取</button></div></div>
