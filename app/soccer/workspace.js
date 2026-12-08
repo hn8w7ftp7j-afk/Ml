@@ -2,7 +2,7 @@
 import { useEffect,useState } from 'react';
 import { buildSoccerRanking,SOCCER_RANK_MARKETS } from '../../lib/soccer/ranking.js';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-import { SoccerRecordProvider,SoccerRecordButton,SoccerBetRecords,useSoccerRecordLedger } from './bet-records.js';
+import { SoccerRecordProvider,SoccerRecordButton,SoccerSavedDirection,SoccerBetRecords,useSoccerRecordLedger } from './bet-records.js';
 import { soccerValidationArtifacts } from '../../lib/soccer/validation-frozen.js';
 import { soccerHalfTimeArtifacts } from '../../lib/soccer/half-time-frozen.js';
 import { SoccerCalibrationPanel } from './calibration-panel.js';
@@ -44,11 +44,27 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
   const previous=view==='order'?ranking.previousOrder:ranking.previousEntries;
   const incomplete=readProgress&&readProgress.loaded<readProgress.total;
   const loading=incomplete&&readProgress.loaded+readProgress.failed<readProgress.total;
-  const groups=[];
-  if(view==='order')for(const [index,entry] of entries.entries()){
-    let group=groups.find(value=>value.game.id===entry.game.id);
-    if(!group){group={game:entry.game,entries:[]};groups.push(group);}
-    group.entries.push({entry,index});
+  const gameById=new Map(games.map(game=>[game.id,game]));
+  const rows=entries.map((entry,index)=>({game:entry.game,entry,index,marketKey:entry.marketKey,score:entry.score}));
+  const addTicket=(record,saving)=>{
+    const game=gameById.get(record.gameId),marketKey=record.period+':'+record.kind;
+    if(!game||game.league!==record.league||(filter!=='all'&&filter!==marketKey))return;
+    const quote=record.sourceQuote||record;
+    rows.push({game,record,saving,marketKey,score:quote.predictionScore?.S??quote.qualification?.score});
+  };
+  for(const record of ledger.directionRecords??ledger.records){
+    if(record.id&&record.status==='OPEN')addTicket(record,false);
+  }
+  const savedCount=rows.length-entries.length;
+  for(const quote of ledger.submittedQuotes||[])addTicket(quote,true);
+  const marketOrder=SOCCER_RANK_MARKETS.map(([key])=>key);
+  const byGame=(a,b)=>Date.parse(a.game.startTime)-Date.parse(b.game.startTime)||a.game.id.localeCompare(b.game.id);
+  if(view==='order')rows.sort((a,b)=>byGame(a,b)||marketOrder.indexOf(a.marketKey)-marketOrder.indexOf(b.marketKey));
+  else rows.sort((a,b)=>(b.score??-1)-(a.score??-1));
+  const groups=new Map();
+  if(view==='order')for(const row of rows){
+    if(!groups.has(row.game.id))groups.set(row.game.id,[]);
+    groups.get(row.game.id).push(row);
   }
   const renderEntry=(e,i)=><article className="soccerRankRow" key={e.stableKey} data-soccer-rank-key={e.stableKey}>
     <b aria-label={`方向第 ${i+1} 名`}>{i+1}</b><div className="soccerRankScore">{e.score==null?'—':e.score.toFixed(1)}<small>{e.prediction?'預測 S':'S 分數'}</small></div>
@@ -56,12 +72,26 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
       <details className="soccerDetails soccerRankDetails"><summary>評分明細</summary><p>{e.prediction?'依現有資料預測・完整模型誤差未驗證':'已通過目前盤口資格核對'}。</p><p>原盤時間：{time(e.quote.provenance?.observedAt)}（台灣）</p></details>
     </div><div className="soccerRankActions"><SoccerRecordButton game={e.game} result={e.result} quote={e.quote}/><button className="mini secondary" disabled={externalBusy||['queued','loading'].includes(states[e.game.id]?.status)} onClick={()=>run(e.game)}>重新分析</button></div>
   </article>;
+  const renderRow=row=>{
+    if(row.entry)return renderEntry(row.entry,row.index);
+    const {game,record,saving,score}=row;
+    return <article className="soccerRankRow" key={record.id||game.id+':'+record.key} data-soccer-receipt={saving?'pending':record.id}>
+      <div/><div className="soccerRankScore">{Number.isFinite(score)?score.toFixed(1):'—'}<small>{saving?'送出時 S':'原注 S'}</small></div>
+      <div className="soccerRankBody">{view!=='order'&&<h3>{matchTitle(game)}</h3>}
+        <p className="soccerRankSelection">{SOCCER_RANK_MARKETS.find(([key])=>key===row.marketKey)?.[1]}｜{rankingPickLabel(game,record)}</p>
+        {saving?<p role="status">正在確認下注｜原盤 {record.line}｜水位 {record.water}</p>:<SoccerSavedDirection ledger={ledger} record={record}/>}
+      </div>
+    </article>;
+  };
   return <section className="panel soccerRanking" aria-label="足球分析排名"><div className="rankingViewTabs" aria-label="足球排名檢視"><button className={view==='ranking'?'active':''} aria-pressed={view==='ranking'} onClick={()=>setView('ranking')}>全部排名</button><button className={view==='order'?'active':''} aria-pressed={view==='order'} onClick={()=>setView('order')}>時間順序排名</button></div>
     <h2>{view==='order'?'時間順序排名':'全部排名'}</h2><div className="rankingViewTabs" aria-label="足球排名盤口篩選">{SOCCER_RANK_MARKETS.map(([key,label])=><button key={key} className={filter===key?'active':''} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</button>)}</div>
     {incomplete&&<div role="status"><p>{loading?'正在讀取已保存分析，':''}已載回 {readProgress.loaded}/{readProgress.total} 場{readProgress.failed>0&&`，${readProgress.failed} 場讀取失敗`}。</p>
       {readProgress.failed>0&&onRetryReads&&<button type="button" className="secondary" onClick={onRetryReads}>重試讀取</button>}</div>}
-    {(!incomplete||entries.length>0||previous.length>0)&&<p>{ranking.currentGames} 場分析有效｜{incomplete?'已載回範圍':'目前'} {entries.length} 個候選方向{previous.length>0&&`｜上次達標 ${previous.length} 個方向`}</p>}
-    {view==='order'?groups.map((group,index)=><section className="soccerOrderGame" key={group.game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{matchTitle(group.game)}</strong></div><time dateTime={group.game.startTime}>{time(group.game.startTime)}（台灣）</time></header>{group.entries.map(({entry,index})=>renderEntry(entry,index))}</section>):entries.map(renderEntry)}
+    {(!incomplete||entries.length>0||previous.length>0)&&<p>{ranking.currentGames} 場分析有效｜{incomplete?'已載回範圍':'目前'} {entries.length} 個候選方向{savedCount>0&&`｜已下注 ${savedCount} 筆`}{previous.length>0&&`｜上次達標 ${previous.length} 個方向`}</p>}
+    {view==='order'?[...groups.values()].map((gameRows,index)=>{
+      const game=gameRows[0].game;
+      return <section className="soccerOrderGame" key={game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{matchTitle(game)}</strong></div><time dateTime={game.startTime}>{time(game.startTime)}（台灣）</time></header>{gameRows.map(renderRow)}</section>;
+    }):rows.map(renderRow)}
     {readProgress?.total===0&&<p>目前範圍沒有未開賽場次。</p>}
     {!incomplete&&readProgress?.total!==0&&!entries.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R 及目前盤口核對的未下注方向。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
     {previous.length>0&&<section aria-label="上次分析｜盤口待更新">

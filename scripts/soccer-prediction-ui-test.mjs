@@ -281,7 +281,7 @@ const recordContext = vm.createContext({React:recordReact, Date, createContext:R
 vm.runInContext(recordCode.code, recordContext);
 const recordLedger = vm.runInContext('Ledger', recordContext);
 let stateIndex = 0, rankingView = 'ranking';
-const rankingContext = vm.createContext({ React, Date, useSoccerRecordLedger:()=>ledger, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel,
+const rankingContext = vm.createContext({ React, Date, useSoccerRecordLedger:()=>ledger, SoccerSavedDirection:recordContext.SoccerSavedDirection, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel,
   useState: initial => [stateIndex++ === 0 ? rankingView : initial, () => {}],
   SoccerRecordButtonGroup:({children})=>children, SoccerRecordButton: props => React.createElement(recordLedger.Provider,
     {value:ledger}, React.createElement(recordContext.SoccerRecordButton, props)) });
@@ -442,7 +442,11 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
       ledger.records = [{...record,line:'2-50',water:.8}];
       const occupiedHistory = renderHistory(state,clock);
       assert.doesNotMatch(occupiedHistory,/data-soccer-history-key=/,'a recorded side never reappears as a historical candidate');
-      assert.equal(recordButtons.length,0);
+      assert.match(occupiedHistory,/data-soccer-receipt="saved-bet"/);
+      assert.match(occupiedHistory,/已下注 ✓/);
+      assert.match(occupiedHistory,/原盤 2-50｜水位 0.8/);
+      assert.doesNotMatch(occupiedHistory,/高分推薦|紀錄實際下注/);
+      assert.equal(clickRecord().body.action,'cancel');
       ledger.records = [{...record,status:'CANCELLED'}];
       assert.match(renderHistory(state,clock),/重新紀錄下注/);
       const transition = clickRecord();
