@@ -7,6 +7,7 @@ import { canonicalReaderPayload } from '../reader/parser.js';
 import { resolveNbaReaderTeam } from '../lib/nba/reader-teams.js';
 import { normalizeNbaReaderPayload, nbaReaderPublicView, assertNbaReaderMonotonic } from '../lib/nba/reader.js';
 import { loadNbaReaderSnapshot, storeNbaReaderSnapshot } from '../lib/nba/reader-store.js';
+import { fractionFor, parseCreditLine } from '../lib/nba/analysis-core/credit-total.js';
 import { LEAGUE_IDS } from '../lib/leagues.js';
 import { createReaderToken } from '../lib/reader-auth-v2.js';
 import { createSessionToken } from '../lib/security.js';
@@ -108,6 +109,21 @@ try {
     assert.equal(row.firstHalfTotal.line, '110-20'); assert.equal(snapshot.marketCount, 4);
     assert.equal(Object.hasOwn(row, 'first5Runline'), false); assert.equal(Object.hasOwn(row, 'first5Total'), false);
     rejects(payload({ games: [game({ first5Runline: null })] }), 'NBA_READER_PERIOD_INVALID');
+  });
+  await test('Spurs giving nine preserves distinct 9-25 and 9.5 contracts for Memphis', () => {
+    const fullRunline = { lineSide: 'away', awayWater: 0.95, homeWater: 0.95 };
+    function spreadPayload(rawLine, submittedLine) {
+      return payload({ games: [game({ awayCode: 'SAS', homeCode: 'MEM', boardTime: '10:30',
+        fullRunline: { ...fullRunline, line: submittedLine, rawRows: [`${rawLine} 0.950`, '0.950'] } })] });
+    }
+    for (const [line, otherLine, homeFraction] of [['9-25', '9.5', 0.25], ['9.5', '9-25', 1]]) {
+      const spread = normalize(spreadPayload(line, line)).games[0].fullRunline;
+      assert.deepEqual(spread, { ...fullRunline, line });
+      const contract = parseCreditLine(spread.line, 'spread');
+      assert.equal(fractionFor(9, contract, false), homeFraction, 'Memphis receives the spread and loses by nine');
+      assert.equal(fractionFor(9, contract, true), -homeFraction, 'San Antonio gives the spread and wins by nine');
+      rejects(spreadPayload(line, otherLine), 'NBA_READER_MARKET_EVIDENCE_MISMATCH');
+    }
   });
   await test('older Reader uploads cannot bind another market’s source rows to an NBA spread', async () => {
     for (const key of ['fullRunline', 'firstHalfRunline']) {

@@ -81,8 +81,7 @@ const compiled = await transform(readFileSync(new URL('../app/nba/shadow-ranking
  jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'automatic'}},target:'es2022'},
 });
 let uiView='ranking',uiFilter='all',uiHook=0;
-const recordedPositions = new Set();
-const uiLedger = { status: 'ready', isCandidateAvailable: entry => !recordedPositions.has(entry.stableKey) };
+const uiLedger = { status: 'ready', records: [] };
 const sandbox={exports:{},Intl,Date,require(id){
  if(id==='react') return {useState:()=>[uiHook++===0?uiView:uiFilter,()=>{}]};
  if(id==='react/jsx-runtime')return {jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})};
@@ -142,14 +141,45 @@ const staleOrderUi=render([row],now+180001);
 assert.equal(staleOrderUi.filter(n=>n?.props?.['data-nba-rank-key']).length,buildNbaShadowOrder(previous.entries).flatMap(group=>group.entries).length);
 const qualifiedKeys = buildNbaShadowOrder(all.entries).flatMap(group => group.entries.map(entry => entry.stableKey));
 assert.ok(qualifiedKeys.length > 0);
-recordedPositions.add(qualifiedKeys[0]);
-for (const at of [now, now + 180001]) {
- const visibleKeys = render([row], at).map(node => node?.props?.['data-nba-rank-key']).filter(Boolean);
- assert.deepEqual(visibleKeys, qualifiedKeys.slice(1), 'only the recorded direction leaves the current and previous candidate orders');
+const recordedEntry = all.entries.find(entry => entry.stableKey === qualifiedKeys[0]);
+const record = {date, id:'record-1', gameId:row.game.id, marketKey:recordedEntry.marketKey, side:recordedEntry.side,
+  away:'客隊',home:'主隊',line:recordedEntry.line,water:recordedEntry.water,lineSide:recordedEntry.lineSide,status:'OPEN',stake:10000};
+for (const records of [[], [record], [{...record,status:'CANCELLED'}], [record]]) {
+  uiLedger.records = records;
+  for (const at of [now, now + 180001]) {
+    const visibleKeys = render([row], at).map(node => node?.props?.['data-nba-rank-key']).filter(Boolean);
+    assert.deepEqual(visibleKeys, qualifiedKeys, 'saving, cancelling and restoring leave both candidate orders intact');
+    assert.ok(!render([row],at).includes('已下注方向'), 'a saved direction already in its group is never duplicated');
+  }
 }
-uiView = 'ranking';
-assert.ok(render([row], now).some(node => node?.props?.['data-nba-rank-key'] === qualifiedKeys[0]), 'the saved direction remains inspectable in all directions');
-uiView = 'order';
+const excludedRow={...row,result:null};
+uiLedger.records=[record,{...record,id:'other-date',date:'2030-01-01'},{...record,id:'other-game',gameId:'nba:espn:game:99999999'}];
+for (const view of ['ranking','order']) {
+  uiView=view;
+  const shown=render([excludedRow],now);
+  assert.ok(shown.includes('已下注方向'), 'a ledger reload restores the saved ticket even before results');
+  const tickets=shown.filter(node=>node?.type==='BetRecordButton');
+  assert.equal(tickets.length,1);
+  assert.equal(tickets[0].props.entry.game.id,record.gameId);
+  assert.equal(tickets[0].props.entry.marketKey,record.marketKey);
+  assert.equal(tickets[0].props.entry.side,record.side);
+  assert.equal(tickets[0].props.allowNew,false);
+  assert.equal(render([excludedRow],Date.parse(row.game.startTime)).filter(node=>node?.type==='BetRecordButton').length,0);
+  uiFilter=record.marketKey.includes('Runline')?'fullTotal':'fullRunline';
+  assert.ok(!render([excludedRow],now).includes('已下注方向'),'different market/period is kept separate');
+  uiFilter='all';
+}
+uiView='order';
+const belowGate=all.entries.find(entry=>!qualifiedKeys.includes(entry.stableKey));
+assert.ok(belowGate);
+uiLedger.records=[{...record,marketKey:belowGate.marketKey,side:belowGate.side}];
+const belowUi=render([row],now);
+assert.ok(belowUi.includes('已下注方向'));
+assert.deepEqual(belowUi.map(node=>node?.props?.['data-nba-rank-key']).filter(Boolean),qualifiedKeys,
+  'saved tickets do not change score thresholds or candidate numbering');
+uiLedger.records=[{...uiLedger.records[0],status:'CANCELLED'}];
+assert.ok(!render([row],now).includes('已下注方向'));
+uiLedger.records=[];
 console.log('NBA ranking UI PASS: accepted stale results and record controls stay visible with original-price warning; fresh results are not duplicated and candidate gates remain intact');
 
 // Header-only display fixtures: legacy and composite opening results share the

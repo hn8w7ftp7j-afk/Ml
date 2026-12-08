@@ -189,7 +189,7 @@ const rankingCompiled = await transform(rankingSource.replace(/^import .*;\n/gm,
 });
 let rankingView = 'ranking';
 const rankingScope = { React, NBA_TEAM_LABELS, buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder,
-  useNbaBetLedger: () => ({ status: 'ready', isCandidateAvailable: () => true }),
+  useNbaBetLedger: () => ({ status: 'ready', records: [] }),
   NBA_RANK_MARKETS, isNbaOpeningModelVersion,
   NbaBetRecordButton: props => props.readOnly
     ? React.createElement('span', { 'data-test': 'record-lookup', 'data-game': props.entry.game.id })

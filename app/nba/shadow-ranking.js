@@ -37,12 +37,23 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
   const ranking = buildNbaShadowRanking(displayRows, date, now, filter);
   const previous = buildNbaPreviousRanking(displayRows, date, now, filter);
   const hasOpening = rows.some(row => isNbaOpeningModelVersion(row.result?.modelVersion));
-  const groups = buildNbaShadowOrder(ranking.entries.filter(ledger.isCandidateAvailable));
-  const previousGroups = buildNbaShadowOrder(previous.entries.filter(ledger.isCandidateAvailable));
+  const groups = buildNbaShadowOrder(ranking.entries);
+  const previousGroups = buildNbaShadowOrder(previous.entries);
   const visibleDirections = view === 'order' ? groups.reduce((count, group) => count + group.entries.length, 0) : ranking.entries.length;
   const unverified = row => row.readOnly === true || row.scheduleVerified === false;
   const hasReadOnlyRows = readOnly || rows.some(unverified);
   const entryReadOnly = entry => readOnly || rows.some(row => row.game.id === entry.game.id && unverified(row));
+  const shownEntries = view === 'order'
+    ? [...groups, ...previousGroups].flatMap(group => group.entries)
+    : [...ranking.entries, ...previous.entries];
+  const shown = new Set(shownEntries.map(entry => entry.stableKey));
+  const upcoming = new Map(displayRows.filter(({game}) => game.league === 'NBA' && !game.completed
+    && (!game.status || game.status === 'scheduled') && Date.parse(game.startTime) > now).map(row => [row.game.id, row]));
+  // A recorded direction can lose its score or its market after a refresh.
+  // Its original ticket stays visible separately from qualified model entries.
+  const savedOnly = ledger.records.filter(record => record.date === date && record.status !== 'CANCELLED'
+    && (filter === 'all' || record.marketKey === filter) && upcoming.has(record.gameId)
+    && !shown.has(`${record.gameId}:${record.marketKey}:${record.side}`));
   const renderEntry = (entry, index) => {
     const locked = entryReadOnly(entry);
     return <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
@@ -80,9 +91,16 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         {group.entries.map(renderEntry)}
       </div>)}
     </section>}
-    {view === 'order' && !groups.length && !previousGroups.length && <div className="emptySmall">{ledger.status === 'ready' ? '目前沒有符合門檻的未下注方向。' : '下注紀錄尚未同步，候選順序待確認。'}</div>}
+    {savedOnly.length > 0 && <section aria-label="已下注方向"><h3>已下注方向</h3>{savedOnly.map(record => {
+      const row = upcoming.get(record.gameId), entry = {game:row.game,marketKey:record.marketKey,side:record.side};
+      return <div className="nbaArchivedRecord" key={record.id}>
+        <strong>{record.away}（客）@ {record.home}（主）</strong>
+        <NbaBetRecordButton entry={entry} allowNew={false} readOnly={unverified(row)}/>
+      </div>;
+    })}</section>}
+    {view === 'order' && !groups.length && !previousGroups.length && !savedOnly.length && <div className="emptySmall">目前沒有符合門檻的方向。</div>}
     {view === 'order' && <details className="rankingDetails"><summary>順序說明</summary><p>依開賽時間排列；同場依全場讓分、全場大小、上半讓分、上半大小排序，同市場按分數排序。場次編號與方向序號分開顯示。</p></details>}
-    {!ranking.entries.length && !previous.entries.length && <div className="emptySmall">{filter === 'all' ? '尚無目前盤口的分析結果。' : '此盤口尚無有效分析結果。'}</div>}
+    {!ranking.entries.length && !previous.entries.length && !savedOnly.length && <div className="emptySmall">{filter === 'all' ? '尚無目前盤口的分析結果。' : '此盤口尚無有效分析結果。'}</div>}
     <details className="rankingDetails"><summary>排序說明</summary>{hasOpening && <p>開季跨季模型的 R 為至少兩個較早例行賽球季的壓力淨額與 W 的最小值；此模型候選門檻為 S ≥ 7.2。既有模型保留各自的原有規則。</p>}<p>全部方向保留大小分與讓分雙邊，包括淨額為負的方向；候選順序僅列通過各模型分數門檻且 W、R 均大於 0 的方向。沿用固定 S 公式，全部方向按 S、W、R 排序。W 是目前模型淨額；R 為各模型的歷史壓力淨額與 W 的最小值，樣本期間與最低樣本數詳見各場分析明細。R 不是統計信賴下限，NBA 評分仍屬影子估計。</p><p>勝率與淨額是模型估計，尚未證實實際下注獲利；每 100 元淨額含 1.5% 退水。</p></details>
   </section>;
 }
