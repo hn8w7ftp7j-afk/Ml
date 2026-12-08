@@ -55,7 +55,7 @@ const count=async()=>(await db.query('SELECT count(*)::int AS n FROM sports_socc
 try{
  Date.now=()=>now;delete process.env.DATABASE_V2_URL;process.env.DATABASE_URL='postgres://fixture.invalid/analysis';process.env.APP_PASSWORD='fixture-soccer';process.env.SESSION_SECRET='fixture-soccer-session';
  let calls=0;globalThis.fetch=async url=>{calls++;assert.match(String(url),/^https:\/\/site.api.espn.com\/apis\/site\/v2\/sports\/soccer\/eng.1\/(?:summary\?event=401878769|scoreboard\?dates=202610(?:17|18|19))$/);if(String(url).includes('summary'))return Response.json(p);return Response.json({leagues:[p.header.league],events:[{...p.header,date:p.header.competitions[0].date,status:p.header.competitions[0].status}]});};
- const {POST,GET}=await import('../app/api/soccer/analysis/route.js'),{createSessionToken}=await import('../lib/security.js'),{listSoccerAnalysis,saveSoccerAnalysis,readVerifiedSoccerSave}=await import('../lib/soccer/analysis-store.js');
+ const {POST,GET}=await import('../app/api/soccer/analysis/route.js'),{createSessionToken}=await import('../lib/security.js'),{listSoccerAnalysis,listSoccerAnalysisHistorySummaries,saveSoccerAnalysis,readVerifiedSoccerSave}=await import('../lib/soccer/analysis-store.js');
  const token=await createSessionToken(),body={league:'epl',date:game.date,eventId:game.sourceId};
  const request=(b=body,headers={})=>new Request('https://fixture.invalid/api/soccer/analysis',{method:'POST',headers:{cookie:`mlb_session=${token}`,'Content-Type':'application/json',Origin:'https://fixture.invalid',...headers},body:JSON.stringify(b)});
  assert.equal((await POST(request(body,{cookie:''}))).status,401);assert.equal((await POST(request(body,{Origin:'https://evil.invalid'}))).status,403);assert.equal(calls,0);
@@ -68,6 +68,30 @@ try{
  const historyRequest=(query='league=epl&date=2026-10-18&eventId=401878769',auth=true)=>new Request('https://fixture.invalid/api/soccer/analysis?'+query,{headers:auth?{cookie:`mlb_session=${token}`}:{}});
  assert.equal((await GET(historyRequest(undefined,false))).status,401);assert.equal((await GET(historyRequest('league=NHL&date=2026-10-18&eventId=1'))).status,400);
  const saved=await (await GET(historyRequest())).json();assert.equal(saved.versions.length,await count());assert.ok(saved.versions.every(v=>v.persisted));assert.equal(saved.runs[0].analysisStatus,'COMPLETED');assert.equal((await (await GET(historyRequest('league=ucl&date=2026-10-18&eventId=401878769'))).json()).versions.length,0);
+ const historyQuery=new URL(historyRequest().url).searchParams;
+ historyQuery.set('view','history-summary');
+ assert.equal((await GET(historyRequest(historyQuery.toString(),false))).status,401);
+ const summaryResponse=await GET(historyRequest(historyQuery.toString())),summary=await summaryResponse.json();
+ assert.equal(summaryResponse.status,200,JSON.stringify(summary));assert.equal(summaryResponse.headers.get('cache-control'),'no-store');
+ assert.deepEqual(Object.keys(summary).sort(),['ok','view','league','date','gameId','versions','runs'].sort());
+ assert.equal(summary.view,'history-summary');assert.deepEqual(summary.runs,saved.runs);
+ assert.deepEqual(summary.versions.map(v=>v.revision),saved.versions.map(v=>v.revision));
+ for(const [i,v] of summary.versions.entries()){
+   const original=saved.versions[i];assert.equal(v.gameId,original.gameId);assert.equal(v.league,original.league);
+   assert.equal(v.date,original.date);assert.equal(v.observedAt,original.observedAt);assert.equal(v.executable,false);
+   assert.equal(v.prediction?.outcomes?.home,original.prediction?.outcomes?.home);
+   assert.equal(v.readerEvidence?.observedAt??null,original.readerEvidence?.observedAt??null);
+   for(const key of ['evidence','directions','currentResearch','publishedCurrent','historicalPrediction'])assert.ok(!Object.hasOwn(v,key));
+ }
+ const bytes=value=>Buffer.byteLength(JSON.stringify(value));
+ assert.ok(bytes(summary)<bytes(saved)/5,'the drawer sends only its displayed history');
+ console.log(`Scoped history API fixture: ${saved.versions.length} versions, ${bytes(saved)} full bytes, ${bytes(summary)} summary bytes`);
+ for(const key of ['revision='+ 'b'.repeat(64),'view=head','unexpected=1'])
+   assert.equal((await GET(historyRequest(historyQuery+'&'+key))).status,400);
+ historyQuery.set('league','ucl');
+ assert.deepEqual((await(await GET(historyRequest(historyQuery.toString()))).json()).versions,[]);
+ historyQuery.set('league','epl');historyQuery.set('date','2026-10-19');
+ assert.deepEqual((await(await GET(historyRequest(historyQuery.toString()))).json()).versions,[]);
  const failedRuns=(await db.query("SELECT analysis_status,selection_result FROM sports_soccer_analysis_events_v2 WHERE analysis_status='INSUFFICIENT_DATA'")).rows;assert.equal(failedRuns.length,1);assert.equal(failedRuns[0].selection_result,null);
  assert.ok((await db.query('SELECT * FROM sports_soccer_cohort_v2')).rows.length>0,'entire observed schedule is retained, including unselected games');
  // Verify post-commit readback against the submitted input on fresh writes and
@@ -147,6 +171,51 @@ try{
    assert.deepEqual(await listSoccerAnalysis('epl',rescheduled,day,{limit}),
      old.rows.map(row=>({...row.payload,persisted:true,revision:row.analysis_hash})));
  }
+ // The drawer must verify the same originals as full history even when one
+ // revision alone is too large for a single HTTP body. Split UTF-8 safely.
+ const summaryGame='soccer:epl:881233',originals=[];
+ const addHistory=async(payload,revision=soccerForwardAnalysisRevision(payload))=>{
+   await db.query('INSERT INTO sports_soccer_analysis_v1(league,game_id,analysis_hash,observed_at,payload) VALUES($1,$2,$3,$4,$5::jsonb)',
+     [payload.league,payload.gameId,revision,payload.observedAt,JSON.stringify(payload)]);
+ };
+ for(let i=0;i<6;i++){
+   const payload={league:'epl',gameId:summaryGame,date:i===3?dayB:dayA,executable:false,
+     observedAt:new Date(now+Math.floor(i/2)*1000).toISOString(),status:i===0?'POSTSTART_AUDIT':'RESEARCH_ONLY',
+     analysisStatus:'COMPLETED',readerEvidence:{observedAt:i%2?null:at},prediction:i%2?null:{outcomes:{home:.4,draw:.35,away:.25}},
+     unrendered:i===5?'賽😀'.repeat(670000):'input-'+i};
+   await addHistory(payload);originals.push(payload);
+ }
+ const rawHistoryTransport=globalThis.__SOCCER_TEST_SQL,chunkSizes=[];
+ globalThis.__SOCCER_TEST_SQL=async(...args)=>{
+   const result=await rawHistoryTransport(...args);
+   for(const rows of result)for(const row of rows){
+     assert.ok(row.payload==null,'drawer key lookup or chunk must never return the whole payload');
+     if(row.part!==undefined)chunkSizes.push(Buffer.from(row.part,'base64').length);
+   }
+   return result;
+ };
+ let summaries;try{summaries=await listSoccerAnalysisHistorySummaries('epl',summaryGame,dayA);}
+ finally{globalThis.__SOCCER_TEST_SQL=rawHistoryTransport;}
+ const expected=originals.filter(p=>p.date===dayA).map(payload=>({...payload,revision:soccerForwardAnalysisRevision(payload)}))
+   .sort((a,b)=>b.observedAt.localeCompare(a.observedAt)||b.revision.localeCompare(a.revision));
+ assert.deepEqual(summaries,expected.map(({league,gameId,date,revision,status,executable,analysisStatus,observedAt,readerEvidence,prediction})=>
+   ({league,gameId,date,revision,persisted:true,executable,status,analysisStatus,observedAt,readerEvidence,prediction})));
+ assert.ok(chunkSizes.length>summaries.length&&Math.max(...chunkSizes)<=2*1024*1024);
+ assert.ok(Buffer.byteLength(JSON.stringify(summaries))<4096);
+ assert.deepEqual(await listSoccerAnalysisHistorySummaries('epl',summaryGame,'2030-01-01'),[]);
+ await assert.rejects(()=>listSoccerAnalysisHistorySummaries('ucl',summaryGame,dayA),/SCOPE_INVALID/);
+ const legacy={...originals[0],date:dayB,observedAt:new Date(now+3900).toISOString(),prediction:{outcomes:{home:0,draw:null}}};
+ await addHistory(legacy);
+ assert.deepEqual((await listSoccerAnalysisHistorySummaries('epl',summaryGame,dayB,{limit:1}))[0].prediction,
+   {outcomes:{home:0,draw:null,away:null}});
+ const outOfRange={...legacy,observedAt:new Date(now+3950).toISOString(),prediction:{outcomes:{home:1.3}}};
+ await addHistory(outOfRange);
+ await assert.rejects(()=>listSoccerAnalysisHistorySummaries('epl',summaryGame,dayB,{limit:1}),/HISTORY_CORRUPTED/);
+ const unsafe={...originals[0],date:dayB,observedAt:new Date(now+4000).toISOString(),executable:true};
+ await addHistory(unsafe);await assert.rejects(()=>listSoccerAnalysisHistorySummaries('epl',summaryGame,dayB,{limit:1}),/HISTORY_CORRUPTED/);
+ const original={...originals[5],observedAt:new Date(now+5000).toISOString()};
+ await addHistory({...original,unrendered:original.unrendered+'X'},soccerForwardAnalysisRevision(original));
+ await assert.rejects(()=>listSoccerAnalysisHistorySummaries('epl',summaryGame,dayA,{limit:1}),/HISTORY_CORRUPTED/);
  const corrupt={league:'epl',gameId:rescheduled,date:dayA,observedAt:new Date(now+5000).toISOString()};
  await db.query(`INSERT INTO sports_soccer_analysis_v1(league,game_id,analysis_hash,observed_at,payload)
    VALUES('epl',$1,$2,$3,$4)`,[rescheduled,'f'.repeat(64),corrupt.observedAt,JSON.stringify(corrupt)]);

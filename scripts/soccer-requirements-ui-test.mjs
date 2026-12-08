@@ -151,16 +151,52 @@ const runs=[
   {analysisRunId:'insufficient',startedAt:at,analysisStatus:'INSUFFICIENT_DATA',qaFlag:'BLOCKED',selectionResult:null,reasons:['SCORE_MODEL_UNAVAILABLE']},
 ];
 const children=v=>Array.isArray(v)?v.flatMap(children):v&&typeof v==='object'?[v,...children(v.props?.children)]:[];
+const readHistory=(history,row)=>children(history.panel(row)).find(node=>node.type==='button'&&node.props.children==='讀取最近紀錄').props.onClick();
+const sameGame=games[0],versionSummary={gameId:sameGame.id,league:sameGame.league,date:sameGame.date,revision:'b'.repeat(64),
+  persisted:true,executable:false,observedAt:at,status:'RESEARCH_ONLY',analysisStatus:'COMPLETED',
+  readerEvidence:{observedAt:at},prediction:{outcomes:{home:.4,draw:.35,away:.25}}};
+const summaryBody=(row,versions)=>({ok:true,view:'history-summary',gameId:row.id,league:row.league,date:row.date,versions});
 for(const includeRuns of [true,false]){
-  const historyBody={ok:true,gameId:games[0].id,league:'epl',date:games[0].date,versions:[],...(includeRuns?{runs}:{})};
-  const history=harness(async()=>Response.json(historyBody));
-  history.provider();
-  const button=children(history.panel(games[0])).find(node=>node.type==='button'&&node.props.children==='讀取最近紀錄');
-  await button.props.onClick();
+  const historyBody={...summaryBody(sameGame,[versionSummary]),...(includeRuns?{runs}:{})};
+  const history=harness(async(url,options)=>{
+    const query=new URL(url,'https://fixture.invalid').searchParams;
+    assert.deepEqual(Object.fromEntries(query),{league:sameGame.league,date:sameGame.date,eventId:sameGame.sourceId,view:'history-summary'});
+    assert.equal(options.cache,'no-store');
+    return Response.json(historyBody);
+  });
+  history.provider();await readHistory(history,sameGame);
   assert.equal(history.state[3].error,'');assert.equal(history.state[3].runs.length,includeRuns?3:0);
-  const markup=renderToStaticMarkup(history.panel(games[0]));
+  const markup=renderToStaticMarkup(history.panel(sameGame));
+  assert.match(markup,/主 40.0%／和 35.0%／客 25.0%/);assert.match(markup,/賽前研究/);
   if(includeRuns){assert.match(markup,/最近分析嘗試/);assert.match(markup,/分析：處理中/);assert.match(markup,/分析：失敗/);assert.match(markup,/分析：資料不足/);assert.match(markup,/資料來源讀取逾時/);assert.doesNotMatch(markup,/篩選：研究中/);}
 }
+{
+  const partial={...versionSummary,prediction:{outcomes:{home:0,draw:null,away:.25}}};
+  const h=harness(async()=>Response.json(summaryBody(sameGame,[partial])));h.provider();
+  await readHistory(h,sameGame);
+  assert.match(renderToStaticMarkup(h.panel(sameGame)),/主 0.0%／和 —／客 25.0%/);
+}
+for(const body of [
+  {...summaryBody(sameGame,[]),view:'head'}, {...summaryBody(sameGame,[]),league:'ucl'},
+  {...summaryBody(sameGame,[]),date:'2000-01-01'}, {...summaryBody(sameGame,[]),runs:[{}]},
+  ...[{gameId:'soccer:epl:9'}, {league:'ucl'}, {date:'2000-01-01'}, {persisted:false}, {executable:true},
+    {revision:'invalid'}, {observedAt:'bad'}, {prediction:{outcomes:{home:'0',draw:.35,away:.25}}}, {prediction:{outcomes:{home:.4,draw:.35,away:2}}}].map(
+    patch=>summaryBody(sameGame,[{...versionSummary,...patch}])),
+]){
+  const history=harness(async()=>Response.json(body));history.provider();await readHistory(history,sameGame);
+  assert.equal(history.state[3].loaded,false);assert.match(history.state[3].error,/暫時無法讀取/);
+}
+{
+  const later={...sameGame,date:'2026-10-26'},calls=[];
+  const h=harness(()=>new Promise(resolve=>calls.push(resolve)));h.provider();
+  const first=readHistory(h,sameGame),second=readHistory(h,later);
+  calls[1](Response.json(summaryBody(later,[{...versionSummary,date:later.date,readerEvidence:null,prediction:null}])));await second;
+  calls[0](Response.json(summaryBody(sameGame,[versionSummary])));await first;
+  assert.equal(h.state[3].versions[0].date,later.date);
+  assert.match(renderToStaticMarkup(h.panel(later)),/無已配對原盤/);
+  assert.doesNotMatch(renderToStaticMarkup(h.panel(sameGame)),/賽前研究/);
+}
+console.log('PASS saved-history drawer: scoped summary-only GET, legacy optional fields, mixed scope and stale responses');
 
 const {SOCCER_REQUIREMENTS_VERSION,SOCCER_REQUIREMENT_LAYERS,SOCCER_REQUIREMENTS_GATES}=await import('../lib/soccer/requirements.js');
 const specification=fs.readFileSync('app/soccer/specification/page.js','utf8').replace(/^import .*?;\n/gm,'').replace('export const metadata','const metadata').replace('export default function','function');
