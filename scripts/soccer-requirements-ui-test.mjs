@@ -86,8 +86,10 @@ function harness(fetch){
     useState:initial=>{const i=si++;if(!(i in state))state[i]=initial;return[state[i],v=>{state[i]=typeof v==='function'?v(state[i]):v;}];},
     useRef:initial=>refs[ri++]||(refs[ri-1]={current:initial}),useEffect:()=>{}});
   vm.runInContext(realComponentCode,ctx);
- vm.runInContext(code,ctx);ctx.provider=()=>{si=0;ri=0;return ctx.SoccerAnalysisProvider({games,children:[]});};
-  return{state,provider:ctx.provider,panel:game=>{si=3;return ctx.SoccerAnalysisPanel({game});}};
+ vm.runInContext(code,ctx);
+  let providerRefCount=0;
+  ctx.provider=()=>{si=0;ri=0;const provider=ctx.SoccerAnalysisProvider({games,children:[]});providerRefCount=ri;return provider;};
+  return{state,provider:ctx.provider,panel:(game,slot=0)=>{si=3+slot;ri=providerRefCount+slot;return ctx.SoccerAnalysisPanel({game});}};
 }
 for(const analysisStatus of ['FAILED','INSUFFICIENT_DATA']){
   const h=harness(async()=>Response.json({ok:false,error:'資料來源暫時無法核對',analysisStatus,selectionResult:null,qaFlag:'BLOCKED',analysisRunId:'failed-run'},{status:503}));
@@ -151,52 +153,106 @@ const runs=[
   {analysisRunId:'insufficient',startedAt:at,analysisStatus:'INSUFFICIENT_DATA',qaFlag:'BLOCKED',selectionResult:null,reasons:['SCORE_MODEL_UNAVAILABLE']},
 ];
 const children=v=>Array.isArray(v)?v.flatMap(children):v&&typeof v==='object'?[v,...children(v.props?.children)]:[];
-const readHistory=(history,row)=>children(history.panel(row)).find(node=>node.type==='button'&&node.props.children==='讀取最近紀錄').props.onClick();
+const readHistory=(h,row,slot=0)=>{
+  const button=children(h.panel(row,slot)).find(node=>node.type==='button'&&['讀取最近紀錄','重試未載入版本'].includes(node.props.children));
+  return button.props.onClick();
+};
 const sameGame=games[0],versionSummary={gameId:sameGame.id,league:sameGame.league,date:sameGame.date,revision:'b'.repeat(64),
   persisted:true,executable:false,observedAt:at,status:'RESEARCH_ONLY',analysisStatus:'COMPLETED',
   readerEvidence:{observedAt:at},prediction:{outcomes:{home:.4,draw:.35,away:.25}}};
-const summaryBody=(row,versions)=>({ok:true,view:'history-summary',gameId:row.id,league:row.league,date:row.date,versions});
+const indexBody=(row,entries)=>({ok:true,view:'history-index',gameId:row.id,league:row.league,date:row.date,entries});
+const itemBody=(row,version)=>({ok:true,view:'history-version',gameId:row.id,league:row.league,date:row.date,version});
+const inline=version=>({revision:version.revision,version});
+const flushHistory=()=>new Promise(resolve=>setImmediate(resolve));
+const indexed=inline(versionSummary);
 for(const includeRuns of [true,false]){
-  const historyBody={...summaryBody(sameGame,[versionSummary]),...(includeRuns?{runs}:{})};
+  const historyBody={...indexBody(sameGame,[indexed]),...(includeRuns?{runs}:{})},calls=[];
   const history=harness(async(url,options)=>{
     const query=new URL(url,'https://fixture.invalid').searchParams;
-    assert.deepEqual(Object.fromEntries(query),{league:sameGame.league,date:sameGame.date,eventId:sameGame.sourceId,view:'history-summary'});
+    calls.push(query.get('view'));
+    assert.deepEqual(Object.fromEntries(query),{league:sameGame.league,date:sameGame.date,eventId:sameGame.sourceId,view:'history-index'});
     assert.equal(options.cache,'no-store');
     return Response.json(historyBody);
   });
   history.provider();await readHistory(history,sameGame);
+  assert.deepEqual(calls,['history-index'],'verified native entries need no revision requests');
   assert.equal(history.state[3].error,'');assert.equal(history.state[3].runs.length,includeRuns?3:0);
   const markup=renderToStaticMarkup(history.panel(sameGame));
   assert.match(markup,/主 40.0%／和 35.0%／客 25.0%/);assert.match(markup,/賽前研究/);
   if(includeRuns){assert.match(markup,/最近分析嘗試/);assert.match(markup,/分析：處理中/);assert.match(markup,/分析：失敗/);assert.match(markup,/分析：資料不足/);assert.match(markup,/資料來源讀取逾時/);assert.doesNotMatch(markup,/篩選：研究中/);}
 }
-{
-  const partial={...versionSummary,prediction:{outcomes:{home:0,draw:null,away:.25}}};
-  const h=harness(async()=>Response.json(summaryBody(sameGame,[partial])));h.provider();
-  await readHistory(h,sameGame);
-  assert.match(renderToStaticMarkup(h.panel(sameGame)),/主 0.0%／和 —／客 25.0%/);
-}
 for(const body of [
-  {...summaryBody(sameGame,[]),view:'head'}, {...summaryBody(sameGame,[]),league:'ucl'},
-  {...summaryBody(sameGame,[]),date:'2000-01-01'}, {...summaryBody(sameGame,[]),runs:[{}]},
+  {...indexBody(sameGame,[]),view:'head'}, {...indexBody(sameGame,[]),league:'ucl'},
+  {...indexBody(sameGame,[]),date:'2000-01-01'}, {...indexBody(sameGame,[]),runs:[{}]},indexBody(sameGame,[indexed,indexed]),
   ...[{gameId:'soccer:epl:9'}, {league:'ucl'}, {date:'2000-01-01'}, {persisted:false}, {executable:true},
     {revision:'invalid'}, {observedAt:'bad'}, {prediction:{outcomes:{home:'0',draw:.35,away:.25}}}, {prediction:{outcomes:{home:.4,draw:.35,away:2}}}].map(
-    patch=>summaryBody(sameGame,[{...versionSummary,...patch}])),
+    patch=>indexBody(sameGame,[{revision:indexed.revision,version:{...versionSummary,...patch}}])),
 ]){
   const history=harness(async()=>Response.json(body));history.provider();await readHistory(history,sameGame);
   assert.equal(history.state[3].loaded,false);assert.match(history.state[3].error,/暫時無法讀取/);
 }
 {
+  const versions=['a','b','c','d'].map((letter,i)=>({...versionSummary,revision:letter.repeat(64),
+    prediction:{outcomes:{home:i/10,draw:null,away:.25}}}));
+  const calls=[];
+  const h=harness((url,options)=>new Promise(resolve=>calls.push({
+    query:Object.fromEntries(new URL(url,'https://fixture.invalid').searchParams),options,respond:body=>resolve(Response.json(body))})));
+  const markup=()=>renderToStaticMarkup(h.panel(sameGame));
+  h.provider();const first=readHistory(h,sameGame);
+  calls[0].respond({...indexBody(sameGame,versions.map((v,i)=>({revision:v.revision,version:i===1?v:null}))),runs});
+  await flushHistory();
+  assert.match(markup(),/最近分析嘗試/);assert.match(markup(),/分析：失敗/);assert.match(markup(),/已載入 1\/4 個版本/);
+  assert.match(markup(),/主 10.0%／和 —／客 25.0%/);
+  const revisions=()=>calls.map(call=>call.query.revision).filter(Boolean);
+  assert.deepEqual(revisions(),[versions[0].revision]);
+  calls[1].respond(itemBody(sameGame,versions[2]));await flushHistory();
+  assert.deepEqual(revisions(),[versions[0].revision,versions[2].revision],'wrong pinned revision is rejected without blocking later rows');
+  calls[2].respond(itemBody(sameGame,versions[2]));await flushHistory();
+  assert.match(markup(),/已載入 2\/4 個版本/);
+  calls[3].respond(itemBody(sameGame,versions[3]));await first;
+  assert.match(markup(),/部分版本讀取失敗/);assert.match(markup(),/重試未載入版本/);assert.match(markup(),/已載入 3\/4 個版本/);
+  const retry=readHistory(h,sameGame);await flushHistory();
+  assert.equal(calls.length,5);assert.equal(calls[4].query.revision,versions[0].revision);
+  assert.equal(calls.filter(call=>call.query.view==='history-index').length,1,'retry keeps the original immutable index');
+  calls[4].respond(itemBody(sameGame,versions[0]));await retry;
+  const final=markup();
+  assert.doesNotMatch(final,/部分版本讀取失敗|重試未載入版本/);
+  const positions=versions.map((_,i)=>final.indexOf(`主 ${(i*10).toFixed(1)}%／和 —／客 25.0%`));
+  assert.ok(positions.every((position,i)=>position>=0&&(!i||position>positions[i-1])),'rendered revisions keep original index order after retry');
+  for(const call of calls.slice(1)){
+    assert.deepEqual(call.query,{league:sameGame.league,date:sameGame.date,eventId:sameGame.sourceId,view:'history-version',revision:call.query.revision});
+    assert.equal(call.options.cache,'no-store');
+  }
+}
+{
   const later={...sameGame,date:'2026-10-26'},calls=[];
-  const h=harness(()=>new Promise(resolve=>calls.push(resolve)));h.provider();
-  const first=readHistory(h,sameGame),second=readHistory(h,later);
-  calls[1](Response.json(summaryBody(later,[{...versionSummary,date:later.date,readerEvidence:null,prediction:null}])));await second;
-  calls[0](Response.json(summaryBody(sameGame,[versionSummary])));await first;
-  assert.equal(h.state[3].versions[0].date,later.date);
+  const h=harness((url,opts)=>new Promise(resolve=>calls.push({url,signal:opts.signal,respond:body=>resolve(Response.json(body))})));h.provider();
+  const first=readHistory(h,sameGame);
+  calls[0].respond({...indexBody(sameGame,[{revision:versionSummary.revision,version:null}]),runs});await flushHistory();
+  const second=readHistory(h,later);
+  const next={...versionSummary,date:later.date,readerEvidence:null,prediction:null};
+  calls[2].respond(indexBody(later,[inline(next)]));await second;
+  assert.equal(calls[1].signal.aborted,true,'superseded revision fetch is cancelled');
+  calls[1].respond(itemBody(sameGame,versionSummary));await first;
+  assert.equal(h.state[3].entries[0].version.date,later.date);assert.equal(h.state[3].runs.length,0);
   assert.match(renderToStaticMarkup(h.panel(later)),/無已配對原盤/);
   assert.doesNotMatch(renderToStaticMarkup(h.panel(sameGame)),/賽前研究/);
 }
-console.log('PASS saved-history drawer: scoped summary-only GET, legacy optional fields, mixed scope and stale responses');
+{
+  const rows=games.slice(0,3),pending=[];
+  const h=harness(async url=>{
+    const p=new URL(url,'https://fixture.invalid').searchParams;
+    const row=rows.find(value=>value.sourceId===p.get('eventId')),version={...versionSummary,gameId:row.id};
+    return p.get('view')==='history-index'?Response.json(indexBody(row,[{revision:version.revision,version:null}])):
+      new Promise(resolve=>pending.push(()=>resolve(Response.json(itemBody(row,version)))));
+  });h.provider();
+  const reads=rows.map((row,i)=>readHistory(h,row,i));await flushHistory();
+  assert.equal(pending.length,2,'three independent drawers share two revision read slots');
+  pending[1]();await flushHistory();assert.equal(pending.length,3);
+  pending[0]();pending[2]();await Promise.all(reads);
+  for(const [i,row] of rows.entries())assert.deepEqual(plain(h.state[3+i].entries.map(e=>e.version.gameId)),[row.id]);
+}
+console.log('PASS progressive history drawer: immediate runs and native summaries, scoped pinned revisions, globally bounded reads, isolated retries, stable order and zero/missing probabilities');
 
 const {SOCCER_REQUIREMENTS_VERSION,SOCCER_REQUIREMENT_LAYERS,SOCCER_REQUIREMENTS_GATES}=await import('../lib/soccer/requirements.js');
 const specification=fs.readFileSync('app/soccer/specification/page.js','utf8').replace(/^import .*?;\n/gm,'').replace('export const metadata','const metadata').replace('export default function','function');

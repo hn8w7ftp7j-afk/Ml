@@ -50,6 +50,34 @@ function savedPredictionHistory(body) {
   if (body.historicalPredictionReadFailed === true) return { historicalPredictionReadFailed: true };
   return { historicalPrediction: body.historicalPrediction || null, historicalPredictionReadFailed: false };
 }
+function validatedCurrentReplacement(body,game){
+  if(body.currentVersion==null)return null;
+  const d=body,status=d.currentResearch;
+  const replacement=soccerSavedAnalysisState(d,game,Date.now());
+  if(replacement)Object.assign(replacement,savedPredictionHistory(d));
+  const embedded=replacement?.data?.currentResearch,run=d.currentRun;
+  const receiptFields=['revision','analysisRunId','checkedAt','validUntil','publishedCurrent','reason','analysisStatus','selectionResult','formalScoringEnabled','executable'];
+  if(!replacement?.data||status.publishedCurrent!==true||status.reason!=='ACTIVE'||status.analysisStatus!=='COMPLETED'||status.selectionResult!=='RESEARCH_SHADOW'
+    ||!/^[a-f0-9]{64}$/.test(status.revision||'')||!/^[1-9]\d*$/.test(String(status.qualificationVersion||''))||!/^\d+$/.test(String(status.quoteGeneration??''))
+    ||replacement.data.analysisRunId!==status.analysisRunId||replacement.data.revision!==status.revision
+    ||String(replacement.data.qualificationVersion)!==String(status.qualificationVersion)
+    ||String(replacement.data.quoteGeneration)!==String(status.quoteGeneration)
+    ||run?.revision!==status.revision||run.analysisRunId!==status.analysisRunId||run.analysisStatus!=='COMPLETED'||run.publishedCurrent!==true
+    ||String(run.requestSeq)!==String(status.qualificationVersion)||String(run.quoteGeneration)!==String(status.quoteGeneration)||run.validUntil!==status.validUntil
+    ||replacement.data.validUntil!==status.validUntil||replacement.data.qualificationValidUntil!==status.validUntil
+    ||embedded&&(receiptFields.some(key=>embedded[key]!==status[key])||String(embedded.qualificationVersion)!==String(status.qualificationVersion)||String(embedded.quoteGeneration)!==String(status.quoteGeneration)))throw Error('CURRENT_REPLACEMENT_UNVERIFIED');
+  return replacement;
+}
+function terminalReceiptMatches(game,state,expected){
+  const data=state?.data,status=state?.currentResearch;
+  return expected?.status==='saved' && state?.status==='done' && data?.persisted===true && data.publishedCurrent===true
+    && savedScope(state)===scopeKey(game) && expected.analysisRunId===data.analysisRunId && expected.revision===data.revision
+    && !state.recoveryError && !state.historicalPredictionReadFailed && Object.hasOwn(state,'historicalPrediction')
+    && status?.analysisStatus==='COMPLETED' && status.selectionResult==='RESEARCH_SHADOW'
+    && /^[1-9]\d*$/.test(String(data.qualificationVersion||'')) && String(status.qualificationVersion)===String(data.qualificationVersion)
+    && /^\d+$/.test(String(data.quoteGeneration??'')) && String(status.quoteGeneration)===String(data.quoteGeneration)
+    && data.validUntil===status.validUntil && data.qualificationValidUntil===status.validUntil && soccerResearchIsCurrent(state);
+}
 const scopeKey=game=>`${game.league}:${game.date}:${game.id}`;
 function savedScope(state){
   const data=state?.data;
@@ -209,7 +237,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   useEffect(()=>{
     if(!games.length)return undefined;
     let stopped=false,historyTimer,pollTimer,reading=false,polling=false,job=null,jobKey='',headQueue=[];
-    const reads=new Set(),queuedHistory=new Set(),queuedParents=new Map(),retryHeads=new Set(),settled=new Map();let jobEpochs=new Map();
+    const reads=new Set(),queuedHistory=new Map(),queuedParents=new Map(),retryHeads=new Set(),settled=new Map();let jobEpochs=new Map();
     let missedHiddenRead=false,progressRevision=null,leagueFinished=false;
     const current=()=>!stopped&&alive.current;
     const recoverPatch=(id,value,epoch,source='saved',receipt=null)=>{if(current()&&!pending.current.has(id)&&(epochs.current.get(id)||0)===epoch)setStates(old=>{
@@ -253,7 +281,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         void loadSaved(ids);
       },delay);
     }
-    async function loadSaved(ids=null,parentReceipt=null,priorityIds=ids){
+    async function loadSaved(ids=null,parentReceipt=null,priorityIds=ids,terminalChecks=null){
       if(!current())return;const requested=new Set(ids||(retryHeads.size?retryHeads:gamesRef.current.map(game=>game.id)));
       if(parentReceipt)for(const game of gamesRef.current)if(requested.has(game.id)&&scopeKey(game)===parentReceipt.key)queuedParents.set(game.id,parentReceipt);
       if(readRetryAt.current>Date.now()){
@@ -265,22 +293,56 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
       if(reading){
         // An undispatched GET starts after this update. A GET that already
         // started still needs a fresh read after publication.
-        const waiting=new Set(headQueue.map(game=>game.id));
-        for(const id of requested)if(!waiting.has(id))queuedHistory.add(id);
+        const waiting=new Map(headQueue.map(task=>[task.game.id,task]));
+        for(const id of requested){
+          const expected=terminalChecks?.get(id),task=waiting.get(id);
+          if(task){if(!expected)task.expected=null;}
+          else if(!queuedHistory.has(id)||!expected)queuedHistory.set(id,expected);
+        }
       }else{
         for(const id of requested)retryHeads.delete(id);
-        headQueue=gamesRef.current.filter(game=>requested.has(game.id));
+        headQueue=gamesRef.current.filter(game=>requested.has(game.id)).map(game=>({game,expected:terminalChecks?.get(game.id)}));
       }
       // The final poll reconciles the whole date. Give newly settled games
       // the next worker slot before rechecking already displayed results.
-      if(priority.size)headQueue.sort((a,b)=>Number(priority.has(b.id))-Number(priority.has(a.id)));
+      if(priority.size||terminalChecks)headQueue.sort((a,b)=>
+        Number(Boolean(a.expected))-Number(Boolean(b.expected)) || Number(priority.has(b.game.id))-Number(priority.has(a.game.id)));
       if(reading)return;
       reading=true;clearTimeout(historyTimer);let nextExpiry=Infinity;const processing=[];
-      async function worker(){while(current()&&headQueue.length&&Date.now()>=readRetryAt.current){const game=headQueue.shift();if(pending.current.has(game.id))continue;const epoch=epochs.current.get(game.id)||0,requestedAt=Date.now(),receipt=beginReceipt(game,queuedParents.get(game.id));queuedParents.delete(game.id);
+      async function worker(){while(current()&&headQueue.length&&Date.now()>=readRetryAt.current){const {game,expected}=headQueue.shift();if(pending.current.has(game.id))continue;const epoch=epochs.current.get(game.id)||0,receipt=beginReceipt(game,queuedParents.get(game.id));queuedParents.delete(game.id);let requestedAt=Date.now();
         const previous=latestStates.current[game.id];
         if(previous?.recoveryError&&savedReadStatus(game,previous)==='RECOVERY_FAILED')recoverPatch(game.id,{recoveryError:'',savedHeadScope:undefined},epoch,'saved',receipt);
-        try{const body=await json(`/api/soccer/analysis?${new URLSearchParams({league:game.league,date:game.date,eventId:game.sourceId,view:'head'})}`,matchCardHeaders);
-          if(!current())return;const saved=soccerSavedAnalysisState(body,game,Date.now());
+        try{
+          const scope={league:game.league,date:game.date,eventId:game.sourceId};
+          let body,saved;
+          if(terminalReceiptMatches(game,previous,expected)){
+            const ownsRead=()=>current()&&receiptCurrent(receipt)&&!pending.current.has(game.id)&&(epochs.current.get(game.id)||0)===epoch;
+            const sameVersion=state=>ownsRead()&&state?.data?.revision===expected.revision&&state.data.analysisRunId===expected.analysisRunId;
+            try{
+              const reply=await json(`/api/soccer/analysis?${new URLSearchParams({...scope,view:'current',revision:expected.revision})}`,matchCardHeaders);
+              if(!ownsRead())continue;
+              if(reply.gameId===game.id&&reply.league===game.league&&reply.date===game.date){
+                const checked={currentResearch:reply.currentResearch,currentResearchRequestedAt:requestedAt,currentResearchReceivedAt:Date.now()};
+                if(reply.currentVersion==null&&terminalReceiptMatches(game,{...previous,...checked},expected)){
+                  patch(game.id,checked,sameVersion);
+                  nextExpiry=Math.min(nextExpiry,Date.parse(checked.currentResearch.validUntil));
+                  continue;
+                }
+                saved=validatedCurrentReplacement(reply,game);
+                if(saved)body=reply;
+              }
+            }catch(error){
+              if(!ownsRead())continue;
+              if(error.status===429){patch(game.id,{currentResearch:null},sameVersion);throw error;}
+            }
+            if(!body){
+              patch(game.id,{currentResearch:null},sameVersion);
+              requestedAt=Date.now();
+            }
+          }
+          if(!body)body=await json(`/api/soccer/analysis?${new URLSearchParams({...scope,view:'head'})}`,matchCardHeaders);
+          if(!current())return;
+          saved||=soccerSavedAnalysisState(body,game,Date.now());
           if(saved)Object.assign(saved,savedPredictionHistory(body),!saved.data&&{savedHeadScope:receipt.key});
           if(saved?.data){saved.currentResearch=body.currentResearch||null;saved.currentResearchRequestedAt=requestedAt;saved.currentResearchReceivedAt=Date.now();
             if(!saved.currentResearch||saved.currentResearch.analysisRunId!==saved.data.analysisRunId||saved.currentResearch.revision!==saved.data.revision)needsCurrentCheck.current=true;}
@@ -299,12 +361,12 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
       }}
       try{await Promise.all([worker(),worker()]);}finally{reading=false;if(current()){
         // Retain throttled and undispatched games; successful cards stay in place.
-        for(const game of headQueue)retryHeads.add(game.id);
+        for(const {game} of headQueue)retryHeads.add(game.id);
         if(retryHeads.size){
-          for(const id of queuedHistory)retryHeads.add(id);
+          for(const id of queuedHistory.keys())retryHeads.add(id);
           queuedHistory.clear();
           timedRead(null,Math.min(60000,Math.max(0,readRetryAt.current-Date.now())));
-        }else if(queuedHistory.size){const next=[...queuedHistory];queuedHistory.clear();void loadSaved(next);}
+        }else if(queuedHistory.size){const next=new Map(queuedHistory);queuedHistory.clear();void loadSaved([...next.keys()],null,[],next);}
         else{let delay=Math.min(60000,Math.max(250,nextExpiry-Date.now()+20)),ids=null;
           const processingDelay=Math.max(10000,processing.length*2000);
           if(!job&&processing.length&&processingDelay<delay){delay=processingDelay;ids=processing;}
@@ -342,7 +404,12 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         const finished=response.status==='completed'||leagueSettled;
         if(['failed','cancelled'].includes(response.status))throw Object.assign(Error('足球背景工作未完成，可重新分析'),{terminal:true});
         patch('__soccerJob',{status:finished?'completed':'running',settledScope:leagueSettled?expected:null,message:finished?'背景工作已結束；各場分析狀態如下':'足球背景分析中，結果將逐場載入',error:''});
-        if(finished)void loadSaved(gamesRef.current.filter(game=>game.date===expected.date).map(game=>game.id),null,changed);
+        if(finished){
+          const scoped=gamesRef.current.filter(game=>game.date===expected.date);
+          const checks=new Map(scoped.filter(game=>terminalReceiptMatches(game,latestStates.current[game.id],updates[game.id]))
+            .map(game=>[game.id,updates[game.id]]));
+          void loadSaved(scoped.map(game=>game.id),null,changed,checks);
+        }
         else if(changed.length)void loadSaved(changed);
         if(finished){leagueFinished=true;job=null;return;}
       }catch(error){if(current()&&job?.runId===expected.runId){
@@ -422,22 +489,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
           if(rateLimitedRead(r)){forcedIds.add(game.id);throw Error('CURRENT_STATUS_UNVERIFIED');}
           const d=await r.json(),status=d.currentResearch;
           if(!r.ok||!d.ok||d.gameId!==game.id||d.league!==game.league||d.date!==game.date||!status||typeof status.publishedCurrent!=='boolean'||status.executable!==false||status.formalScoringEnabled!==false||!Number.isFinite(Date.parse(status.checkedAt)))throw Error('CURRENT_STATUS_UNVERIFIED');
-          let replacement=null;
-          if(d.currentVersion!=null){
-            replacement=soccerSavedAnalysisState(d,game,Date.now());
-            if(replacement)Object.assign(replacement,savedPredictionHistory(d));
-            const embedded=replacement?.data?.currentResearch,run=d.currentRun;
-            const receiptFields=['revision','analysisRunId','checkedAt','validUntil','publishedCurrent','reason','analysisStatus','selectionResult','formalScoringEnabled','executable'];
-            if(!replacement?.data||status.publishedCurrent!==true||status.reason!=='ACTIVE'||status.analysisStatus!=='COMPLETED'||status.selectionResult!=='RESEARCH_SHADOW'
-              ||!/^[a-f0-9]{64}$/.test(status.revision||'')||!/^[1-9]\d*$/.test(String(status.qualificationVersion||''))||!/^\d+$/.test(String(status.quoteGeneration??''))
-              ||replacement.data.analysisRunId!==status.analysisRunId||replacement.data.revision!==status.revision
-              ||String(replacement.data.qualificationVersion)!==String(status.qualificationVersion)
-              ||String(replacement.data.quoteGeneration)!==String(status.quoteGeneration)
-              ||run?.revision!==status.revision||run.analysisRunId!==status.analysisRunId||run.analysisStatus!=='COMPLETED'||run.publishedCurrent!==true
-              ||String(run.requestSeq)!==String(status.qualificationVersion)||String(run.quoteGeneration)!==String(status.quoteGeneration)||run.validUntil!==status.validUntil
-              ||replacement.data.validUntil!==status.validUntil||replacement.data.qualificationValidUntil!==status.validUntil
-              ||embedded&&(receiptFields.some(key=>embedded[key]!==status[key])||String(embedded.qualificationVersion)!==String(status.qualificationVersion)||String(embedded.quoteGeneration)!==String(status.quoteGeneration)))throw Error('CURRENT_REPLACEMENT_UNVERIFIED');
-          }
+          const replacement=validatedCurrentReplacement(d,game);
           // A changed head can carry its complete immutable result alongside
           // the receipt. Commit both in one state update; never stamp new
           // authority onto old scores while a second large response is loading.
@@ -565,44 +617,91 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   const counts=soccerAnalysisCounts(games,workspaceStates);
   return <Context.Provider value={{states:displayStates,run,externalBusy}}>{!reminderOnly&&<><div className="soccerAnalysisToolbar"><button type="button" className="primary soccerLeagueAnalyzeButton" disabled={busy||externalBusy||!available} onClick={runAll}>{busy?`${batchLeagueName}分析中…`:`一鍵分析${batchLeagueName}（${targets.length} 場）`}</button><button type="button" className="secondary" onClick={()=>refreshSaved.current?.()}>載入已保存分析</button><span>{available?`僅分析本頁${batchLeagueName}未開賽賽事，不包含其他聯盟。`:'目前沒有可分析的未開賽賽事。'}</span><span>依現有資料預測・缺項已標示</span><a href="/soccer/specification">分析規格 2.2</a></div>{background?.message&&<p className="soccerAvailability" role="status">{background.message}</p>}{background?.error&&<p className="soccerAnalysisWarning" role="alert">{background.error}；可按「載入已保存分析」重試。</p>}<div className="soccerAnalysisSummary" role="status" aria-live="polite"><strong>{readIncomplete?`已載回 ${readProgress.loaded}/${readProgress.total} 場`:`目前候選 ${counts.candidates} 場`}</strong>{readIncomplete&&counts.candidates>0&&<span>已載回資料有 {counts.candidates} 場候選</span>}<span>本頁範圍 {counts.total} 場</span>{counts.restoring>0&&<span>讀取已保存分析 {counts.restoring}</span>}{counts.recoveryFailed>0&&<span>已保存分析讀取失敗 {counts.recoveryFailed}</span>}<span>待分析／重核 {counts.waiting}</span><span>處理中 {counts.processing}</span><span>比分研究完成 {counts.completed}</span>{counts.historical>0&&<span>已開賽／歷史 {counts.historical}</span>}<span>資料不足 {counts.insufficient}</span><span>失敗 {counts.failed}</span><span>研究中 {counts.research}</span></div></>}<SoccerWorkspace reminderReady={reminderReady} coverageComplete={coverageComplete} reminderOnly={reminderOnly} games={games} states={workspaceStates} readProgress={readProgress} onRetryReads={retryReads} run={run} league={league} date={date} analysisReady={!batchPending&&!batch&&background?.status!=='running'} onHighScoreStatusChange={onHighScoreStatusChange} externalBusy={externalBusy}>{children}</SoccerWorkspace></Context.Provider>;
 }
-const emptyHistory={versions:[],runs:[],loading:false,error:'',loaded:false};
+const emptyHistory={entries:[],runs:[],loading:false,error:'',loaded:false};
+const waitingHistoryReads=[];
+let activeHistoryReads=0;
+async function readHistoryRevision(read){
+  // Share the two original-snapshot reads between all open match drawers.
+  if(activeHistoryReads>=2)await new Promise(resolve=>waitingHistoryReads.push(resolve));
+  else activeHistoryReads++;
+  try{return await read();}
+  finally{const next=waitingHistoryReads.shift();if(next)next();else activeHistoryReads--;}
+}
+function validHistoryVersion(version,game,revision){
+  return version?.gameId===game.id && version.date===game.date && version.league===game.league
+    && version.revision===revision && version.executable===false && version.persisted===true
+    && Number.isFinite(Date.parse(version.observedAt))
+    && (version.readerEvidence?.observedAt==null || Number.isFinite(Date.parse(version.readerEvidence.observedAt)))
+    && (version.prediction==null || ['home','draw','away'].every(side=>{
+      const value=version.prediction.outcomes?.[side];return value===null || Number.isFinite(value)&&value>=0&&value<=1;
+    }));
+}
+function validHistoryRuns(runs){
+  return Array.isArray(runs) && runs.length<=50 && runs.every(run=>run && typeof run.analysisRunId==='string'
+    && Number.isFinite(Date.parse(run.startedAt)) && ['PROCESSING','COMPLETED','FAILED','INSUFFICIENT_DATA'].includes(run.analysisStatus)
+    && (run.selectionResult==null || run.analysisStatus==='COMPLETED' && run.selectionResult==='RESEARCH_SHADOW')
+    && (run.reasons==null || Array.isArray(run.reasons) && run.reasons.every(reason=>typeof reason==='string')));
+}
+async function historyRead(game,view,signal,revision){
+  const params=new URLSearchParams({league:game.league,date:game.date,eventId:game.sourceId,view});
+  if(revision)params.set('revision',revision);
+  // Start the server's 60-second response budget when this read gets a slot.
+  const controller=new AbortController(),abort=()=>controller.abort();
+  signal.addEventListener('abort',abort,{once:true});
+  const timer=setTimeout(abort,65000);
+  try{
+    if(signal.aborted)throw Error('HISTORY_CANCELLED');
+    const response=await fetch(`/api/soccer/analysis?${params}`,{cache:'no-store',signal:controller.signal});
+    const body=await response.json();
+    if(!response.ok || body.ok!==true || body.view!==view || body.gameId!==game.id || body.date!==game.date || body.league!==game.league)
+      throw Error('HISTORY_SCOPE_INVALID');
+    return body;
+  }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
+}
 export default function SoccerAnalysisPanel({game}){
   const [storedHistory,setHistory]=useState(emptyHistory);
   const historyScope=JSON.stringify([game.league,game.date,game.id]);
   const history=storedHistory.scope===historyScope?storedHistory:emptyHistory;
+  const historyRequest=useRef(null);
+  useEffect(()=>()=>historyRequest.current?.abort(),[historyScope]);
   const context=useContext(Context);if(!context)return null;
   const state=context.states[game.id],data=state?.data,e=data?.evidence,prediction=data?.prediction,busy=['queued','loading'].includes(state?.status);
   const presentation=soccerAnalysisPresentation(state,Date.now(),game),currentAttempt=state?.status==='done'&&(presentation.current||presentation.analysisStatus==='INSUFFICIENT_DATA'),historical=Boolean(data&&!currentAttempt),qaFlag=state?.status==='error'?state.qaFlag:currentAttempt?data?.qaFlag:null;
   const prestart=game.status==='scheduled'&&Date.parse(game.startTime)>Date.now(),stale=prestart&&data&&Date.now()-Date.parse(data.observedAt)>180000;
   async function loadHistory(){
-    const request={};
+    historyRequest.current?.abort();
+    const request=new AbortController();historyRequest.current=request;
     setHistory({...history,scope:historyScope,request,loading:true,error:''});
+    const update=change=>setHistory(old=>old.request===request&&!request.signal.aborted?{...old,...change(old)}:old);
     try{
-      const params=new URLSearchParams({league:game.league,date:game.date,eventId:game.sourceId,view:'history-summary'});
-      const response=await fetch(`/api/soccer/analysis?${params}`,{cache:'no-store',signal:AbortSignal.timeout(15000)});
-      const body=await response.json(),runs=body.runs===undefined?[]:body.runs;
-      if(!response.ok || body.ok!==true || body.view!=='history-summary'
-        || body.gameId!==game.id || body.date!==game.date || body.league!==game.league
-        || !Array.isArray(body.versions) || body.versions.length>5
-        || body.versions.some(version=>!version || version.gameId!==game.id || version.date!==game.date
-          || version.league!==game.league || version.executable!==false || version.persisted!==true
-          || !/^[a-f0-9]{64}$/.test(version.revision) || !Number.isFinite(Date.parse(version.observedAt))
-          || version.readerEvidence?.observedAt!=null && !Number.isFinite(Date.parse(version.readerEvidence.observedAt))
-          || version.prediction!=null && ['home','draw','away'].some(side=>{
-            const probability=version.prediction.outcomes?.[side];
-            return probability!==null && (!Number.isFinite(probability) || probability<0 || probability>1);
-          }))
-        || !Array.isArray(runs) || runs.length>50 || runs.some(run=>!run || typeof run.analysisRunId!=='string'
-          || !Number.isFinite(Date.parse(run.startedAt)) || !['PROCESSING','COMPLETED','FAILED','INSUFFICIENT_DATA'].includes(run.analysisStatus)
-          || run.selectionResult!=null && (run.analysisStatus!=='COMPLETED' || run.selectionResult!=='RESEARCH_SHADOW')
-          || run.reasons!=null && (!Array.isArray(run.reasons) || run.reasons.some(reason=>typeof reason!=='string')))){
-        throw Error('版本讀取未通過核對');
+      let entries=history.entries;
+      if(!entries.some(entry=>entry.failed)){
+        const index=await historyRead(game,'history-index',request.signal);
+        const runs=index.runs===undefined?[]:index.runs;
+        if(!Array.isArray(index.entries)||index.entries.length>5 || !validHistoryRuns(runs)
+          || index.entries.some(entry=>!entry || !/^[a-f0-9]{64}$/.test(entry.revision)
+            || entry.version!==null && !validHistoryVersion(entry.version,game,entry.revision))
+          || new Set(index.entries.map(entry=>entry.revision)).size!==index.entries.length)throw Error('HISTORY_INDEX_INVALID');
+        entries=index.entries;
+        update(()=>({entries,runs,loaded:true}));
       }
-      setHistory(old=>old.request===request?{scope:historyScope,versions:body.versions,runs,loading:false,error:'',loaded:true}:old);
+      for(const entry of entries){
+        if(request.signal.aborted)return;
+        if(entry.version)continue;
+        let version=null;
+        try{
+          const body=await readHistoryRevision(()=>historyRead(game,'history-version',request.signal,entry.revision));
+          if(!validHistoryVersion(body.version,game,entry.revision))throw Error('HISTORY_VERSION_INVALID');
+          version=body.version;
+        }catch{if(request.signal.aborted)return;}
+        update(old=>({entries:old.entries.map(row=>row.revision===entry.revision?{revision:entry.revision,version,failed:!version}:row)}));
+      }
+      update(old=>({loading:false,error:old.entries.some(entry=>entry.failed)?'部分版本讀取失敗，可重試。':''}));
     }catch{
-      setHistory(old=>old.request===request?{...old,request:null,loading:false,error:'已保存版本暫時無法讀取。'}:old);
+      update(()=>({loading:false,error:'已保存版本暫時無法讀取。'}));
     }
   }
+  const versions=history.entries.map(entry=>entry.version).filter(Boolean);
   return <section className="soccerAnalysis" aria-label={`${game.home.name}對${game.away.name}資料核對`}><button type="button" className="secondary" disabled={busy||Boolean(context.externalBusy)} onClick={()=>context.run(game)}>{state?.status==='queued'?'等待核對…':busy?'核對中…':prestart?data?'重新核對賽前資料':'核對賽前資料':'檢視賽後資料'}</button>
     <div className="soccerAnalysisStatuses" data-analysis-status={presentation.analysisStatus}><span>分析：<strong>{presentation.analysisLabel}</strong></span><span>篩選：<strong>{presentation.selectionLabel}</strong></span>{qaFlag&&<span>{qaLabels[qaFlag]||'檢核狀態待確認'}</span>}</div>
     {state?.error&&<p className="soccerAnalysisWarning" role="alert">{state.error}{data?'；上次資料僅供歷史查閱，不代表本次完成。':''}</p>}
@@ -637,6 +736,6 @@ export default function SoccerAnalysisPanel({game}){
       {data.researchValidation.rolling&&<details className="soccerDetails"><summary>逐年滾動研究檢查</summary><p>每期只用更早資料選參數。這是事後取得資料的診斷，不是新的未碰過測試或投注績效。</p><div className="soccerTableWrap"><table className="soccerAuditTable"><thead><tr><th>年份</th><th>覆蓋</th><th>低比分模型誤差</th><th>獨立模型誤差</th><th>差異區間</th></tr></thead><tbody>{data.researchValidation.rolling.folds.map(f=><tr key={f.testYear}><td>{f.testYear}</td><td>{f.metrics.count}／{f.metrics.total}</td><td>{f.metrics.logLoss?.toFixed(3)??'—'}</td><td>{f.referenceMetrics.logLoss?.toFixed(3)??'—'}</td><td>{f.comparison.interval?`${f.comparison.interval.lower.toFixed(4)} ～ ${f.comparison.interval.upper.toFixed(4)}`:'樣本不足'}</td></tr>)}</tbody></table></div><p>誤差採 1X2 Log Loss，越低越好。差異為「低比分模型減獨立模型」，區間以 UTC 週為單位重抽樣；不含選模或資料取得偏誤。各年度尚未呈現一致改善，維持研究模式。</p></details>}
       </>}</SoccerDeferredDetails>
     </div>}
-    <details className="soccerDetails"><summary>已保存版本與嘗試</summary><button type="button" className="secondary" disabled={history.loading} onClick={loadHistory}>{history.loading?'讀取中…':'讀取最近紀錄'}</button>{history.error&&<p role="alert">{history.error}</p>}{history.loaded&&!history.versions.length&&<p>此場尚無已保存資料版本。</p>}<SoccerRunHistory runs={history.runs||[]}/>{history.versions.map(v=><div className="soccerSavedVersion" key={v.revision}><p>{clock(v.observedAt)}｜{v.analysisStatus==='INSUFFICIENT_DATA'?'資料不足':v.status==='POSTSTART_AUDIT'?'賽後核對':'賽前研究'}</p>{v.prediction&&<p>主 {pct(v.prediction.outcomes.home)}／和 {pct(v.prediction.outcomes.draw)}／客 {pct(v.prediction.outcomes.away)}</p>}<p className="soccerAvailability">當時原盤：{v.readerEvidence?.observedAt?clock(v.readerEvidence.observedAt):'無已配對原盤'}；資料與盤口保留原版本。</p></div>)}</details>
+    <details className="soccerDetails"><summary>已保存版本與嘗試</summary><button type="button" className="secondary" disabled={history.loading} onClick={loadHistory}>{history.loading?'讀取中…':history.entries.some(entry=>entry.failed)?'重試未載入版本':'讀取最近紀錄'}</button>{history.loaded&&history.entries.length>0&&versions.length<history.entries.length&&<p role="status">已載入 {versions.length}/{history.entries.length} 個版本</p>}{history.error&&<p role="alert">{history.error}</p>}{history.loaded&&!history.entries.length&&<p>此場尚無已保存資料版本。</p>}<SoccerRunHistory runs={history.runs||[]}/>{versions.map(v=><div className="soccerSavedVersion" key={v.revision}><p>{clock(v.observedAt)}｜{v.analysisStatus==='INSUFFICIENT_DATA'?'資料不足':v.status==='POSTSTART_AUDIT'?'賽後核對':'賽前研究'}</p>{v.prediction&&<p>主 {pct(v.prediction.outcomes.home)}／和 {pct(v.prediction.outcomes.draw)}／客 {pct(v.prediction.outcomes.away)}</p>}<p className="soccerAvailability">當時原盤：{v.readerEvidence?.observedAt?clock(v.readerEvidence.observedAt):'無已配對原盤'}；資料與盤口保留原版本。</p></div>)}</details>
   </section>;
 }
