@@ -663,14 +663,16 @@ export default function SoccerAnalysisPanel({game}){
   const historyScope=JSON.stringify([game.league,game.date,game.id]);
   const history=storedHistory.scope===historyScope?storedHistory:emptyHistory;
   const historyRequest=useRef(null);
-  useEffect(()=>()=>historyRequest.current?.abort(),[historyScope]);
+  useEffect(()=>()=>{
+    if(historyRequest.current?.scope===historyScope)historyRequest.current.request.abort();
+  },[historyScope]);
   const context=useContext(Context);if(!context)return null;
   const state=context.states[game.id],data=state?.data,e=data?.evidence,prediction=data?.prediction,busy=['queued','loading'].includes(state?.status);
   const presentation=soccerAnalysisPresentation(state,Date.now(),game),currentAttempt=state?.status==='done'&&(presentation.current||presentation.analysisStatus==='INSUFFICIENT_DATA'),historical=Boolean(data&&!currentAttempt),qaFlag=state?.status==='error'?state.qaFlag:currentAttempt?data?.qaFlag:null;
   const prestart=game.status==='scheduled'&&Date.parse(game.startTime)>Date.now(),stale=prestart&&data&&Date.now()-Date.parse(data.observedAt)>180000;
   async function loadHistory(){
-    historyRequest.current?.abort();
-    const request=new AbortController();historyRequest.current=request;
+    historyRequest.current?.request.abort();
+    const request=new AbortController();historyRequest.current={scope:historyScope,request};
     setHistory({...history,scope:historyScope,request,loading:true,error:''});
     const update=change=>setHistory(old=>old.request===request&&!request.signal.aborted?{...old,...change(old)}:old);
     try{
