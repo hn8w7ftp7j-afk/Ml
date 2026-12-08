@@ -83,7 +83,7 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
     if(['ranking','records','results'].includes(visibleView))void load({background:true});
   },[scope,visibleView]);
   const directionRecords=loadedScope===scope?[...records,...otherDateReceipts]:[];
-  const summary=onHighScoreStatusChange?summarizeSoccerHighScoreBets(candidates,{records:directionRecords,league,date:summaryDate,through,ledgerReady:ledgerStatus==='ready',analysisReady,partialAnalysis,previousEntries,historyReady}):null;
+  const summary=onHighScoreStatusChange?summarizeSoccerHighScoreBets(candidates,{records:directionRecords,pending,league,date:summaryDate,through,ledgerReady:ledgerStatus==='ready',analysisReady,partialAnalysis,previousEntries,historyReady}):null;
   const callback=useRef(onHighScoreStatusChange);callback.current=onHighScoreStatusChange;
   const published=useRef('');
   useEffect(()=>{if(!callback.current||!summary)return;const signature=JSON.stringify(summary);if(published.current===signature)return;published.current=signature;callback.current(summary);},[league,summaryDate,through,summary?.state,summary?.label,summary?.total,summary?.recorded,summary?.unbet]);
@@ -121,7 +121,7 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
     if(token===generation.current)await load();
   }
   const scopeMatches=loadedScope===scope,ledgerError=scopeMatches?error:'',checkError=scopeMatches?settlementError:'';
-  const rankedQuotes=new Set((ledgerStatus==='ready'?selectSoccerMarketEntries(candidates,directionRecords):[]).map(entry=>entry.quote));
+  const rankedQuotes=new Set((ledgerStatus==='ready'?selectSoccerMarketEntries(candidates,directionRecords,{pending}):[]).map(entry=>entry.quote));
   return <Ledger.Provider value={{league,date,rankedQuotes,directionRecords,records:scopeMatches?records:[],status:ledgerStatus,error:[ledgerError,checkError].filter(Boolean).join('；'),pending,load,mutate,checkSettlement,settlementPolicy,settlementSummary:scopeMatches?settlementSummary:null}}>{ledgerError&&<p className="errorBox" role="alert">{ledgerError}<button className="mini secondary" onClick={load}>重新同步</button></p>}{checkError&&<p className="errorBox" role="alert">{checkError}<button className="mini secondary" disabled={ledgerStatus!=='ready'||pending.size>0} onClick={checkSettlement}>重新核對結算</button></p>}{children}</Ledger.Provider>;
 }
 // All manual record buttons in a market card refer to the same analysis.
@@ -141,8 +141,8 @@ export function SoccerRecordButtonGroup({result,game,direction,provisionalQuotes
 function SoccerSavedDirection({ledger,record}){
   const ready=ledger.status==='ready',key=soccerRecordDirectionKey(record);
   const busy=ledger.pending.has(key)||ledger.pending.has(SETTLEMENT_CHECK_KEY);
-  return <div className="soccerRecordAction" data-pick-state={ready?'recorded':undefined}>
-    <strong>{ready?'已下注 ✓':'下注狀態待同步'}</strong>
+  return <div className="soccerRecordAction" data-pick-state={ready&&!busy?'recorded':undefined}>
+    <strong>{busy?'下注狀態確認中':ready?'已下注 ✓':'下注狀態待同步'}</strong>
     <small>{record.label||soccerMarketName(record.period,record.kind)}｜原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>
     <button className="mini secondary" disabled={!ready||busy} onClick={()=>ledger.mutate({action:'cancel',id:record.id,date:record.date},key)}>{busy?'儲存中…':'取消下注'}</button>
   </div>;
@@ -160,10 +160,10 @@ export function SoccerRecordButton({game,result,quote,provisional=false,historic
   if(active&&grouped)return null;
   const record=active||records.find(r=>r.status==='CANCELLED'&&soccerRecordKey(r)===exact);
   const cancelled=record?.status==='CANCELLED',busy=ledger.pending.has(key)||ledger.pending.has(SETTLEMENT_CHECK_KEY);
-  const ready=ledger.status==='ready',placed=ready&&!!active;
-  const recommended=ready&&!active&&!historicalRevision&&!provisional&&ledger.rankedQuotes?.has(quote);
+  const ready=ledger.status==='ready',placed=ready&&!busy&&!!active;
+  const recommended=ready&&!busy&&!active&&!historicalRevision&&!provisional&&ledger.rankedQuotes?.has(quote);
   const pickState=placed?'recorded':recommended?'recommended':undefined;
-  const statusLabel=placed?'已下注 ✓':ready&&cancelled?'已取消紀錄':record?'下注狀態待同步':recommended?'高分推薦':'';
+  const statusLabel=busy?'':placed?'已下注 ✓':ready&&cancelled?'已取消紀錄':record?'下注狀態待同步':recommended?'高分推薦':'';
   return <div className="soccerRecordAction" data-pick-state={pickState}>{statusLabel&&<strong>{statusLabel}</strong>}<button className="mini secondary" disabled={!ready||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision,quoteKey:quote.key},key)}>{busy?'儲存中…':!ready?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
 }
 function AccountSettlementConfirm({record,ledger}){

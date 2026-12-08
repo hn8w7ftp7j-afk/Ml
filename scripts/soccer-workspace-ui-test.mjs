@@ -77,6 +77,8 @@ for(const league of ['epl','ucl']){
     const halfTime=rankMarkup(view,'HT:HANDICAP');assert.match(halfTime,/合格早場/);assert.doesNotMatch(halfTime,/合格高分/);
     const empty=rankMarkup(view,'all',games.slice(2));assert.match(empty,/目前沒有通過 S／W／R/);assert.match(empty,/研究原盤仍可在「分析結果」查閱/);assert.doesNotMatch(empty,/class="soccerRankRow"/);
   }
+  rankingLedger={status:'ready',records:[],pending:new Set([soccerRecordDirectionKey({league,gameId:games[0].id,kind:'TOTAL',period:'FT',side:'over'})])};
+  assert.equal(rankedKeys(rankMarkup('ranking')).length,1,'the rank UI omits the in-flight direction');
   for (const status of ['loading','failed']) {
     rankingLedger={status,records:[]};
     assert.equal(rankedKeys(rankMarkup('ranking')).length,0,'unknown ledger state cannot recommend another bet');
@@ -149,6 +151,36 @@ assert.equal(recordCtx.SoccerRecordButton({game,result,quote:{...quote,period:nu
   }
   assert.match(card([{...prices[0],side:'away'}],'HT','away'),/記錄已下注|紀錄實際下注/);
   assert.match(card([{...prices[0],period:'FT'}],'FT','home'),/記錄已下注|紀錄實際下注/);
+  const marketCode=await transform(fs.readFileSync('app/soccer/market-panel.js','utf8').replace(/^import .*?;\n/gm,'').replace(/export function/g,'function'),
+    {filename:'receipt-panels.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}}});
+  const marketCtx=vm.createContext({React,Date,SoccerRecordButton:recordCtx.SoccerRecordButton,SoccerRecordButtonGroup:recordCtx.SoccerRecordButtonGroup});
+  vm.runInContext(marketCode.code,marketCtx);
+  const provisional={gameId:game.id,league:game.league,date:game.date,status:'UNVERIFIED_SCHEDULE_SCOPE',
+    identityScope:'UNIQUE_AMONG_FETCHED_SCHEDULE_ONLY',scheduleCompletenessVerified:false,formalEligible:false,
+    calibrationEligible:false,promotionEligible:false,executable:false,W:null,R:null,S:null,quotes:[prices[0]]};
+  const provisionalCard=shownDirections=>renderToStaticMarkup(marketCtx.SoccerProvisionalMarketResearch({value:provisional,result,game,shownDirections}));
+  assert.match(provisionalCard([]),/已下注 ✓/,'standalone provisional markets retain the original receipt');
+  for(const quotes of [prices,[]]){
+    const shown=[{period:'HT',direction:'HANDICAP_HOME',quotes}];
+    const both=card(quotes)+provisionalCard(shown);
+    assert.equal(both.split('已下注 ✓').length-1,1,'regular and provisional panels share the original receipt');
+    assert.equal(both.split('取消下注').length-1,1);
+    assert.doesNotMatch(both,/紀錄實際下注|自行核對後記錄已下注/);
+  }
+  ledger.records=[];
+  assert.match(provisionalCard([]),/自行核對後記錄已下注/,'standalone provisional quote is recordable');
+  assert.doesNotMatch(provisionalCard([{period:'HT',direction:'HANDICAP_HOME',quotes:prices}]),/自行核對後記錄已下注/,'the same direction with valid regular quotes has no extra provisional CTA');
+  assert.match(provisionalCard([{period:'HT',direction:'HANDICAP_HOME',quotes:[]}]),/自行核對後記錄已下注/,'an empty regular panel does not remove a valid manual record entry');
+  ledger.records=[original];
+  const pendingKey=soccerRecordDirectionKey(original);
+  ledger.pending=new Set([pendingKey]);
+  assert.match(card(prices),/儲存中/);
+  assert.doesNotMatch(card(prices),/已下注 ✓|高分推薦/,'cancel in flight stays unconfirmed');
+  ledger.records=[];
+  const savingCard=card(prices);
+  assert.match(savingCard,/儲存中/);
+  assert.doesNotMatch(savingCard,/已下注 ✓|紀錄實際下注|高分推薦/,'alternate lines wait for the same receipt');
+  ledger.pending.clear();
 }
 console.log('PASS shipped record JSX: original prices, recorded/cancelled/restore states, 1% football policy and unknown-period exclusion');
 
@@ -160,7 +192,7 @@ const hookCtx=vm.createContext({React,Date,soccerTeamLabel,URLSearchParams,Abort
   useState:initial=>{const i=cursor++;if(!(i in hooks))hooks[i]=typeof initial==='function'?initial():initial;return[hooks[i],v=>{hooks[i]=typeof v==='function'?v(hooks[i]):v;dirty=true;}];},
   useRef:initial=>{const i=cursor++;return hooks[i]??={current:initial};},
   useEffect:(fn,deps)=>{const i=cursor++,old=hooks[i];if(old?.deps&&deps.every((d,j)=>Object.is(d,old.deps[j])))return;hooks[i]={deps};effects.push(()=>{old?.cleanup?.();hooks[i].cleanup=fn();});},
-  fetch:(url,options)=>new Promise(resolve=>requests.push({url,options,resolve})),
+  fetch:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject})),
 });
 vm.runInContext(recordCode.code,hookCtx);
 const rerender=()=>{cursor=0;dirty=false;tree=hookCtx.SoccerRecordProvider(props);const queued=effects;effects=[];queued.forEach(f=>f());};
@@ -220,6 +252,24 @@ for(const [body,wrong] of [
   await respond(requests.shift(),fixtureRead);await attempt;await flush();
   assert.equal(ledgerNow().status,'ready');
   assert.equal(ledgerNow().directionRecords[0].id,priorDate.id);
+}
+for(const response of [503,'network','timeout']){
+  const body={action:'record',gameId:game.id};
+  const attempt=ledgerNow().mutate(body,directionKey);
+  await flush();
+  assert.ok(ledgerNow().pending.has(directionKey));
+  await ledgerNow().mutate(body,directionKey);await flush();
+  assert.equal(requests.length,1,'same-direction actions share the pending write');
+  const failedWrite=requests.shift();
+  if(response===503)failedWrite.resolve({status:503,ok:false,json:async()=>({ok:false,error:'temporarily unavailable'})});
+  else failedWrite.reject(Object.assign(Error(response),{name:response==='timeout'?'TimeoutError':'TypeError'}));
+  await flush();
+  assert.notEqual(ledgerNow().status,'ready','ambiguous write waits for server readback');
+  const readback=requests.shift();assert.equal(readback.options.method,undefined);
+  await ledgerNow().mutate(body,directionKey);await flush();
+  assert.equal(requests.length,0,'no new record before the original has been checked');
+  await respond(readback,fixtureRead);await attempt;await flush();
+  assert.equal(ledgerNow().status,'ready');assert.equal(ledgerNow().directionRecords[0].id,priorDate.id);
 }
 const changedPrice=ledgerNow().mutate({action:'record',gameId:game.id},directionKey);await flush();
 await respond(requests.shift(),{ok:true,created:false,record:priorDate,persistence:'durable_database'});

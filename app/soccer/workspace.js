@@ -40,7 +40,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
   const [view,setView]=useState('ranking'),[filter,setFilter]=useState('all');
   const ledger=useSoccerRecordLedger();
   if(ledger?.status!=='ready')return <section className="panel soccerRanking" aria-label="足球分析排名"><h2>足球分析排名</h2><p role="status">{ledger?.status==='failed'?'下注紀錄讀取失敗，排名待核對。':'正在核對已下注方向…'}</p></section>;
-  const ranking=buildSoccerRanking(games,states,{now,market:filter,includePrevious:true,records:ledger.directionRecords??ledger.records}),entries=view==='order'?ranking.order:ranking.entries;
+  const ranking=buildSoccerRanking(games,states,{now,market:filter,includePrevious:true,records:ledger.directionRecords??ledger.records,pending:ledger.pending}),entries=view==='order'?ranking.order:ranking.entries;
   const previous=view==='order'?ranking.previousOrder:ranking.previousEntries;
   const incomplete=readProgress&&readProgress.loaded<readProgress.total;
   const loading=incomplete&&readProgress.loaded+readProgress.failed<readProgress.total;

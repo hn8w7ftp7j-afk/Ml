@@ -356,20 +356,23 @@ function SoccerRawMarketQuote({quote,unassigned=false,expectedPeriod=null,index=
   </article>;
 }
 
-export function SoccerProvisionalMarketResearch({value,result,game,now=Date.now()}){
+export function SoccerProvisionalMarketResearch({value,result,game,shownDirections=[],now=Date.now()}){
   if(value?.status!=='UNVERIFIED_SCHEDULE_SCOPE'||value.identityScope!=='UNIQUE_AMONG_FETCHED_SCHEDULE_ONLY'
     ||value.scheduleCompletenessVerified!==false||value.formalEligible!==false||value.calibrationEligible!==false
     ||value.promotionEligible!==false||value.executable!==false||['W','R','S'].some(key=>value[key]!==null)
     ||value.gameId!==game?.id||value.league!==game?.league||value.date!==game?.date||!Array.isArray(value.quotes))return null;
+  const shown=Array.isArray(shownDirections)?shownDirections:[];
+  const regularDirection=quote=>shown.find(d=>d?.period===quote.period&&d.direction===`${quote.kind}_${String(quote.side).toUpperCase()}`);
+  const receiptsHere=value.quotes.filter(quote=>!regularDirection(quote));
   return <section className="soccerScoringReadiness" aria-label="賽程範圍未驗證原盤研究">
     <h3>來源範圍內的原盤條件試算</h3>
     <p className="soccerMarketCaution">僅在本次取回的賽程中找到唯一對應，來源清單完整性尚未驗證，不能確認此原盤必屬本場。以下僅供研究，不列正式方向、收益驗證、W／R／S 或候選。</p>
     <p>如已自行核對場次並實際下注，可手動記錄；不會送單，身分及結算仍待核對。</p>
-    <SoccerRecordButtonGroup game={game} result={result} provisionalQuotes={value.quotes}>{value.quotes.map((quote,index)=>{const state=soccerConditionalState({quote,result,game,now,provisional:true}),c=state.analysis;
+    <SoccerRecordButtonGroup game={game} result={result} provisionalQuotes={receiptsHere}>{value.quotes.map((quote,index)=>{const state=soccerConditionalState({quote,result,game,now,provisional:true}),c=state.analysis;
       return <article key={`${quote.key||index}:${index}`}><strong>{textValue(quote.label)||'原盤'}｜{periods[quote.period]||'期間待確認'}</strong>
         <p>球頭 {textValue(quote.line)||'未提供'}｜水位 {textValue(quote.water)||'未提供'}</p>
         {state.status==='UNAVAILABLE'?<p>條件試算尚不可用。</p>:<p>{state.status==='HISTORICAL'?'歷史':''}假設期望淨收益 {returnPct(c.netReturnBounds.lower)} ～ {returnPct(c.netReturnBounds.upper)}（每元本金）</p>}
-        <SoccerRecordButton game={game} result={result} quote={quote} provisional grouped/>
+        {!regularDirection(quote)?.quotes?.some(q=>q.period===quote.period&&q.kind===quote.kind&&q.side===quote.side&&q.unit==='GOALS'&&Number.isFinite(q.water))&&<SoccerRecordButton game={game} result={result} quote={quote} provisional grouped/>}
       </article>;})}</SoccerRecordButtonGroup>
   </section>;
 }

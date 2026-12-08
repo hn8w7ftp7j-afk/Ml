@@ -124,7 +124,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   const scopedStates = {[scoped.game.id]:{status:'done',data:scoped.result}};
   const occupied = {...opposite.result.directions[0].quotes[0], league, gameId:scoped.game.id, date:scoped.game.date,
     line:'0',lineSide:'home',water:.81,status:'OPEN'};
-  const rerank = records=>buildSoccerRanking([scoped.game],scopedStates,{now,records});
+  const rerank = (records,pending)=>buildSoccerRanking([scoped.game],scopedStates,{now,records,pending});
   const afterBet = rerank([occupied]);
   const otherSide = afterBet.entries.find(entry=>entry.marketKey==='FT:HANDICAP');
   assert.equal(otherSide.quote.side,'home','a recorded away bet on an older line yields the best qualifying home alternative');
@@ -135,9 +135,18 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   assert.equal(rerank([{...occupied,status:'CANCELLED'}]).entries.find(entry=>entry.marketKey==='FT:HANDICAP').quote.side,'away');
   const report = soccerHighScoreCandidates([scoped.game],scopedStates,{league,date:scoped.game.date,now});
   const market = report.candidates.filter(entry=>entry.marketKey==='FT:HANDICAP');
-  const badge = records=>summarizeSoccerHighScoreBets(market,{league,date:scoped.game.date,ledgerReady:true,records});
+  const badge = (records,pending)=>summarizeSoccerHighScoreBets(market,{league,date:scoped.game.date,ledgerReady:true,records,pending});
   assert.equal(badge([occupied]).unbet,1,'the reminder uses the eligible opposite after excluding occupied directions');
   assert.equal(badge(bothSides).state,'all_bet');
+  const pendingDirection = new Set([soccerRecordDirectionKey(occupied)]);
+  assert.equal(rerank([],pendingDirection).order.find(entry=>entry.marketKey==='FT:HANDICAP').quote.side,'home',
+    'an in-flight write holds all prices of its direction while the other side remains available');
+  for (const prior of [[],[occupied],bothSides]) {
+    const duringWrite = badge(prior,pendingDirection);
+    assert.equal(duringWrite.state,'pending');
+    assert.equal(duringWrite.recorded,null,'a pending record, cancel or restore cannot confirm a bet count');
+  }
+  assert.equal(badge(bothSides,new Set([soccerRecordDirectionKey({...occupied,period:'HT'})])).state,'all_bet');
   assert.equal(badge(bothSides).total,1,'the badge counts each eligible market once');
   const filtered = buildSoccerRanking([scoped.game], { [scoped.game.id]: { status: 'done', data: scoped.result } }, { now, market: 'HT:HANDICAP' });
   assert.equal(filtered.entries.length, 1); assert.equal(filtered.entries[0].marketKey, 'HT:HANDICAP');
@@ -360,6 +369,9 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   const receipt = { ...archivedQuote, id: 'confirmed-ticket', league, date: game.date, gameId: game.id, status: 'OPEN' };
   const recordedHistory = reminderFor(restored, [receipt]);
   assert.equal(recordedHistory.state, 'historical_all_bet');
+  const writingHistory = {pending:new Set([soccerRecordDirectionKey(receipt)])};
+  assert.equal(history(restored,{now,...writingHistory}).previousEntries.length,0);
+  assert.equal(reminderFor(restored,[receipt],now,writingHistory).state,'pending');
   assert.match(recordedHistory.label, /盤口待更新/);
   assert.equal(reminderFor(restored, [receipt], now, { ledgerReady: false }).state, 'pending');
   assert.equal(reminderFor(restored, [receipt], now, { coverageComplete: false }).state, 'historical');

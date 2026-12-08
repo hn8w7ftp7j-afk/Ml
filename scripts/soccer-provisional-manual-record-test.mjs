@@ -42,6 +42,16 @@ try {
   assert.equal(first.formalEligible,false);assert.equal(first.calibrationEligible,false);assert.equal(first.executable,false);
   assert.equal((await GET(request('GET',{},'ucl'))).status,200);
   assert.deepEqual((await (await GET(request('GET',{},'ucl'))).json()).records,[],'no cross-league record leakage');
+  const nextDate=new Date(Date.parse(date)+86400000).toISOString().slice(0,10);
+  const fixtureRead=(boardDate,gameIds)=>GET(new Request(
+    `http://localhost/api/soccer/bet-records?${new URLSearchParams({league:'epl',date:boardDate,gameIds})}`,
+    {headers:{cookie:session}}));
+  const carried=await (await fixtureRead(nextDate,game.id)).json();
+  assert.deepEqual(carried.gameIds,[game.id]);assert.deepEqual(carried.records,[]);
+  assert.deepEqual(carried.directionRecords.map(row=>row.id),[first.id],'rescheduled receipt does not alter the date-filtered ledger');
+  assert.deepEqual((await (await fixtureRead(date,game.id)).json()).directionRecords,[],'same-board receipt already shipped');
+  assert.equal((await fixtureRead(nextDate,'soccer:ucl:123')).status,400);
+  assert.equal((await fixtureRead(nextDate,Array(101).fill(game.id).join(','))).status,400);
   const cancelled=(await (await POST(request('POST',{action:'cancel',league:'epl',date,id:first.id}))).json()).record;
   assert.equal(cancelled.status,'CANCELLED');assert.equal(cancelled.sourceIdentityStatus,'SELF_ASSERTED_UNVERIFIED');
   const restored=(await (await POST(request('POST',{action:'restore',league:'epl',date,id:first.id}))).json()).record;

@@ -610,7 +610,7 @@ export default function SoccerAnalysisPanel({game}){
     {data&&<div className={`soccerAnalysisResult${historical?' soccerHistoricalResult':''}`}><p className="soccerAvailability">{historical?'上次資料・僅供歷史查閱':presentation.analysisStatus==='INSUFFICIENT_DATA'?'本次資料不足・尚無研究分布':data.status==='POSTSTART_AUDIT'?'賽後資料核對':data.predictionContext?.mode==='PREDICTION'?'預測分析・依現有資料':'比分研究・不列入正式排名'}｜{clock(data.observedAt)}{stale?'｜資料待更新':''}{data.persisted?'｜版本已保存':'｜本次未保存'}</p>
       {data.analysisStatus==='COMPLETED'&&!presentation.current&&presentation.analysisStatus!=='HISTORICAL'&&<p className="soccerAnalysisWarning">目前有效狀態待重新核對；此版本僅供歷史查閱。</p>}
       {!data.persisted&&<p className="soccerAnalysisWarning">{data.persistenceError}</p>}
-      <SoccerProvisionalMarketResearch value={data.provisionalReaderResearch} result={data} game={game}/>
+      <SoccerProvisionalMarketResearch value={data.provisionalReaderResearch} result={data} game={game} shownDirections={data.directions}/>
       {state.historicalPredictionReadFailed && <p className="soccerAnalysisWarning" role="status">歷史盤口評分暫時無法更新。</p>}
       <SoccerMarketDirections historicalPrediction={state.historicalPrediction} directions={data.directions} unassignedQuotes={data.unassignedQuotes} game={game} result={{...data,publishedCurrent:data.publishedCurrent===true&&presentation.current}}/>
       <SoccerDeferredDetails className="soccerDetails soccerAnalysisDetails" label="詳細資料與研究">{() => <>
