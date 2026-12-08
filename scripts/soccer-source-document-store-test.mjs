@@ -137,10 +137,22 @@ try {
   let priorQuery, priorConsumed, releaseSources, workloadRead;
   const heldSources = new Promise(resolve => { releaseSources = resolve; });
   const workloadAvailable = new Promise(resolve => { workloadRead = resolve; });
+  function deferred() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  const claimStarted = deferred(), heldClaim = deferred();
+  const xgArchiveStarted = deferred(), heldXgArchive = deferred();
   const pending = analyzeSoccerGame(request, { ...independent,
     ensureSoccerMinutesForwardProtocol: observe('minutes-protocol', () => true),
     ensureSoccerForwardProtocol: observe('forward-protocol', () => true),
-    beginSoccerAnalysisRun: observe('begin', independent.beginSoccerAnalysisRun),
+    beginSoccerAnalysisRun: observe('begin', async (...args) => {
+      claimStarted.resolve();
+      await heldClaim.promise;
+      return independent.beginSoccerAnalysisRun(...args);
+    }),
+    fetchSoccerSchedule: observe('schedule', independent.fetchSoccerSchedule),
     fetchSoccerWeather: observe('weather', () => { throw Error('provider offline'); }),
     fetchSoccerWorkload: observe('workload', async (...args) => {
       const workload = await independent.fetchSoccerWorkload(...args); workloadRead(); return workload;
@@ -151,7 +163,17 @@ try {
       assert.equal(workload.status, 'INCOMPLETE');
       return { travel: { status: 'UNKNOWN', reason: 'FIXTURE_TRAVEL_UNAVAILABLE' } };
     }),
-    fetchSoccerTeamXg: observe('xg', async (...args) => { await heldSources; return independent.fetchSoccerTeamXg(...args); }),
+    fetchSoccerTeamXg: observe('xg', async game => {
+      await heldSources;
+      return { ok: true, status: 'PROVIDER_REPORTED', league: game.league, gameId: game.id, date: game.date,
+        startTime: game.startTime, teams: { home: game.home, away: game.away },
+        modelEffectApplied: false, formalEligible: false, executable: false };
+    }),
+    archiveSoccerTeamXg: async () => {
+      xgArchiveStarted.resolve();
+      await heldXgArchive.promise;
+      throw Error('xG archive unavailable');
+    },
     archiveSoccerSourceDocument: observe('document', async (...args) => { await heldSources; return archiveSoccerSourceDocument(...args); }),
     loadSoccerReaderSnapshot: observe('reader', () => { throw Error('reader unavailable'); }),
     listSoccerAnalysis: observe('prior', (...args) => { priorQuery = args; return [{ revision: 'prior' }]; }),
@@ -162,11 +184,22 @@ try {
     captureSoccerForwardSnapshot: observe('forward', () => ({ status: 'FORWARD_FIXTURE' })),
     finishSoccerAnalysisRun: observe('publish', independent.finishSoccerAnalysisRun),
   });
+  await claimStarted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(serviceEvents.includes('schedule:done'), 'the schedule can complete while its journal claim is held');
+  assert.ok(!serviceEvents.includes('workload:start'), 'source acquisition waits for the journal claim');
+  heldClaim.resolve();
   await workloadAvailable;
   await new Promise(resolve => setImmediate(resolve));
   const beforeRelease = [...serviceEvents];
   releaseSources();
+  await xgArchiveStarted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scoped.evidence.travel.reason, 'FIXTURE_TRAVEL_UNAVAILABLE', 'enrichment proceeds during a held xG archive');
+  assert.ok(!serviceEvents.includes('reader:start') && !serviceEvents.includes('prior:start'));
+  heldXgArchive.resolve();
   result = await pending;
+  assert.equal(result.payload.evidence.xg.sourceDocumentArchive.reason, 'TEAM_XG_SOURCE_STORAGE_UNAVAILABLE');
   assert.ok(beforeRelease.includes('conditions:start'), 'match conditions start while xG and the summary archive are held');
   assert.ok(!beforeRelease.includes('reader:start'), 'the quote read still waits for all evidence');
   assert.equal(serviceEvents.filter(event => event === 'conditions:start').length, 1);
@@ -189,6 +222,27 @@ try {
   for (const ledger of ['calibration', 'minutes', 'forward']) {
     before('save:done', `${ledger}:start`);
     before(`${ledger}:done`, 'publish:start');
+  }
+  for (const claimFails of [true, false]) {
+    const gate = deferred(), earlyScheduleError = deferred(), terminal = [];
+    const rejectedRead = analyzeSoccerGame(request, { ...independent,
+      ensureSoccerMinutesForwardProtocol: async () => true, ensureSoccerForwardProtocol: async () => true,
+      beginSoccerAnalysisRun: async (...args) => {
+        await gate.promise;
+        if (claimFails) throw Error('journal unavailable');
+        return independent.beginSoccerAnalysisRun(...args);
+      },
+      fetchSoccerSchedule: async () => { earlyScheduleError.resolve(); throw Error('scoreboard unavailable'); },
+      finishSoccerAnalysisRun: async (run, status) => { terminal.push({ run, status }); },
+    });
+    await earlyScheduleError.promise;
+    gate.resolve();
+    const failed = await rejectedRead;
+    assert.equal(failed.status, 503);
+    assert.equal(failed.payload.code, 'SOCCER_ANALYSIS_OR_STORAGE_FAILED');
+    assert.equal(failed.payload.journalPersisted, !claimFails);
+    assert.equal(terminal.length, claimFails ? 0 : 1);
+    if (!claimFails) assert.equal(terminal[0].status.analysisStatus, 'FAILED');
   }
   const unavailableValue = evidenceFor();
   result = await analyzeSoccerGame(request, { ...makeDeps(unavailableValue), archiveSoccerSourceDocument: async () => { throw Error('private connection detail'); } });
