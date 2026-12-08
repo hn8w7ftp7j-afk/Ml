@@ -479,7 +479,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   },[currentScope,reminderOnly]);
   function pump(){
     while(alive.current&&queue.current.length){
-      const limit=queue.current[0].leagueBatch?3:2;
+      const limit=queue.current[0].leagueBatch?4:2;
       if(active.current>=limit)return;
       const task=queue.current.shift(),game=task.game;active.current++;const controller=new AbortController(),requestedAt=Date.now(),epoch=epochFor(game),receipt=beginReceipt(game);controllers.current.add(controller);let timedOut=false,refreshPredictionHistory=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},analysisRequestTimeoutMs);patch(game.id,{status:'loading',error:''});
       fetch('/api/soccer/analysis',{method:'POST',headers:{...matchCardHeaders,'Content-Type':'application/json'},cache:'no-store',signal:controller.signal,body:JSON.stringify({league:game.league,date:game.date,eventId:game.sourceId})}).then(async r=>{

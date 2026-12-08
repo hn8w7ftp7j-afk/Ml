@@ -8,7 +8,7 @@ import { fitHalfTimeModel } from '../lib/soccer/half-time-model.js';
 import { soccerResearchArtifacts } from '../lib/soccer/research-frozen.js';
 import { soccerHalfTimeArtifacts } from '../lib/soccer/half-time-frozen.js';
 import { soccerScenarioArtifacts } from '../lib/soccer/scenario-frozen.js';
-import { buildSoccerScenarioResearch, soccerScenarioHash, validateSoccerScenarioArtifact } from '../lib/soccer/scenario-research.js';
+import { buildSoccerScenarioResearch, soccerScoringResearch, soccerScenarioHash, validateSoccerScenarioArtifact } from '../lib/soccer/scenario-research.js';
 import { soccerDate } from '../lib/soccer/contracts.js';
 
 const load = file => JSON.parse(gunzipSync(fs.readFileSync(file)).toString());
@@ -114,6 +114,21 @@ for (const league of ['epl', 'ucl']) {
   assert.equal(unknown.periods.FT.count, 0); assert.equal(unknown.periods.FT.failed, unknown.periods.FT.attempted);
   assert.equal(unknown.periods.FT.failedWeight, 1); assert.equal(unknown.periods.FT.successfulWeight, 0);
 }
+const scopedGame = gameFor('epl'), study = soccerScoringResearch({ game: scopedGame, now });
+assert.deepEqual(study, buildSoccerScenarioResearch({ game: scopedGame, now }));
+assert.equal(soccerScoringResearch({ game: scopedGame, now, research: study }), study);
+assert.throws(() => { study.periods.FT.scenarios[0].weight = 0; }, TypeError);
+const alteredStudy = structuredClone(study);
+alteredStudy.periods.FT.scenarios[0].weight = 0;
+assert.deepEqual(soccerScoringResearch({ game: scopedGame, now, research: alteredStudy }), study,
+  'a serialized or edited study must be reconstructed from sources');
+const uclStudy = soccerScoringResearch({ game: gameFor('ucl'), now, research: study });
+assert.equal(uclStudy.periods.FT.scenarios[0].league, 'ucl');
+assert.equal(soccerScoringResearch({ game: scopedGame, now: Date.parse(startTime), research: study }).reason,
+  'SOCCER_SCENARIO_NOT_PREMATCH');
+scopedGame.home.sourceId = scopedGame.away.sourceId;
+assert.equal(soccerScoringResearch({ game: scopedGame, now, research: study }).reason,
+  'SOCCER_SCENARIO_GAME_IDENTITY_INVALID');
 assert.equal(buildSoccerScenarioResearch({ game: gameFor('epl'), now: Date.parse(artifact.createdAt) - 1 }).reason,
   'SOCCER_SCENARIO_ARTIFACT_NOT_AVAILABLE_AT_CUTOFF');
 assert.equal(buildSoccerScenarioResearch({ game: { ...gameFor('epl'), status: 'final' }, now }).reason, 'SOCCER_SCENARIO_NOT_PREMATCH');

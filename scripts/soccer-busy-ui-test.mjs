@@ -135,7 +135,7 @@ await test('league-scoped header requests run only current future games, dedupe 
   assert.equal(h.posts.length, 0, 'opening this league cannot start analysis');
   assert.match(label(h.toolbar()), /一鍵分析英超（3 場）/);
   h.render({ ...props, batchRequest: { id: 1, scope } });
-  assert.equal(h.posts.length, 3, 'the league batch uses its three scoped POST slots');
+  assert.equal(h.posts.length, 3, 'only the three distinct eligible fixtures start');
   assert.deepEqual(h.posts.map(post => JSON.parse(post.options.body)), [
     { league: 'epl', date: '2026-10-20', eventId: '101' }, { league: 'epl', date: '2026-10-21', eventId: '102' },
     { league: 'epl', date: '2026-10-20', eventId: '103' }]);
@@ -148,7 +148,7 @@ await test('league-scoped header requests run only current future games, dedupe 
   h.render({ ...props, batchRequest: { id: 1, scope } }); assert.equal(h.posts.length, 3, 'settled request ID cannot replay');
   h.unmount(); await h.settle();
 });
-await test('a nine-game league batch fills three available slots while individual clicks keep two',async()=>{
+await test('a nine-game league batch fills four available slots while individual clicks keep two',async()=>{
   const rows=Array.from({length:9},(_,i)=>game(201+i));
   const durations=[55,8,11,7,30,12,21,3,17];
   const receipts=rows.map(row=>({ok:true,league:row.league,date:row.date,gameId:row.id,
@@ -160,7 +160,7 @@ await test('a nine-game league batch fills three available slots while individua
     try{
       const button=nodes(h.toolbar()).find(node=>node.type==='button');
       const result=batch?button.props.onClick():Promise.all(rows.map(h.run));
-      const limit=batch?3:2;
+      const limit=batch?4:2;
       assert.equal(h.posts.length,limit);
       const duplicate=h.run(rows.at(-1));
       assert.equal(h.run(rows.at(-1)),duplicate,'queued duplicate shares the original promise');
@@ -186,8 +186,8 @@ await test('a nine-game league batch fills three available slots while individua
     }finally{h.unmount();await h.settle();}
   }
   const individual=await simulate(false),batch=await simulate(true);
-  assert.ok(batch<individual,'same unequal durations complete sooner at three slots');
-  console.log(`Nine controlled requests: two slots ${individual} ticks, three slots ${batch} ticks`);
+  assert.ok(batch<individual,'same unequal durations complete sooner at four slots');
+  console.log(`Nine controlled requests: two slots ${individual} ticks, four slots ${batch} ticks`);
 });
 await test('UCL action runs only UCL while old scope requests are never replayed on a view/date change', async () => {
   const row = { ...game(201), id: 'soccer:ucl:201', league: 'ucl' }, scope = 'soccer:UCL:2026-10-20:schedule';
@@ -211,7 +211,7 @@ await test('header requests blocked by external/local work are consumed once wit
   h.render({ ...props, batchRequest: { id: 2, scope } }); assert.equal(h.posts.length, 1, 'own active work blocks a new league batch');
   await finishPosts(h); await manual;
   h.render({ ...props, batchRequest: { id: 2, scope } }); assert.equal(h.posts.length, 1);
-  h.render({ ...props, batchRequest: { id: 3, scope } }); assert.equal(h.posts.length, 4, 'a fresh explicit request may run after work completes');
+  h.render({ ...props, batchRequest: { id: 3, scope } }); assert.equal(h.posts.length, 5, 'a fresh explicit request may run after work completes');
   await finishPosts(h); assert.equal(h.posts.length, 5); h.unmount(); await h.settle();
 });
 await test('a running background league job blocks a new header batch without stopping recovery polling', async () => {

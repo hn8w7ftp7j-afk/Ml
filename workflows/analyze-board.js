@@ -80,26 +80,27 @@ async function settleGame(task) {
 }
 
 async function analyzeSoccerTasks(runId, batch, tasks) {
-  // Limit each durable league batch to two concurrent games.
-  const first = tasks.slice(0, 2);
+  const first = tasks.slice(0, 3);
   const running = new Set(first.map(task => task.game.gamePk));
   const results = [];
   let next = first.length;
-  await publishProgressStep(runId, batch, [], [...running]);
+  const initialProgress = publishProgressStep(runId, batch, [], [...running]);
 
-  async function worker(index) {
+  async function worker(index, progressWrite) {
     while (index < tasks.length) {
       const task = tasks[index];
-      results[index] = await settleGame(task);
+      // Each slot overlaps its game with its previous progress write, keeping both bounded.
+      const [result] = await Promise.all([settleGame(task), progressWrite]);
+      results[index] = result;
       running.delete(task.game.gamePk);
 
-      // Refill this slot immediately even if the other game is still running.
       index = next++;
       if (index < tasks.length) running.add(tasks[index].game.gamePk);
-      await publishProgressStep(runId, batch, results.filter(Boolean), [...running]);
+      progressWrite = publishProgressStep(runId, batch, results.filter(Boolean), [...running]);
     }
+    await progressWrite;
   }
-  await Promise.all(first.map((_, index) => worker(index)));
+  await Promise.all(first.map((_, index) => worker(index, initialProgress)));
   return results;
 }
 
