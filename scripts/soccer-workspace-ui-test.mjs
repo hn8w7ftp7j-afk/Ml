@@ -57,6 +57,14 @@ for(const league of ['epl','ucl']){
   const rankMarkup=(view,market='all',rows=games)=>{states=[view,market];si=0;return renderToStaticMarkup(ctx.SoccerRanking({games:rows,states:analysisStates,run:()=>{},now:rankingNow}));};
   const rankedKeys=markup=>[...markup.matchAll(/data-soccer-rank-key="([^"]+)"/g)].map(match=>match[1]).sort();
   assert.deepEqual(rankedKeys(rankMarkup('ranking')),rankedKeys(rankMarkup('order')),'time grouping must preserve the exact qualified quote set');
+  if (league === 'ucl') {
+    const fixture = {...games[0], home:{...games[0].home, name:'Slovan Bratislava'}, away:{...games[0].away, name:'Shakhtar Donetsk'}};
+    for (const view of ['order', 'ranking']) {
+      assert.match(rankMarkup(view, 'all', [fixture]), /巴迪斯拉華（布拉迪斯拉發斯洛萬）（主）對 薩克達（頓內茨克礦工）（客）/);
+    }
+    assert.equal(soccerTeamLabel({name:'ŠK Slovan Bratislava'}, '施洛雲[主]'), '施洛雲（布拉迪斯拉發斯洛萬）');
+    assert.equal(soccerTeamLabel({name:'Slovan Bratislava B'}), 'Slovan Bratislava B');
+  }
   const orderedMarkup=rankMarkup('order');
   assert.equal((orderedMarkup.match(/class="soccerOrderGame"/g)||[]).length,2,'time view groups by actual game, not quote count');
   assert.match(orderedMarkup,/aria-label="第 1 場"/);assert.match(orderedMarkup,/aria-label="方向第 1 名"/);
