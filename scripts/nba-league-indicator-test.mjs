@@ -89,7 +89,7 @@ async function polling(states) {
   const scope = { job, jobRef, rowsRef, dateRef: { current: date }, reconnectRevision: 0,
     validNbaJob, mergeNbaAnalysisResults, nbaBatchFinished, summarizeNbaBatchOutcome,
     nbaCompletionSummary: () => 'fixture summary',
-    api: async () => states.shift(), store: () => {},
+    api: async () => states.shift(), load: async () => {}, store: () => {},
     setJob: next => { jobs.push(next); jobRef.current = next; },
     setRows: () => {}, setProgress: () => {}, setMessage: () => {},
     setError: message => errors.push(message), onBatchProgress: value => publications.push(value),

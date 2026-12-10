@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.69';
+  const READER_VERSION = '2.1.71';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -132,6 +132,19 @@
     return rectangle.width > 1 && rectangle.height > 1;
   }
 
+  function paintedTextParent(element) {
+    // An opacity:0 ancestor can leave a descendant with ordinary size and
+    // computed opacity 1. A Range over that stale price still has a rectangle.
+    // display:contents has no box of its own; its text is painted by an ancestor.
+    while (element && getComputedStyle(element).display === 'contents') {
+      if (getComputedStyle(element).visibility === 'hidden') return false;
+      element = element.parentElement;
+    }
+    return element?.checkVisibility
+      ? element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      : visible(element);
+  }
+
   function openRoots() {
     const roots = [document];
     const queued = [document];
@@ -174,7 +187,7 @@
       acceptNode(node) {
         const parent = node.parentElement;
         const value = clean(node.nodeValue || '');
-        if (!parent || !value || includeNode && !includeNode(node) || !visible(parent)) return NodeFilter.FILTER_REJECT;
+        if (!parent || !value || includeNode && !includeNode(node) || !paintedTextParent(parent)) return NodeFilter.FILTER_REJECT;
         if (/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA)$/i.test(parent.tagName)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
@@ -193,16 +206,9 @@
       }
     }
 
-    if (!fragments.length) {
-      if (includeNode) return [];
-      const rectangle = element.getBoundingClientRect();
-      return (preserveText ? String(element.innerText || element.textContent || '') : clean(element.innerText || element.textContent || ''))
-        .split(/\r?\n/)
-        .map(value => preserveText ? value : clean(value))
-        .filter(Boolean)
-        .slice(0, limit)
-        .map((text, index) => ({ text, top: rectangle.top + index * 18, left: rectangle.left }));
-    }
+    // innerText includes transparent descendants and textContent includes
+    // hidden descendants. Neither is safe evidence of an unpainted quote.
+    if (!fragments.length) return [];
 
     fragments.sort((left, right) => left.top - right.top || left.left - right.left);
     if (fragmentsOnly) return fragments.slice(0, limit);
@@ -454,6 +460,21 @@
         parent = parent.parentElement;
       }
       if (!parent) candidates.add(element);
+    }
+
+    // A board can render its competition divider as a collapsible button.
+    // Require an explicit league label and a nearby sports table in the
+    // same container so toolbar controls cannot introduce a competition.
+    for (const element of queryAcrossRoots(roots, 'button')) {
+      if (!visible(element) || element.closest?.('nav,header,form,[role="navigation"],[role="tablist"],[role="menu"]')) continue;
+      const label = clean(element.innerText || element.textContent || '');
+      if (!policy.shouldKeepRecord(0, label)) continue;
+      const container = element.parentElement;
+      if (!container || /^(BODY|HTML)$/i.test(container.tagName)) continue;
+      const siblings = [...container.children];
+      const index = siblings.indexOf(element);
+      if (siblings.slice(0, index).some(peer => visible(peer) && policy.isHeaderText(peer.innerText))
+        && siblings.slice(index + 1).some(peer => visible(peer) && policy.isDataRowText(peer.innerText))) candidates.add(element);
     }
 
     return [...candidates].sort((left, right) => {

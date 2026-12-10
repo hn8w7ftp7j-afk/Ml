@@ -9,6 +9,7 @@ const num = (value, digits = 2) => Number.isFinite(value) ? value.toFixed(digits
 const pct = value => Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '—';
 const time = value => new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value));
 
+const captureClock = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 function readerMarketText(row, entry, now) {
   const game = row?.game, board = row?.quote;
   if (row?.readOnly || row?.scheduleVerified === false || game?.status !== 'scheduled' || game.completed
@@ -56,14 +57,16 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     && !shown.has(`${record.gameId}:${record.marketKey}:${record.side}`));
   const renderEntry = (entry, index) => {
     const locked = entryReadOnly(entry);
+    const row = displayRows.find(item => item.game.id === entry.game.id);
     return <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
       <b>{view === 'order' ? entry.betOrderIndex : index + 1}</b><strong className={`rankScore nbaRankScore ${entry.score >= 8.5 ? 'strongest' : ''}`} title="固定 S 分數">{entry.score == null ? '—' : entry.score.toFixed(1)}<small>S 分數</small></strong>
       <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
         <div className="scoreMeta">W {num(entry.expectedNet)}%｜R {num(entry.robustExpectedNet)}%</div>
         {entry.score == null && <div className="scoreMeta">需重新分析以產生 W／R 評分</div>}
         <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water, 3)}</div>
-        {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(displayRows.find(row => row.game.id === entry.game.id), entry, now)}</div>}
-        <small>{time(entry.game.startTime)}（台灣）</small><details className="rankingDetails"><summary>估計明細</summary><p>盤口 {time(entry.observedAt)}｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p></details>
+        {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(row, entry, now)}</div>}
+        {!entry.previousAnalysis && <div className="scoreMeta">Reader 讀盤 {captureClock.format(new Date(row.observedAt))}（台灣）</div>}
+        <small>{time(entry.game.startTime)}（台灣）</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {time(row.result.observedAt)}｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p></details>
         {locked && <NbaBetRecordButton readOnly entry={entry}/>}
       </div>{!locked && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
     </div>;

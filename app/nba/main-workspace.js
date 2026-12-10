@@ -298,18 +298,31 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
           const state = await api(`/api/analysis-jobs?runId=${encodeURIComponent(job.runId)}&league=NBA`);
           if (!current()) return;
           const batch = state.status === 'completed' ? state.result : state.progress;
+          const finished = state.status === 'completed' || nbaBatchFinished(batch);
+          const recheckBoard = finished && job.status !== 'completed' && job.date === dateRef.current;
           if (batch && job.date === dateRef.current) {
             let next;
             try {
               if (batch.runId && batch.runId !== job.runId) throw new Error('NBA 工作編號與分析結果不符');
               next = mergeNbaAnalysisResults({ ...batch, runId: job.runId }, rowsRef.current, job.date);
             } catch (cause) { throw Object.assign(cause, { jobStatus: 'failed' }); }
+            if (recheckBoard) {
+              // A line may have moved while the job ran. Until a new board
+              // confirms it, the finished score belongs to its saved quote.
+              const analyzed = new Set((batch.results || []).map(entry => entry.task?.game?.id));
+              next = next.map(row => analyzed.has(row.game.id)
+                ? { ...row, canAnalyze: false, reason: '分析後盤口待核對' } : row);
+            }
             setRows(next); rowsRef.current = next;
             setProgress({ summary: nbaCompletionSummary(batch) });
             onBatchProgress?.({ ...batch, runId: job.runId });
           }
-          const nbaFinished = nbaBatchFinished(batch);
-          if (state.status === 'completed' || nbaFinished) { const next = { ...job, status: 'completed', outcome: summarizeNbaBatchOutcome(batch) }; store(next); setJob(next); setMessage(nbaCompletionSummary(batch)); return; }
+          if (finished) {
+            const next = { ...job, status: 'completed', outcome: summarizeNbaBatchOutcome(batch) };
+            store(next); setJob(next); setMessage(nbaCompletionSummary(batch));
+            if (recheckBoard) void load(job.date, { followLatest: false });
+            return;
+          }
           if (['failed', 'cancelled'].includes(state.status)) throw new Error('NBA 背景工作未完成，可重新分析。');
         }
       } catch (cause) {
@@ -381,7 +394,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         <button className="primary" disabled={busy || readOnlyBoard || !selected} onClick={() => start(selected)}>只分析這一場</button>
         <button className="secondary" disabled={busy || loading} onClick={() => { explicitDate.current = false; onDateChange(dateRef.current, false); void load(); }}>跟隨最新盤日</button>
         <button className="secondary" disabled={starting || !job} onClick={() => { setDate(job.date); setReconnectRevision(value => value + 1); }}>載入先前分析</button>
-        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.69-EPL-UCL.zip" download>下載 Reader v2.1.69</a>
+        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.71-EPL-UCL.zip" download>下載 Reader v2.1.71</a>
         </div></details>
         <details className="nbaMoreControls"><summary>完成通知設定</summary><AnalysisNotificationControl ref={notification}/></details>
       </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div><AllLeagueProgress run={allRun} betStatuses={allLeagueBetStatuses} onSelectSoccer={onSelectSoccer}/></section>

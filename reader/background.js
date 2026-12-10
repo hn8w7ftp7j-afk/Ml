@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.69';
+const VERSION = '2.1.71';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -621,8 +621,10 @@ function diagnosticAuthority(candidates, now) {
   return authority;
 }
 async function readerDiagnostics() {
+  const focusedBefore = await focusedReaderTabId();
   const tabs = await chrome.tabs.query({ url: PATTERNS });
   const scan = await collectCandidates(tabs);
+  const foreground = describeForegroundScan(focusedBefore, await focusedReaderTabId(), tabs, scan);
   const now = Date.now();
   const boards = scan.candidates.map(candidate => {
     const selection = selectAuthoritativeBoard([candidate], { now, league: candidate.parsed.league });
@@ -642,7 +644,7 @@ async function readerDiagnostics() {
       ...tableEvidence,
     };
   });
-  return { ok: true, report: { readerVersion: VERSION, extensionManifestVersion: extensionManifestVersion(), createdAt: new Date(now).toISOString(), silentTabIds: scan.silentTabIds, frameScan: scan.frameScan, sections: scan.sections, emptyCaptures: scan.emptyCaptures, soccerLayouts: scan.soccerLayouts, boards, authority: diagnosticAuthority(scan.candidates, now) } };
+  return { ok: true, report: { readerVersion: VERSION, extensionManifestVersion: extensionManifestVersion(), createdAt: new Date(now).toISOString(), foreground, silentTabIds: scan.silentTabIds, frameScan: scan.frameScan, sections: scan.sections, emptyCaptures: scan.emptyCaptures, soccerLayouts: scan.soccerLayouts, boards, authority: diagnosticAuthority(scan.candidates, now) } };
 }
 
 async function recoverTabs(tabs, tabIds, { force = false, partialTabs = [] } = {}) {

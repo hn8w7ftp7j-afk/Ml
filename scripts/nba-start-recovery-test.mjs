@@ -40,14 +40,19 @@ const pollSource=source.slice(source.indexOf('    async function poll()'),source
 for(const kind of ['invalid-result','wrong-run','transport','completed']) {
   let job, message='', retries=0, error='', saved;
   const handle={runId:'fixture-nba-run',date:'2026-10-22',status:'running'};
-  const batch={runId:kind==='wrong-run'?'another-run':handle.runId};
+  const game = { id:'nba:espn:game:401999001' };
+  const batch={runId:kind==='wrong-run'?'another-run':handle.runId,results:[{task:{game}}]};
+  let rechecks=0, rows;
   const context=vm.createContext({job:handle,dateRef:{current:handle.date},rowsRef:{current:[]},current:()=>true,
     api:async()=>{if(kind==='transport')throw Error('temporary transport');return{status:'completed',result:batch};},
-    mergeNbaAnalysisResults:()=>{if(kind==='invalid-result')throw Error('NBA 跨季例行賽分析無效');return[];},
-    setRows(){},setProgress(){},onBatchProgress(){},nbaBatchFinished:()=>true,summarizeNbaBatchOutcome:()=>({status:'done'}),
+    mergeNbaAnalysisResults:()=>{if(kind==='invalid-result')throw Error('NBA 跨季例行賽分析無效');return [{game,canAnalyze:true,quote:{fullRunline:{line:'1-25'}}}];},
+    load:async(date,options)=>{assert.equal(date,handle.date);assert.equal(options.followLatest,false);rechecks++;
+      assert.equal(rows[0].canAnalyze,false,'a completed job cannot expose the pre-job quote before Reader readback');},
+    setRows(next){rows=next;},setProgress(){},onBatchProgress(){},nbaBatchFinished:()=>true,summarizeNbaBatchOutcome:()=>({status:'done'}),
     nbaCompletionSummary:()=>'completed',setError:value=>{error=value;},setMessage:value=>{message=value;},
     store:value=>{saved=value;},setJob:value=>{job=value;},setTimeout:()=>{retries++;},timer:null});
   vm.runInContext(pollSource+'\nthis.pollNba=poll;',context);await context.pollNba();
+  assert.equal(rechecks,kind==='completed'?1:0);
   if(kind==='transport'){assert.equal(retries,1);assert.equal(job,undefined);}
   else {assert.equal(retries,0);assert.equal(job.status,kind==='completed'?'completed':'failed');assert.equal(saved,job);
     if(kind!=='completed'){assert.ok(error);assert.match(message,/可重新分析/);}}
