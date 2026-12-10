@@ -104,6 +104,10 @@ assert.ok(staleUi.includes('上次分析｜歷史盤口'));
 assert.ok(!staleUi.includes('尚無目前盤口的分析結果。'));
 assert.equal(staleUi.filter(n=>n?.type==='BetRecordButton').length,8);
 assert.ok(!render([row],now).includes('上次分析｜歷史盤口'));
+const laterRead = new Date(now + 19000).toISOString();
+const unchangedPrice = render([{...row, observedAt:laterRead, pageActivityAt:laterRead}], now + 19000);
+assert.ok(unchangedPrice.includes('Reader 讀盤 ') && unchangedPrice.includes('03:50:19'),
+  'even an unchanged quote shows the latest verified Reader capture in Taiwan time');
 // The archived CHI/CHA observation moved from home 1.5 to home 2+50,
 // both at 0.94. Keep the saved score bound to its original quote.
 const savedPrices={...quotes,firstHalfRunline:{line:'1.5',lineSide:'home',homeWater:.94,awayWater:.94}};

@@ -30,6 +30,50 @@ CAPTURE = """async url => {
 }"""
 
 
+
+def check_nba_price_updates(context, worker):
+    headers = ["時間", "主客隊伍", "讓分", "大小盤", "獨贏", "一輸二贏", "上半讓分", "上半大小"]
+    rows = [["12-11", "09:00"], ["POR-拓荒者", "DAL-獨行俠[主]"],
+            ["0.950", '<span id="old"><span>1-25 0.950</span></span>'],
+            ["大220平 0.950", "小 0.950"], ["3.000", "1.900"], ["單 0.950", "雙 0.950"],
+            ["0.950", "1平 0.950"], ["大110平 0.950", "小 0.950"]]
+    board = ('<style>table{table-layout:fixed;width:1000px;border-collapse:collapse}'
+             'td{padding:0}td>div{height:20px;line-height:20px;position:relative;white-space:nowrap}</style>'
+             '<table><tr>' + ''.join(f'<th>{label}</th>' for label in headers) + '</tr>'
+             '<tr><td colspan="8">聯盟：NBA 美國職籃(1)</td></tr><tr>'
+             + ''.join('<td>' + ''.join(f'<div>{value}</div>' for value in cell) + '</td>' for cell in rows)
+             + '</tr></table>')
+    with context.new_page() as page:
+        page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=board))
+        page.goto(URL)
+
+        def captured_pairs():
+            reply = worker.evaluate(CAPTURE, URL)["reply"]
+            [live] = [item for item in reply["capture"]["captures"] if item["league"] == "NBA"]
+            [table] = live["tables"]
+            [game] = table["rows"]
+            return game["cells"]
+
+        assert captured_pairs()[2]["pair"] == ["0.950", "1-25 0.950"]
+        # A repaint leaves the old, transparent subtree vertically aligned with
+        # the team. The new visible quote is nine pixels lower during transition.
+        page.eval_on_selector("#old", """old => {
+            old.style.cssText = 'position:absolute;inset:0;opacity:0';
+            old.insertAdjacentHTML('afterend', '<span id="current" style="position:relative;top:9px">1-50 0.950</span>');
+        }""")
+        after = captured_pairs()
+        assert after[2]["pair"] == ["0.950", "1-50 0.950"], after[2]
+        assert after[6]["pair"] == ["0.950", "1平 0.950"], after[6]
+        # Leave a hidden price as the only text in the full spread cell. Other
+        # markets remain usable; there is no basis to resurrect the old line.
+        page.eval_on_selector("#current", """node => {
+            for (const row of node.closest('td').children) row.style.opacity = '0';
+        }""")
+        after = captured_pairs()
+        assert all(not s for s in after[2]["pair"]), after[2]
+        assert after[6]["pair"] == ["0.950", "1平 0.950"], after[6]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", help="Optional full Chromium executable with extension support")
@@ -78,9 +122,10 @@ def main():
                         assert quote[2]["pair"] == ["1.020", "1+50 0.840"] and quote[3]["pair"] == ["大3平 1.040", "小 0.800"], quote
                     else:
                         assert not live, live
+            check_nba_price_updates(context, worker)
         finally:
             context.close()
-    print(f"PASS installed ZIP {version}: manifest, service worker, content script, EPL prices and corner exclusion")
+    print(f"PASS installed ZIP {version}: manifest, service worker, content script, EPL prices, corner exclusion and NBA visible price updates")
 
 
 if __name__ == "__main__":

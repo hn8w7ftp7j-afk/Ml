@@ -58,6 +58,24 @@ const ready = await analyzeNbaJobTask(task, async query => { assert.deepEqual(qu
 assert.equal(ready.ok, true); assert.equal(ready.task.nbaQuery.observedAt, fresh.nbaQuery.observedAt);
 const insufficient = await analyzeNbaJobTask(task, async () => ({ ...payload, status: 'insufficient', prediction: null, assessment: null, training: { availableGames: 0 } }), async () => ({ tasks: [task] }));
 assert.equal(insufficient.ok, false); assert.equal(insufficient.status, 422); assert.equal(insufficient.blocked, true);
+// The board may change after a worker has started, not just while it was queued.
+const repriced = buildNbaAnalysisBoard(date, schedule, { ...reader, games: [{ ...quote,
+  fullRunline: { line: '1-50', lineSide: 'home', awayWater: .95, homeWater: .95 },
+}] }, now).tasks[0];
+const changed = { status: 'blocked', issues: [{ code: 'NBA_ANALYSIS_QUOTE_CHANGED' }] };
+for (const second of ['ready', 'moved-again', 'market-closed']) {
+  let reads = 0;
+  const attempts = [];
+  const result = await analyzeNbaJobTask(task, async query => {
+    attempts.push(query.quoteFingerprint);
+    return attempts.length === 2 && second === 'ready' ? { ...payload, observedAt: query.observedAt } : changed;
+  }, async () => ({ tasks: ++reads === 1 ? [task] : second === 'market-closed' ? [] : [repriced] }));
+  assert.equal(reads, 2);
+  assert.deepEqual(attempts, second === 'market-closed' ? [task.nbaQuery.quoteFingerprint] :
+    [task.nbaQuery.quoteFingerprint, repriced.nbaQuery.quoteFingerprint]);
+  assert.equal(result.ok, second === 'ready');
+  assert.equal(result.task.nbaQuery.quoteFingerprint, attempts.at(-1));
+}
 const readyOriginal = { ...ready, payload, task };
 let display = mergeNbaAnalysisResults({ league: 'NBA', date, results: [readyOriginal] }, board.rows, date);
 assert.equal(display[0].result.prediction.total, 219); assert.equal(nbaResultQuoteCurrent(display[0], now), true);
