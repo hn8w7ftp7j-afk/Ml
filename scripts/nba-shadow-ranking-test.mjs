@@ -100,6 +100,17 @@ function nodes(value){
  return value==null||value===false?[]:[value];
 }
 const render=(input,at,boardDate=date)=>{uiHook=0;return nodes(sandbox.exports.default({rows:input,date:boardDate,now:at,onAnalyze:()=>{},busy:false}));};
+const linkedRow={ ...row, result: { ...row.result, game: row.game,
+  persistence: { status: 'saved', persisted: true, revision: 'a'.repeat(64) } } };
+const linkedButtons=render([linkedRow],now).filter(n=>n?.type==='BetRecordButton');
+assert.equal(linkedButtons.length,8);
+assert.ok(linkedButtons.every(b=>b.props.entry.analysisRevision===linkedRow.result.persistence.revision));
+const linkedOrder=buildNbaShadowOrder(buildNbaShadowRanking([linkedRow],date,now).entries
+  .map(e=>({...e,score:8.5,expectedNet:4,robustExpectedNet:2}))).flatMap(g=>g.entries);
+assert.equal(linkedOrder.length,8);
+assert.ok(linkedOrder.every(e=>e.analysisRevision===linkedRow.result.persistence.revision));
+assert.ok(render([linkedRow],now+180001).filter(n=>n?.type==='BetRecordButton')
+  .every(b=>!b.props.allowNew && b.props.entry.analysisRevision===undefined),'historical prices never supply a new reference');
 const staleUi=render([row],now+180001);
 assert.equal(staleUi.filter(n=>n?.props?.['data-nba-rank-key']).length,8);
 assert.ok(staleUi.includes('上次分析｜歷史盤口'));

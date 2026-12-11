@@ -6,7 +6,8 @@ import { summarizeHighScoreBets } from '../lib/league-bet-status.js';
 import { loadNbaUpcomingBoard } from '../lib/nba/analysis-ui-policy.js';
 import { analyzeNbaPreseason } from '../lib/nba/preseason-model.js';
 import { buildNbaShadowRanking, buildNbaShadowOrder, buildNbaBetReminder } from '../lib/nba/shadow-ranking.js';
-import { readNbaBetRetries, storeNbaBetRetries } from '../lib/nba/manual-bet-retry.js';
+import { nbaBetRevisionFields, readNbaBetRetries, storeNbaBetRetries } from '../lib/nba/manual-bet-retry.js';
+import { nbaManualRecordStats } from '../lib/nba/manual-bet-stats.js';
 
 // Exercise the actual provider and its effects without a DOM or real timers.
 // Only React's scheduling surface, network, and browser events are simulated.
@@ -25,6 +26,12 @@ function visibleText(node) {
     return visibleText([children].flat().find(child => child?.type === 'summary'));
   }
   return visibleText(children);
+}
+
+function evidenceProps(node) {
+  if (Array.isArray(node)) return node.flatMap(evidenceProps);
+  if (!node?.props) return [];
+  return node.type === 'NbaBetAnalysisEvidence' ? [node.props] : evidenceProps(node.props.children);
 }
 
 function mount(initialProps, tabData = new Map()) {
@@ -73,11 +80,14 @@ function mount(initialProps, tabData = new Map()) {
       if (id === 'react') return react;
       if (id === 'react/jsx-runtime') return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (id.endsWith('/league-bet-status.js')) return { summarizeHighScoreBets };
+      if (id.endsWith('/giving-score-lookup.js')) return { NbaGivingScoreLookup: 'NbaGivingScoreLookup' };
+      if (id.endsWith('/bet-analysis-evidence.js')) return { NbaBetAnalysisEvidence: 'NbaBetAnalysisEvidence' };
       if (id.endsWith('/manual-bet-retry.js')) return {
+        nbaBetRevisionFields,
         readNbaBetRetries: date => readNbaBetRetries(date, sandbox.window),
         storeNbaBetRetries: (date, attempts) => storeNbaBetRetries(date, attempts, sandbox.window),
       };
-      if (id.endsWith('/manual-bet-stats.js')) return { nbaManualRecordStats: () => { throw Error('Unexpected child statistics render'); } };
+      if (id.endsWith('/manual-bet-stats.js')) return { nbaManualRecordStats };
       throw Error(`Unexpected provider dependency: ${id}`);
     },
     fetch: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })),
@@ -98,6 +108,7 @@ function mount(initialProps, tabData = new Map()) {
     requests, flush, document,
     ledger: () => tree.props.value,
     actionText: props => visibleText(sandbox.exports.NbaBetRecordButton(props)),
+    evidence: props => evidenceProps(props ? sandbox.exports.NbaBetRecordButton(props) : sandbox.exports.NbaBetRecords()),
     button: props => sandbox.exports.NbaBetRecordButton(props)?.props.children.find(child => child?.type === 'button'),
     async update(patch) { props = { ...props, ...patch }; render(); await flush(); },
     async respond(request, value, ok = true) {
@@ -140,6 +151,7 @@ await state.flush();
 assert.equal(changes.at(-1).state, 'pending', 'a pending write cannot report a confirmed or unrecorded bet');
 assert.ok(state.button({entry:moved}).props.disabled, 'a second price cannot be recorded while the first receipt is pending');
 assert.equal(JSON.parse(state.requests[0].options.body).stake, 10000);
+assert.ok(!Object.hasOwn(JSON.parse(state.requests[0].options.body), 'analysisRevision'), 'a manual contract needs no inference when no analysis was saved');
 await state.tick();
 assert.equal(state.requests.length, 1, 'background refresh must not invalidate an in-flight save');
 await state.respond(state.requests.shift(), { ok: true, record, persistence: 'durable_database' });
@@ -298,14 +310,17 @@ console.log('NBA league bet status PASS: hidden ledger, durable save/cancel/rest
 
 // The server may have committed the original POST even when its reply is lost.
 // A subsequent read can reveal the original record or leave its retry pending.
-for (const savedByServer of [false, true]) {
+for (const [savedByServer, revision] of [[false, 'a'.repeat(64)], [true, 'b'.repeat(64)], [false, undefined], [false, ['c'.repeat(64)]]]) {
   const tabData = new Map(), reports = [];
   const props = { date, active: true, candidates: [candidate], onHighScoreStatusChange: value => reports.push(value) };
   let retryState = mount(props, tabData);
   await retryState.respond(retryState.requests.shift(), { ok: true, records: [] });
-  const uncertain = retryState.button({ entry }).props.onClick();
+  const uncertain = retryState.button({ entry: { ...entry, analysisRevision: revision, score: 9.9,
+    expectedNet: 99, robustExpectedNet: 45, analysisEvidence: { score: 9.9 }, modelVersion: 'client' } }).props.onClick();
   const firstRequest = retryState.requests.shift();
   const originalContract = JSON.parse(firstRequest.options.body);
+  assert.equal(originalContract.analysisRevision, typeof revision === 'string' ? revision : undefined);
+  for (const field of ['score','expectedNet','robustExpectedNet','analysisEvidence','modelVersion']) assert.ok(!Object.hasOwn(originalContract, field));
   await retryState.respond(firstRequest, { ok: false, error: '保存回覆逾時' }, false);
   await uncertain;
   await retryState.flush();
@@ -321,9 +336,9 @@ for (const savedByServer of [false, true]) {
   if (!savedByServer) {
     assert.equal(reports.at(-1).state, 'pending', 'an unresolved attempt survives a same-tab page reload');
     assert.match(retryState.actionText({ entry: moved }), /重試/);
-    const retry = retryState.button({ entry: moved }).props.onClick();
+    const retry = retryState.button({ entry: { ...moved, analysisRevision: 'f'.repeat(64) } }).props.onClick();
     const secondRequest = retryState.requests.shift();
-    assert.deepEqual(JSON.parse(secondRequest.options.body), originalContract, 'retry the originally clicked 115平 and its water after a move to 114.5');
+    assert.deepEqual(JSON.parse(secondRequest.options.body), originalContract, 'retry the original 115平, water and original revision (including missing) after both price and model change');
     await retryState.respond(secondRequest, { ok: true, record, persistence: 'durable_database' });
     await retry;
     await retryState.flush();
@@ -345,6 +360,19 @@ await mismatch.flush();
 assert.equal(mismatch.ledger().records.length, 0, 'a receipt for a different market cannot confirm either position');
 assert.doesNotMatch(mismatch.actionText({ entry: moved }), /已下注/);
 mismatch.unmount();
+
+// Both the card and the ledger show the saved receipt, even after repricing.
+const savedRecord = { ...record, recordedAt: '2026-10-19T01:01:00Z', analysisLinkStatus: 'VERIFIED',
+  analysisEvidence: { status: 'VERIFIED', S: 7.8, W: 4.5, R: 1.2 } };
+const receiptUi = mount({ date, active: true, candidates: [candidate] });
+await receiptUi.respond(receiptUi.requests.shift(), { ok: true, records: [savedRecord] });
+const [cardEvidence] = receiptUi.evidence({ entry: { ...moved, score: 9.9, analysisRevision: 'c'.repeat(64) } });
+assert.equal(cardEvidence.bet, savedRecord);
+assert.equal(cardEvidence.compact, true);
+const [ledgerEvidence] = receiptUi.evidence();
+assert.equal(ledgerEvidence.bet, savedRecord);
+assert.ok(!ledgerEvidence.compact);
+receiptUi.unmount();
 
 const unavailable = mount({ date, active: true, candidates: [candidate] });
 await unavailable.respond(unavailable.requests.shift(), { ok: false, error: 'database unavailable' }, false);

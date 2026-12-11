@@ -7,6 +7,7 @@ import { transform } from 'next/dist/build/swc/index.js';
 import { NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaCupFinalLabel } from '../lib/nba/labels.js';
 import { nbaResultQuoteCurrent, validNbaJob, isNbaOpeningModelVersion } from '../lib/nba/analysis-job-display.js';
 import { nbaMarketDisplayState } from '../lib/nba/market-display-state.js';
+import { buildNbaAnalysisCapture, restoreNbaAnalysisBoard } from '../lib/nba/analysis-journal.js';
 import { nbaMarketScore, nbaMissingScoreReason } from '../lib/nba/market-score.js';
 import { matchNbaReaderGame, nbaReaderDisplayStatus } from '../lib/nba/reader-display.js';
 import { regularMarket } from '../lib/nba/regular-markets.js';
@@ -44,7 +45,7 @@ const scope = { React, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteC
   nbaOpeningMarketCoverage: () => ({}),
   NbaBetRecordButton: ({ entry, allowNew = true }) => React.createElement('button', { 'data-test': 'record',
     'data-line': entry.line, 'data-side': entry.side, 'data-line-side': entry.lineSide, 'data-water': entry.water,
-    'data-allow-new': allowNew }, '紀錄實際下注'),
+    'data-allow-new': allowNew, 'data-analysis-revision': entry.analysisRevision }, '紀錄實際下注'),
   NbaBetRecordProvider: ({ children }) => React.createElement(React.Fragment, null, children),
   NbaBetRecords: () => null, NbaShadowRanking: () => null, AnalysisNotificationControl: () => null, AllLeagueProgress: () => null,
 };
@@ -54,6 +55,32 @@ const freshMarkup = card(row);
 assert.match(freshMarkup, /data-test="record"/);
 assert.doesNotMatch(freshMarkup, /已保存分析｜賽程待核對/);
 assert.match(freshMarkup, /<button class="secondary">重新分析這一場<\/button>/);
+assert.doesNotMatch(freshMarkup, /data-analysis-revision/, 'an analysis without a receipt must not invent a revision');
+
+// The original save receipt and the database-restored view identify the same
+// market. Neither an unrelated quote change nor a re-render can reassign it.
+const { persistence: ignored, ...analysis } = result;
+const capture = buildNbaAnalysisCapture({ ...analysis, quoteHash: 'a'.repeat(64) });
+const capturedAt = new Date(now + 1000).toISOString();
+const direct = { ...row, result: { ...analysis, persistence: { persisted: true, status: 'saved', capturedAt, revision: capture.revision } } };
+const recovered = await restoreNbaAnalysisBoard({ date, league: 'NBA', rows: [{ ...row, result: null }] },
+  { db: async () => [{ ...capture, captured_at: capturedAt }] });
+assert.equal(recovered.savedAnalysisStatus, 'ready');
+for (const sourceRow of [direct, recovered.rows[0]]) {
+  assert.equal(card(sourceRow).split(`data-analysis-revision="${capture.revision}"`).length - 1, 2);
+  const entries = buildNbaShadowRanking([sourceRow], date, now).entries;
+  assert.equal(entries.length, 2);
+  assert.ok(entries.every(e => e.analysisRevision === capture.revision));
+  const retained = { ...sourceRow, scheduleVerified: false, readOnly: true };
+  assert.doesNotMatch(card(retained), /data-analysis-revision/);
+  assert.doesNotMatch(card({ ...sourceRow, quote: { fullRunline: { ...quote.fullRunline, homeWater: .971 } } }), /data-analysis-revision/);
+  assert.doesNotMatch(card({ ...sourceRow, quote: { fullRunline: { ...quote.fullRunline, lineSide: 'away' } } }), /data-analysis-revision/);
+  assert.doesNotMatch(card({ ...sourceRow, game: { ...game, startTime: '2026-10-28T23:01:00Z' } }), /data-analysis-revision/);
+  assert.doesNotMatch(card({ ...sourceRow, game: { ...game, home: game.away, away: game.home } }), /data-analysis-revision/);
+  assert.doesNotMatch(card({ ...sourceRow, result: { ...sourceRow.result, date: '2026-10-30' } }), /data-analysis-revision/);
+  assert.doesNotMatch(card({ ...sourceRow, result: { ...sourceRow.result, game: { ...game, league: 'MLB' } } }), /data-analysis-revision/);
+}
+assert.doesNotMatch(card({ ...direct, result: { ...direct.result, persistence: { ...direct.result.persistence, persisted: false } } }), /data-analysis-revision/);
 
 // A newer Reader price owns the headline and the manual record contract. The
 // previous estimates must stay attached to the earlier price in a closed detail.

@@ -29,6 +29,7 @@ import { currentWrWarnings, wrGapExceedsReference } from '../lib/wr-gap-warning.
 import { rankingWarningPresentation, rankingStatusText } from '../lib/ranking-display.js';
 import { nbaLeagueIndicator } from '../lib/nba/league-indicator.js';
 import NbaMainWorkspace from './nba/main-workspace.js';
+import { NbaBetAnalysisEvidence, NbaGivingScoreBreakdown } from './nba/bet-analysis-evidence.js';
 import dynamic from 'next/dynamic';
 import { MAIN_SOCCER_LEAGUES, mainSportHref, mainSportSelection } from '../lib/main-sport-navigation.js';
 import { loadNbaUpcomingBoard } from '../lib/nba/analysis-ui-policy.js';
@@ -1293,6 +1294,9 @@ function BetLedgerDashboard({ bets, cloudLedgerStatus, cloudLedgerBusy, settleme
             return <BreakdownButton key={id} label={label} active={selectedMarket === id} summary={summarizeBetLedger(rows).overall} onClick={() => setSelectedMarket(selectedMarket === id ? 'ALL' : id)}/>;
           })}
         </div>
+        {group.market === '全場讓分' && ['ALL', 'NBA'].includes(selectedLeague)
+          && ['ALL', group.market, 'FULL_RUNLINE_STAT_GIVING'].includes(selectedMarket)
+          && <NbaGivingScoreBreakdown bets={filteredBets} scope={`${period}|${selectedLeague}|${selectedMarket}`}/>}
         {unclassified > 0 && <p className="muted">{unclassified} 筆{group.market}紀錄的盤口缺失或類型衝突：保留在合計與原明細，不擅自歸類。</p>}
       </div>;
     })}
@@ -1321,7 +1325,9 @@ function BetLedgerDashboard({ bets, cloudLedgerStatus, cloudLedgerBusy, settleme
     <div className="ledgerSectionHead"><h3>3. 下注明細</h3><span>{filteredBets.length} 注｜不可變帳本</span></div>
     {detailPageCount > 1 && <nav className="periodTabs" aria-label="下注明細分頁"><button disabled={activeDetailPage === 0} onClick={() => setDetailPage(activeDetailPage - 1)}>上一頁</button><span role="status">第 {activeDetailPage + 1}／{detailPageCount} 頁｜每頁 {detailPageSize} 筆｜總計含全部紀錄</span><button disabled={activeDetailPage === detailPageCount - 1} onClick={() => setDetailPage(activeDetailPage + 1)}>下一頁</button></nav>}
     {filteredBets.length ? detailBets.map(bet => <div className="betRow" key={bet.id}>
-      <div><strong><span className="leagueBadge inline">{bet.league}</span>{translateTeamText(bet.pick)}｜{waterText(bet.water)}</strong><span>{translateTeamText(bet.matchup)}｜{bet.market}｜{hasUnverifiedFirst5Settlement(bet) ? '舊賽果待核驗' : statusText(bet.status)}{bet.status === 'SETTLED' && !hasUnverifiedFirst5Settlement(bet) && bet.settlement?.outcome ? `｜${outcomeText(bet.settlement.outcome)}` : ''}</span><small>下注：{localTime(bet.placedAt)}｜{Number(bet.stake || 0).toLocaleString()}元｜{isNativePerformanceBet(bet) ? '本人申報原始紀錄' : `下注時 ${compactModelMetrics(bet)}`}｜{hasUnverifiedFirst5Settlement(bet) ? '原始下注保留；缺少正式上半比分，暫不納入結算績效' : String(bet.performanceEligibility || '').startsWith('EXCLUDED_') ? '不可驗證舊紀錄：不納入績效' : isNativePerformanceBet(bet) ? (bet.settlement?.source === 'SELF_REPORTED_USER_CONFIRMED' ? '帳戶自行申報損益｜未推定勝負' : '實際紀錄績效｜未納入模型驗證') : '實際下注績效已收錄｜S分數僅作影子分組'}</small>{!isNativePerformanceBet(bet) && <BetPriceComparison bet={bet} currentRow={priceFeed[bet.id]?.current || null} closingRow={priceFeed[bet.id]?.closing || null} readerChecked={priceFeedChecked} showExactLabel/>}</div>
+      <div><strong><span className="leagueBadge inline">{bet.league}</span>{translateTeamText(bet.pick)}｜{waterText(bet.water)}</strong><span>{translateTeamText(bet.matchup)}｜{bet.market}｜{hasUnverifiedFirst5Settlement(bet) ? '舊賽果待核驗' : statusText(bet.status)}{bet.status === 'SETTLED' && !hasUnverifiedFirst5Settlement(bet) && bet.settlement?.outcome ? `｜${outcomeText(bet.settlement.outcome)}` : ''}</span><small>下注：{localTime(bet.placedAt)}｜{Number(bet.stake || 0).toLocaleString()}元｜{isNativePerformanceBet(bet) ? '本人申報原始紀錄' : `下注時 ${compactModelMetrics(bet)}`}｜{hasUnverifiedFirst5Settlement(bet) ? '原始下注保留；缺少正式上半比分，暫不納入結算績效' : String(bet.performanceEligibility || '').startsWith('EXCLUDED_') ? '不可驗證舊紀錄：不納入績效' : isNativePerformanceBet(bet) ? (bet.settlement?.source === 'SELF_REPORTED_USER_CONFIRMED' ? '帳戶自行申報損益｜未推定勝負' : '實際紀錄績效｜未納入模型驗證') : '實際下注績效已收錄｜S分數僅作影子分組'}</small>
+      {isNbaPerformanceBet(bet) && <NbaBetAnalysisEvidence bet={bet}/>}
+      {!isNativePerformanceBet(bet) && <BetPriceComparison bet={bet} currentRow={priceFeed[bet.id]?.current || null} closingRow={priceFeed[bet.id]?.closing || null} readerChecked={priceFeedChecked} showExactLabel/>}</div>
       <div className="betRowResult"><strong>{hasUnverifiedFirst5Settlement(bet) ? '舊賽果待核驗' : bet.status === 'SETTLED' ? moneyText(bet.settlement?.netProfit) : bet.status === 'CANCELLED' ? '已取消' : bet.status === 'MANUAL_REVIEW' ? '需確認賽果' : '待結算'}</strong>{bet.status !== 'SETTLED' && (bet.settlementError || bet.lastResultError) && <small className="settlementPendingReason">{bet.settlementError || bet.lastResultError}</small>}{bet.status === 'OPEN' && Number.isFinite(Date.parse(bet.gameDate || '')) && Date.now() < Date.parse(bet.gameDate) && <button className="mini cancel" disabled={isSoccerPerformanceBet(bet) ? soccerLedgerFor(bet).busy || soccerLedgerFor(bet).state !== 'ready' : isNbaPerformanceBet(bet) ? nbaLedgerBusy || nbaLedger.state !== 'ready' : cloudLedgerBusy || cloudLedgerStatus?.state !== 'ready'} onClick={() => cancelLedgerBet(bet)}>取消下注</button>}{isSoccerPerformanceBet(bet) && bet.status === 'CANCELLED' && <button className="mini secondary" disabled={soccerLedgerFor(bet).busy || soccerLedgerFor(bet).state !== 'ready'} onClick={() => soccerLedgerFor(bet).changeStatus(bet, 'restore')}>重新紀錄下注</button>}<small>下注證據永久保留；取消只變更狀態，不會刪除</small></div>
     </div>) : <div className="emptySmall">{statsReady ? '這個篩選範圍目前沒有下注紀錄。' : '帳本尚未完整同步。'}</div>}
   </section>;

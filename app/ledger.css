@@ -730,3 +730,69 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.nbaGivingScores {
+  margin-top: 10px;
+  border: 1px solid #294b68;
+  border-radius: 12px;
+  background: #081a2b;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nbaGivingScores > summary {
+  padding: 12px;
+  cursor: pointer;
+  font-weight: 750;
+  color: #d7edff;
+}
+
+.nbaGivingScores > summary:focus-visible {
+  outline: 2px solid #7ab8ff;
+  outline-offset: 2px;
+}
+
+.nbaGivingScores small,
+.nbaGivingScores p {
+  display: block;
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  font-weight: 400;
+  color: #a5bed5;
+}
+
+.nbaGivingScores p { margin: 8px 12px 12px; }
+.nbaGivingScores table { width: 100%; border-collapse: collapse; }
+.nbaGivingScores th,
+.nbaGivingScores td {
+  padding: 9px 5px;
+  text-align: right;
+  border-top: 1px solid #233d57;
+}
+
+.nbaGivingScores th:first-child { text-align: left; padding-left: 12px; }
+.nbaGivingScores tr > :last-child { padding-right: 12px; }
+.nbaGivingScores thead { color: #b1cde6; font-size: 12px; }
+.nbaGivingScores tfoot { background: #102c45; font-weight: 700; }
+.nbaBetEvidence { display: block; overflow-wrap: anywhere; line-height: 1.65; }
+
+@media (max-width: 400px) {
+  .nbaGivingScores table { font-size: 12px; }
+  .nbaGivingScores th, .nbaGivingScores td { padding: 8px 2px; }
+  .nbaGivingScores th:first-child { padding-left: 7px; }
+  .nbaGivingScores tr > :last-child { padding-right: 7px; }
+}
+
+.nbaLegacyScores { border-top: 1px solid #31506a; }
+.nbaLegacyScores h4 { margin: 12px; color: #e9c78e; }
+.nbaLegacyScores button { min-height: 44px; max-width: calc(100% - 24px); margin: 0 12px 12px; }
+.nbaLegacyScores tfoot { background: #273044; color: #f2d5a2; }
+
+.nbaGivingLookup { margin: 12px 0; }
+.nbaGivingLookup button { min-height: 44px; }
+.nbaGivingScores > h4 { margin: 12px; color: #d7edff; }
+.nbaGivingControls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.nbaGivingControls label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.nbaGivingControls select { background: #071522; border: 1px solid #355674; border-radius: 8px; color: #eaf4ff; padding: 8px; font-size: 16px; min-height: 44px; }
+.nbaGivingControls button { width: auto; }
