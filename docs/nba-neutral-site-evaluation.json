@@ -1,0 +1,628 @@
+{
+  "version": "nba-neutral-site-replay-v1",
+  "sport": "NBA",
+  "frozenSpreadModel": "nba-regular-cross-season-v1",
+  "frozenSpreadObservationsSha256": "52943596ad456caab6ea19bd1553909ca0729cc06cabe955d0c51f3f0f2fa341",
+  "frozenTotalsProtocolSha256": "01bd869099a83f1113e499732ebc6bac10be5f716961ca7ef02aa793f09ce795",
+  "historySha256": [
+    "c46f87eec3e44af1c5fa069cb8c372648aef2d67b26d0821fcfb17878882310d",
+    "7281aab38f4fd01f71d21e690e7db5b94f09b06eb0c2b9a66d378cdfdfa59522",
+    "9a57ff85ce3f93e8aae8ddf2ce00dab77f4b7b4e052b6a7aae821f124e1894c6",
+    "dbba448fefb530dcbb967c4858c90212472e8fe80c1dbc5545c48e0c4dbbdcc1"
+  ],
+  "archivedGames": 23050,
+  "providerNeutralGames": 33,
+  "unionOfFlaggedAndDocumentedVenueGames": 126,
+  "unresolvedNeutralFlagGameIds": [
+    "nba:espn:game:401607495"
+  ],
+  "affirmativeArchiveFlagsAfterKnownConflicts": 32,
+  "documentedThirdCityIdsWithBothNeutralFlagsFalse": [
+    "nba:espn:game:310304017",
+    "nba:espn:game:310305017",
+    "nba:espn:game:401468594",
+    "nba:espn:game:401607493",
+    "nba:espn:game:401607494"
+  ],
+  "cupFinalIdsPresentInRegularArchive": [
+    "nba:espn:game:401607495",
+    "nba:espn:game:401734908"
+  ],
+  "primaryCohortCupFinalIds": {
+    "spread": [],
+    "totals": []
+  },
+  "censusScope": "provider_neutral_flags_physical_off_home_venues_and_restart_are_distinct_cohorts",
+  "neutralProbabilityCalibration": "not_established_for_cup_finals",
+  "evidenceCounts": [
+    {
+      "year": 2007,
+      "providerFlagged": 0,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2008,
+      "providerFlagged": 0,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2009,
+      "providerFlagged": 0,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2010,
+      "providerFlagged": 0,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2011,
+      "providerFlagged": 0,
+      "additionalDocumentedOffHome": 2,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2013,
+      "providerFlagged": 1,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2014,
+      "providerFlagged": 1,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2015,
+      "providerFlagged": 2,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2016,
+      "providerFlagged": 2,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2017,
+      "providerFlagged": 3,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2018,
+      "providerFlagged": 3,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2019,
+      "providerFlagged": 3,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2020,
+      "providerFlagged": 3,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 88,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2021,
+      "providerFlagged": 0,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2022,
+      "providerFlagged": 0,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2023,
+      "providerFlagged": 1,
+      "additionalDocumentedOffHome": 1,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2024,
+      "providerFlagged": 3,
+      "additionalDocumentedOffHome": 2,
+      "separateRestart": 0,
+      "disputedFlags": 1
+    },
+    {
+      "year": 2025,
+      "providerFlagged": 6,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    },
+    {
+      "year": 2026,
+      "providerFlagged": 5,
+      "additionalDocumentedOffHome": 0,
+      "separateRestart": 0,
+      "disputedFlags": 0
+    }
+  ],
+  "cohorts": {
+    "spreadHoldout": {
+      "year": 2026,
+      "role": "affirmative_archived_flags_subgroup_of_original_v1_holdout",
+      "gameIds": [
+        "nba:espn:game:401809837",
+        "nba:espn:game:401809838",
+        "nba:espn:game:401810002",
+        "nba:espn:game:401810433",
+        "nba:espn:game:401810457"
+      ],
+      "targets": {
+        "fullMargin": {
+          "market": "fullRunline",
+          "metrics": {
+            "samples": 5,
+            "earlySamples": 1,
+            "probabilitySamples": 5,
+            "modelMAE": 10.7024639758795,
+            "baselineMAE": 10.590163922051719,
+            "earlyModelMAE": 6.213137164326286,
+            "earlyBaselineMAE": 9.920975609756084,
+            "modelBrier": 0.2875778043787114,
+            "baselineBrier": 0.2689107842837966,
+            "modelLogLoss": 0.810256252554213,
+            "baselineLogLoss": 0.739854002709783
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples",
+            "earlySamples",
+            "modelMAE",
+            "modelBrier",
+            "modelLogLoss"
+          ],
+          "missingTargetPredictions": 0
+        },
+        "halfMargin": {
+          "market": "firstHalfRunline",
+          "metrics": {
+            "samples": 5,
+            "earlySamples": 1,
+            "probabilitySamples": 5,
+            "modelMAE": 8.29526599177899,
+            "baselineMAE": 7.319828868553242,
+            "earlyModelMAE": 4.0185370556325,
+            "earlyBaselineMAE": 2.575121951219515,
+            "modelBrier": 0.20897992515067831,
+            "baselineBrier": 0.22463699040425272,
+            "modelLogLoss": 0.6072206505038418,
+            "baselineLogLoss": 0.6410771105095416
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples",
+            "earlySamples",
+            "modelMAE",
+            "earlyModelMAE"
+          ],
+          "missingTargetPredictions": 0
+        }
+      }
+    },
+    "totalsHoldout": {
+      "year": 2011,
+      "role": "affirmative_archived_flags_subgroup_of_original_earlier_era_v6_holdout",
+      "gameIds": [],
+      "targets": {
+        "fullTotal": {
+          "market": "fullTotal",
+          "metrics": {
+            "samples": 0,
+            "earlySamples": 0,
+            "probabilitySamples": 0,
+            "modelMAE": null,
+            "baselineMAE": null,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": null,
+            "baselineBrier": null,
+            "modelLogLoss": null,
+            "baselineLogLoss": null
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient",
+            "modelMAE_unavailable",
+            "earlyModelMAE_unavailable",
+            "modelBrier_unavailable",
+            "modelLogLoss_unavailable"
+          ],
+          "missingTargetPredictions": 0
+        },
+        "halfTotal": {
+          "market": "firstHalfTotal",
+          "metrics": {
+            "samples": 0,
+            "earlySamples": 0,
+            "probabilitySamples": 0,
+            "modelMAE": null,
+            "baselineMAE": null,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": null,
+            "baselineBrier": null,
+            "modelLogLoss": null,
+            "baselineLogLoss": null
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient",
+            "modelMAE_unavailable",
+            "earlyModelMAE_unavailable",
+            "modelBrier_unavailable",
+            "modelLogLoss_unavailable"
+          ],
+          "missingTargetPredictions": 0
+        }
+      }
+    },
+    "totalsOffHomeVenueSensitivity": {
+      "year": 2011,
+      "role": "documented_third_city_both_provider_and_nba_neutral_flags_false",
+      "gameIds": [
+        "nba:espn:game:310304017",
+        "nba:espn:game:310305017"
+      ],
+      "targets": {
+        "fullTotal": {
+          "market": "fullTotal",
+          "metrics": {
+            "samples": 2,
+            "earlySamples": 0,
+            "probabilitySamples": 2,
+            "modelMAE": 48.675305981910725,
+            "baselineMAE": 47.02634133489032,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": 0.29753708297988957,
+            "baselineBrier": 0.23555105281779337,
+            "modelLogLoss": 0.7884917336108894,
+            "baselineLogLoss": 0.6642358925494509
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient",
+            "modelMAE_worse_than_baseline",
+            "earlyModelMAE_unavailable",
+            "modelBrier_worse_than_baseline",
+            "modelLogLoss_worse_than_baseline"
+          ],
+          "missingTargetPredictions": 0
+        },
+        "halfTotal": {
+          "market": "firstHalfTotal",
+          "metrics": {
+            "samples": 2,
+            "earlySamples": 0,
+            "probabilitySamples": 2,
+            "modelMAE": 14.530091336550846,
+            "baselineMAE": 14.519307864403174,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": 0.25281297205381537,
+            "baselineBrier": 0.25047770834846783,
+            "modelLogLoss": 0.6988041570803196,
+            "baselineLogLoss": 0.6941033352627705
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient",
+            "modelMAE_worse_than_baseline",
+            "earlyModelMAE_unavailable",
+            "modelBrier_worse_than_baseline",
+            "modelLogLoss_worse_than_baseline"
+          ],
+          "missingTargetPredictions": 0
+        }
+      }
+    },
+    "recentTotals": {
+      "year": 2026,
+      "role": "viewed_v6_development_year_not_independent",
+      "gameIds": [
+        "nba:espn:game:401809837",
+        "nba:espn:game:401809838",
+        "nba:espn:game:401810002",
+        "nba:espn:game:401810433",
+        "nba:espn:game:401810457"
+      ],
+      "targets": {
+        "fullTotal": {
+          "market": "fullTotal",
+          "metrics": {
+            "samples": 5,
+            "earlySamples": 1,
+            "probabilitySamples": 5,
+            "modelMAE": 9.433225638321222,
+            "baselineMAE": 9.2267913080649,
+            "earlyModelMAE": 3.2868292682926494,
+            "earlyBaselineMAE": 3.2868292682926494,
+            "modelBrier": 0.24415557926409354,
+            "baselineBrier": 0.24659495057722164,
+            "modelLogLoss": 0.6814903316071965,
+            "baselineLogLoss": 0.6863353648061153
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient",
+            "modelMAE_worse_than_baseline"
+          ],
+          "missingTargetPredictions": 0
+        },
+        "halfTotal": {
+          "market": "firstHalfTotal",
+          "metrics": {
+            "samples": 5,
+            "earlySamples": 1,
+            "probabilitySamples": 5,
+            "modelMAE": 11.895372777375439,
+            "baselineMAE": 12.724400386719816,
+            "earlyModelMAE": 4.911707317073166,
+            "earlyBaselineMAE": 4.911707317073166,
+            "modelBrier": 0.21358396003798222,
+            "baselineBrier": 0.24891340025713654,
+            "modelLogLoss": 0.6198974327605775,
+            "baselineLogLoss": 0.6909713116644406
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient"
+          ],
+          "missingTargetPredictions": 0
+        }
+      }
+    },
+    "restart": {
+      "year": 2020,
+      "role": "mature_single_site_restart_retrospective_transfer_not_a_cup_holdout",
+      "gameIds": [
+        "nba:espn:game:401224686",
+        "nba:espn:game:401224687",
+        "nba:espn:game:401224688",
+        "nba:espn:game:401224689",
+        "nba:espn:game:401224690",
+        "nba:espn:game:401224691",
+        "nba:espn:game:401224692",
+        "nba:espn:game:401224713",
+        "nba:espn:game:401224714",
+        "nba:espn:game:401224715",
+        "nba:espn:game:401224716",
+        "nba:espn:game:401224717",
+        "nba:espn:game:401224718",
+        "nba:espn:game:401224719",
+        "nba:espn:game:401224720",
+        "nba:espn:game:401224721",
+        "nba:espn:game:401224722",
+        "nba:espn:game:401224723",
+        "nba:espn:game:401224724",
+        "nba:espn:game:401224725",
+        "nba:espn:game:401224726",
+        "nba:espn:game:401224727",
+        "nba:espn:game:401224728",
+        "nba:espn:game:401224729",
+        "nba:espn:game:401224730",
+        "nba:espn:game:401224731",
+        "nba:espn:game:401224732",
+        "nba:espn:game:401224733",
+        "nba:espn:game:401224734",
+        "nba:espn:game:401224735",
+        "nba:espn:game:401224736",
+        "nba:espn:game:401224737",
+        "nba:espn:game:401224738",
+        "nba:espn:game:401224739",
+        "nba:espn:game:401224740",
+        "nba:espn:game:401224741",
+        "nba:espn:game:401224742",
+        "nba:espn:game:401224743",
+        "nba:espn:game:401224744",
+        "nba:espn:game:401224745",
+        "nba:espn:game:401224746",
+        "nba:espn:game:401224747",
+        "nba:espn:game:401224748",
+        "nba:espn:game:401224749",
+        "nba:espn:game:401224750",
+        "nba:espn:game:401224751",
+        "nba:espn:game:401224752",
+        "nba:espn:game:401224753",
+        "nba:espn:game:401224754",
+        "nba:espn:game:401224755",
+        "nba:espn:game:401224756",
+        "nba:espn:game:401224757",
+        "nba:espn:game:401224758",
+        "nba:espn:game:401224759",
+        "nba:espn:game:401224760",
+        "nba:espn:game:401224761",
+        "nba:espn:game:401224762",
+        "nba:espn:game:401224763",
+        "nba:espn:game:401224764",
+        "nba:espn:game:401224765",
+        "nba:espn:game:401224766",
+        "nba:espn:game:401224767",
+        "nba:espn:game:401224768",
+        "nba:espn:game:401224769",
+        "nba:espn:game:401224770",
+        "nba:espn:game:401224771",
+        "nba:espn:game:401224772",
+        "nba:espn:game:401224773",
+        "nba:espn:game:401224774",
+        "nba:espn:game:401224775",
+        "nba:espn:game:401224776",
+        "nba:espn:game:401224777",
+        "nba:espn:game:401224778",
+        "nba:espn:game:401224779",
+        "nba:espn:game:401224780",
+        "nba:espn:game:401224781",
+        "nba:espn:game:401224782",
+        "nba:espn:game:401224783",
+        "nba:espn:game:401224784",
+        "nba:espn:game:401224785",
+        "nba:espn:game:401224786",
+        "nba:espn:game:401224787",
+        "nba:espn:game:401224788",
+        "nba:espn:game:401224789",
+        "nba:espn:game:401224790",
+        "nba:espn:game:401224791",
+        "nba:espn:game:401224792",
+        "nba:espn:game:401224793"
+      ],
+      "historySha256": "080aadb753fb77e15bd6ecf4e4560b6888255143b5c9990f9c3008317d293d2f",
+      "targets": {
+        "fullMargin": {
+          "market": "fullRunline",
+          "metrics": {
+            "samples": 88,
+            "earlySamples": 0,
+            "probabilitySamples": 88,
+            "modelMAE": 10.181579101769811,
+            "baselineMAE": 10.200097904585938,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": 0.2546958829254495,
+            "baselineBrier": 0.24787538496032271,
+            "modelLogLoss": 0.7069991152607664,
+            "baselineLogLoss": 0.689629258744784
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples",
+            "earlySamples",
+            "earlyModelMAE",
+            "modelBrier",
+            "modelLogLoss"
+          ],
+          "missingTargetPredictions": 0
+        },
+        "halfMargin": {
+          "market": "firstHalfRunline",
+          "metrics": {
+            "samples": 88,
+            "earlySamples": 0,
+            "probabilitySamples": 88,
+            "modelMAE": 9.389603178343725,
+            "baselineMAE": 9.296087936638763,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": 0.26582686849103043,
+            "baselineBrier": 0.25833236284773564,
+            "modelLogLoss": 0.7263351009286775,
+            "baselineLogLoss": 0.7102913831534112
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples",
+            "earlySamples",
+            "modelMAE",
+            "earlyModelMAE",
+            "modelBrier",
+            "modelLogLoss"
+          ],
+          "missingTargetPredictions": 0
+        },
+        "fullTotal": {
+          "market": "fullTotal",
+          "metrics": {
+            "samples": 88,
+            "earlySamples": 0,
+            "probabilitySamples": 88,
+            "modelMAE": 16.85908403947475,
+            "baselineMAE": 16.971894858871995,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": 0.24946205396169194,
+            "baselineBrier": 0.2387123057440041,
+            "modelLogLoss": 0.6925500930125645,
+            "baselineLogLoss": 0.6704792968102
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient",
+            "earlyModelMAE_unavailable",
+            "modelBrier_worse_than_baseline",
+            "modelLogLoss_worse_than_baseline"
+          ],
+          "missingTargetPredictions": 0
+        },
+        "halfTotal": {
+          "market": "firstHalfTotal",
+          "metrics": {
+            "samples": 88,
+            "earlySamples": 0,
+            "probabilitySamples": 88,
+            "modelMAE": 10.830594901385052,
+            "baselineMAE": 10.9496446634582,
+            "earlyModelMAE": null,
+            "earlyBaselineMAE": null,
+            "modelBrier": 0.23654804940588853,
+            "baselineBrier": 0.23499878684545078,
+            "modelLogLoss": 0.6663070270438332,
+            "baselineLogLoss": 0.6630175360291187
+          },
+          "historicalGatesPassed": false,
+          "failedChecks": [
+            "samples_insufficient",
+            "earlySamples_insufficient",
+            "probabilitySamples_insufficient",
+            "earlyModelMAE_unavailable",
+            "modelBrier_worse_than_baseline",
+            "modelLogLoss_worse_than_baseline"
+          ],
+          "missingTargetPredictions": 0
+        }
+      }
+    }
+  },
+  "anyOriginalHoldoutMarketPassed": false,
+  "status": "BLOCKED_NEUTRAL_VALIDATION",
+  "probabilityEvent": "frozen_pregame_reference_thresholds",
+  "historicalBettingWinRate": null,
+  "historicalReaderPricesEvaluated": false,
+  "strictPointInTime": false,
+  "promotionEligible": false
+}

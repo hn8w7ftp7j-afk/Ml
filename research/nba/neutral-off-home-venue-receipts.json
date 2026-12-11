@@ -1,0 +1,72 @@
+[
+  {
+    "espnId": "310304017",
+    "officialId": "0021000914",
+    "americanGameDate": "2011-03-04",
+    "arena": "The O2 Arena",
+    "city": "London",
+    "cardUrl": "https://www.nba.com/games?date=2011-03-04",
+    "cardSha256": "a36af54d90af51fa8b22beecd8c1444a5e263d01f5e9e981be4d65db28e335e5",
+    "cardNeutral": false,
+    "boxUrl": "https://www.nba.com/game/tor-vs-njn-0021000914/box-score",
+    "boxSha256": "476e5fa80789232b50ac0c94819382e56f4ffbefd921c7bc7308439a1320e060",
+    "boxNeutral": false,
+    "reviewDateTaipei": "2026-12-12"
+  },
+  {
+    "espnId": "310305017",
+    "officialId": "0021000925",
+    "americanGameDate": "2011-03-05",
+    "arena": "The O2 Arena",
+    "city": "London",
+    "cardUrl": "https://www.nba.com/games?date=2011-03-05",
+    "cardSha256": "6ab6410e0603e5edd86a72735e714d70cbc03f40cacb1c74c432fb18e314088b",
+    "cardNeutral": false,
+    "boxUrl": "https://www.nba.com/game/tor-vs-njn-0021000925/box-score",
+    "boxSha256": "07c6f685c52f6427ec74bd6179bc73a102161b28cd7bc7ad4642e3a14d5ed6c5",
+    "boxNeutral": false,
+    "reviewDateTaipei": "2026-12-12"
+  },
+  {
+    "espnId": "401468594",
+    "officialId": "0022200439",
+    "americanGameDate": "2022-12-17",
+    "arena": "Mexico City Arena",
+    "city": "Mexico City, Mexico",
+    "cardUrl": "https://www.nba.com/games?date=2022-12-17",
+    "cardSha256": "61695edeefa8a8ca4e0a5adf21f8e5a760d6ff2059c2f65fd61de991487f7e30",
+    "cardNeutral": false,
+    "boxUrl": "https://www.nba.com/game/mia-vs-sas-0022200439/box-score",
+    "boxSha256": "5c2b7561c1f297b7885b8327d7c26bb4154e7e49acf26a9de1c0612e37b9d3d9",
+    "boxNeutral": false,
+    "reviewDateTaipei": "2026-12-12"
+  },
+  {
+    "espnId": "401607494",
+    "officialId": "0022301229",
+    "americanGameDate": "2023-12-07",
+    "arena": "T-Mobile Arena",
+    "city": "Las Vegas",
+    "cardUrl": "https://www.nba.com/games?date=2023-12-07",
+    "cardSha256": "433268dfdb5cdaab13bf722b2054a102b84eecc692fa477165aed7a6e8a66282",
+    "cardNeutral": false,
+    "boxUrl": "https://www.nba.com/game/ind-vs-mil-0022301229/box-score",
+    "boxSha256": "a3cbc74e5ca312144e5f4ef64b8bbb38828a7cec7c65c9a1ea0c1a6db213776c",
+    "boxNeutral": false,
+    "reviewDateTaipei": "2026-12-12"
+  },
+  {
+    "espnId": "401607493",
+    "officialId": "0022301230",
+    "americanGameDate": "2023-12-07",
+    "arena": "T-Mobile Arena",
+    "city": "Las Vegas",
+    "cardUrl": "https://www.nba.com/games?date=2023-12-07",
+    "cardSha256": "433268dfdb5cdaab13bf722b2054a102b84eecc692fa477165aed7a6e8a66282",
+    "cardNeutral": false,
+    "boxUrl": "https://www.nba.com/game/nop-vs-lal-0022301230/box-score",
+    "boxSha256": "49ec839dc03df4d57a1879ec7ce7bb4c18247b5503e29dac2a94868b0a138ab6",
+    "boxNeutral": false,
+    "reviewDateTaipei": "2026-12-12"
+  }
+]
