@@ -1,0 +1,371 @@
+{
+  "sourceUrls": [
+    "https://www.nba.com/games?date=2025-12-16",
+    "https://www.nba.com/game/sas-vs-nyk-0062500001/box-score",
+    "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=401809839"
+  ],
+  "dataScope": "Selected original fields from the three published final-result documents.",
+  "header": {
+    "id": "401809839",
+    "uid": "s:40~l:46~e:401809839",
+    "season": {
+      "year": 2026,
+      "current": false,
+      "type": 2
+    },
+    "gameNote": "NBA Cup Championship",
+    "timeValid": true,
+    "competitions": [
+      {
+        "id": "401809839",
+        "uid": "s:40~l:46~e:401809839~c:401809839",
+        "date": "2025-12-17T01:30Z",
+        "neutralSite": true,
+        "status": {
+          "type": {
+            "id": "3",
+            "name": "STATUS_FINAL",
+            "state": "post",
+            "completed": true,
+            "description": "Final",
+            "detail": "Final",
+            "shortDetail": "Final"
+          }
+        },
+        "competitors": [
+          {
+            "id": "18",
+            "uid": "s:40~l:46~t:18",
+            "homeAway": "home",
+            "score": "124",
+            "linescores": [
+              {
+                "displayValue": "28"
+              },
+              {
+                "displayValue": "31"
+              },
+              {
+                "displayValue": "30"
+              },
+              {
+                "displayValue": "35"
+              }
+            ],
+            "team": {
+              "id": "18",
+              "uid": "s:40~l:46~t:18",
+              "abbreviation": "NY",
+              "displayName": "New York Knicks"
+            }
+          },
+          {
+            "id": "24",
+            "uid": "s:40~l:46~t:24",
+            "homeAway": "away",
+            "score": "113",
+            "linescores": [
+              {
+                "displayValue": "30"
+              },
+              {
+                "displayValue": "31"
+              },
+              {
+                "displayValue": "33"
+              },
+              {
+                "displayValue": "19"
+              }
+            ],
+            "team": {
+              "id": "24",
+              "uid": "s:40~l:46~t:24",
+              "abbreviation": "SA",
+              "displayName": "San Antonio Spurs"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "card": {
+    "leagueId": "00",
+    "gameId": "0062500001",
+    "seasonYear": "2025-26",
+    "seasonType": "IST Championship",
+    "gameTimeUtc": "2025-12-17T01:30:00Z",
+    "gameStatus": 3,
+    "info": "Championship",
+    "subInfo": "Neutral Site",
+    "isNeutral": true,
+    "cardHat": "Emirates NBA Cup",
+    "shareUrl": "https://www.nba.com/game/sas-vs-nyk-0062500001",
+    "actualStartTimeUTC": "2025-12-17T01:43:42Z",
+    "actualEndTimeUTC": "2025-12-17T04:06:26Z",
+    "awayTeam": {
+      "teamId": 1610612759,
+      "teamTricode": "SAS",
+      "score": 113,
+      "periods": [
+        {
+          "period": 1,
+          "score": 30
+        },
+        {
+          "period": 2,
+          "score": 31
+        },
+        {
+          "period": 3,
+          "score": 33
+        },
+        {
+          "period": 4,
+          "score": 19
+        }
+      ]
+    },
+    "homeTeam": {
+      "teamId": 1610612752,
+      "teamTricode": "NYK",
+      "score": 124,
+      "periods": [
+        {
+          "period": 1,
+          "score": 28
+        },
+        {
+          "period": 2,
+          "score": 31
+        },
+        {
+          "period": 3,
+          "score": 30
+        },
+        {
+          "period": 4,
+          "score": 35
+        }
+      ]
+    }
+  },
+  "box": {
+    "gameId": "0062500001",
+    "gameLabel": "Emirates NBA Cup",
+    "gameSubLabel": "Championship",
+    "isNeutral": true,
+    "gameStatus": 3,
+    "gameTimeUTC": "2025-12-17T01:30:00Z",
+    "awayTeamId": 1610612759,
+    "homeTeamId": 1610612752,
+    "awayTeam": {
+      "teamId": 1610612759,
+      "teamTricode": "SAS",
+      "score": 113,
+      "periods": [
+        {
+          "period": 1,
+          "periodType": "REGULAR",
+          "score": 30
+        },
+        {
+          "period": 2,
+          "periodType": "REGULAR",
+          "score": 31
+        },
+        {
+          "period": 3,
+          "periodType": "REGULAR",
+          "score": 33
+        },
+        {
+          "period": 4,
+          "periodType": "REGULAR",
+          "score": 19
+        }
+      ],
+      "players": [
+        {
+          "personId": 1630170,
+          "firstName": "Devin",
+          "familyName": "Vassell"
+        },
+        {
+          "personId": 203084,
+          "firstName": "Harrison",
+          "familyName": "Barnes"
+        },
+        {
+          "personId": 1628436,
+          "firstName": "Luke",
+          "familyName": "Kornet"
+        },
+        {
+          "personId": 1642264,
+          "firstName": "Stephon",
+          "familyName": "Castle"
+        },
+        {
+          "personId": 1628368,
+          "firstName": "De'Aaron",
+          "familyName": "Fox"
+        },
+        {
+          "personId": 1641705,
+          "firstName": "Victor",
+          "familyName": "Wembanyama"
+        },
+        {
+          "personId": 1642844,
+          "firstName": "Dylan",
+          "familyName": "Harper"
+        },
+        {
+          "personId": 1630577,
+          "firstName": "Julian",
+          "familyName": "Champagnie"
+        },
+        {
+          "personId": 1629640,
+          "firstName": "Keldon",
+          "familyName": "Johnson"
+        },
+        {
+          "personId": 202687,
+          "firstName": "Bismack",
+          "familyName": "Biyombo"
+        },
+        {
+          "personId": 1642868,
+          "firstName": "Carter",
+          "familyName": "Bryant"
+        },
+        {
+          "personId": 1629162,
+          "firstName": "Jordan",
+          "familyName": "McLaughlin"
+        },
+        {
+          "personId": 203482,
+          "firstName": "Kelly",
+          "familyName": "Olynyk"
+        },
+        {
+          "personId": 1631110,
+          "firstName": "Jeremy",
+          "familyName": "Sochan"
+        },
+        {
+          "personId": 1630322,
+          "firstName": "Lindy",
+          "familyName": "Waters III"
+        }
+      ]
+    },
+    "homeTeam": {
+      "teamId": 1610612752,
+      "teamTricode": "NYK",
+      "score": 124,
+      "periods": [
+        {
+          "period": 1,
+          "periodType": "REGULAR",
+          "score": 28
+        },
+        {
+          "period": 2,
+          "periodType": "REGULAR",
+          "score": 31
+        },
+        {
+          "period": 3,
+          "periodType": "REGULAR",
+          "score": 30
+        },
+        {
+          "period": 4,
+          "periodType": "REGULAR",
+          "score": 35
+        }
+      ],
+      "players": [
+        {
+          "personId": 1628404,
+          "firstName": "Josh",
+          "familyName": "Hart"
+        },
+        {
+          "personId": 1628384,
+          "firstName": "OG",
+          "familyName": "Anunoby"
+        },
+        {
+          "personId": 1626157,
+          "firstName": "Karl-Anthony",
+          "familyName": "Towns"
+        },
+        {
+          "personId": 1628969,
+          "firstName": "Mikal",
+          "familyName": "Bridges"
+        },
+        {
+          "personId": 1628973,
+          "firstName": "Jalen",
+          "familyName": "Brunson"
+        },
+        {
+          "personId": 203903,
+          "firstName": "Jordan",
+          "familyName": "Clarkson"
+        },
+        {
+          "personId": 1629011,
+          "firstName": "Mitchell",
+          "familyName": "Robinson"
+        },
+        {
+          "personId": 1642278,
+          "firstName": "Tyler",
+          "familyName": "Kolek"
+        },
+        {
+          "personId": 1630574,
+          "firstName": "Ariel",
+          "familyName": "Hukporti"
+        },
+        {
+          "personId": 1642359,
+          "firstName": "Pacôme",
+          "familyName": "Dadiet"
+        },
+        {
+          "personId": 1642885,
+          "firstName": "Mohamed",
+          "familyName": "Diawara"
+        },
+        {
+          "personId": 1641787,
+          "firstName": "Tosan",
+          "familyName": "Evbuomwan"
+        },
+        {
+          "personId": 1641998,
+          "firstName": "Trey",
+          "familyName": "Jemison III"
+        },
+        {
+          "personId": 1641755,
+          "firstName": "Kevin",
+          "familyName": "McCullar Jr."
+        },
+        {
+          "personId": 1627824,
+          "firstName": "Guerschon",
+          "familyName": "Yabusele"
+        }
+      ]
+    }
+  }
+}

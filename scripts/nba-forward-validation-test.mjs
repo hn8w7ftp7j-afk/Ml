@@ -42,6 +42,8 @@ const canonical = canonicalNbaForwardCaptures([base], { now });
 assert.equal(canonical.length, 4);
 const evaluations = canonical.map(c => evaluateNbaForwardCapture(c, result, official, now));
 assert.equal(evaluations.every(e => e.status === 'EVALUATED'), true);
+assert.equal(evaluateNbaForwardCapture(canonical[0],result,{...official,officialGameId:'0062500001',
+  competitionType:'NBA_CUP_CHAMPIONSHIP'},now).status,'PENDING','the manual Cup settlement scope does not release Cup outcomes for forward validation');
 const full = evaluations.find(e => e.marketKey === 'fullTotal');
 assert.equal(full.outcomes[0].result, 'PARTIAL_WIN');
 assert.equal(full.outcomes[0].fraction, .355); assert.equal(full.outcomes[0].unitProfit, .339025);

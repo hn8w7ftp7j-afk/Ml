@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { NBA_TEAM_LABELS } from '../../lib/nba/labels.js';
+import { NBA_TEAM_LABELS, nbaGameCompetitionLabel } from '../../lib/nba/labels.js';
 import { taipeiDate, validDate } from '../../lib/nba/identity.js';
 import { NBA_JOB_STORAGE, validNbaJob, mergeNbaAnalysisResults, nbaResultQuoteCurrent } from '../../lib/nba/analysis-job-display.js';
 import { nbaMarketScore, nbaMissingScoreReason } from '../../lib/nba/market-score.js';
@@ -94,7 +94,7 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
   const canAnalyze = !readOnly && row.canAnalyze && now - Date.parse(row.observedAt) < 180000
     && now - Date.parse(row.pageActivityAt || row.observedAt) < 180000 && Date.parse(row.game.startTime) > now;
   return <section className="gameCard" data-nba-game={row.game.id}>
-    <div className="gameHead"><div><h2>{name(row.game.away)}（客）@ {name(row.game.home)}（主）</h2><p>{localTime(row.game.startTime)}（台灣）｜{row.game.season?.label}｜{({ preseason: '季前賽', regular: '例行賽', postseason: '季後賽' })[row.game.seasonType] || '賽事類型待核對'}</p></div>
+    <div className="gameHead"><div><h2>{name(row.game.away)}（客）@ {name(row.game.home)}（主）</h2><p>{localTime(row.game.startTime)}（台灣）｜{row.game.season?.label}｜{nbaGameCompetitionLabel(row.game)}</p></div>
       <span className={`state ${readOnly || pendingAnalysis || validationPending.length ? 'unopened' : row.jobState === 'ready' ? 'done' : row.jobState === 'insufficient' || row.jobState === 'blocked' ? 'unopened' : row.jobState || 'queued'}`}>{readOnly ? '已保存分析｜賽程待核對' : pendingAnalysis ? hasMarketEstimate ? '部分市場已分析' : '待補分析' : validationPending.length ? estimatedMarkets.length ? '部分市場已分析' : '市場驗證未通過' : noOpeningMarket ? '尚無可分析市場' : statusText(row.jobState)}</span></div>
     {readOnly && <p className="noticeBox" role="status">以下為已保存分析，目前賽程與盤口尚未核對；僅供查閱，暫不開放重新分析或新增下注紀錄。</p>}
     <p className="nbaQuoteTime">{row.observedAt ? `盤口 ${localTime(row.observedAt)}` : '盤口待同步'}{result?.generatedAt && `｜分析 ${localTime(result.generatedAt)}`}</p>

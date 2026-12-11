@@ -19,7 +19,7 @@ import {nbaMarketScore,nbaMissingScoreReason} from '../lib/nba/market-score.js';
 import {buildNbaAnalysisCapture} from '../lib/nba/analysis-journal.js';
 import {canonicalNbaForwardCaptures,validNbaForwardCapture} from '../lib/nba/forward-validation.js';
 import {ESPN_NBA_TEAMS} from '../lib/nba/identity.js';
-import {NBA_TEAM_LABELS} from '../lib/nba/labels.js';
+import {NBA_TEAM_LABELS,nbaGameCompetitionLabel} from '../lib/nba/labels.js';
 import {nbaResultQuoteCurrent,mergeNbaAnalysisResults,validOpeningResult} from '../lib/nba/analysis-job-display.js';
 import {buildNbaShadowRanking} from '../lib/nba/shadow-ranking.js';
 
@@ -139,7 +139,7 @@ const source=fs.readFileSync('app/nba/main-workspace.js','utf8');
 const helpers=source.slice(source.indexOf('const name ='),source.indexOf('const store ='));
 const card=source.slice(source.indexOf('export function NbaGameCard'),source.indexOf('export default function')).replace('export function','function');
 const {code}=await transform(helpers+card+'\nglobalThis.Card=NbaGameCard;globalThis.validationView=openingValidationView;',{filename:'nba-opening-composite-card.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}},module:{type:'commonjs'}});
-const context={nbaMarketDisplayState,React,NBA_TEAM_LABELS,nbaResultQuoteCurrent,nbaMarketScore,nbaMissingScoreReason,NbaBetRecordButton:()=>React.createElement('button',null,'紀錄實際下注')};
+const context={nbaMarketDisplayState,React,NBA_TEAM_LABELS,nbaGameCompetitionLabel,nbaResultQuoteCurrent,nbaMarketScore,nbaMissingScoreReason,NbaBetRecordButton:()=>React.createElement('button',null,'紀錄實際下注')};
 vm.createContext(context);vm.runInContext(code,context);
 assert.equal(context.validationView({...combined.marketAnalyses.fullTotal.validationDiagnostics,market:'fullRunline',variable:'fullMargin'},'fullRunline'),null,'V6 diagnostics may never authorize spread markets');
 assert.equal(context.validationView({...combined.marketAnalyses.fullTotal.validationDiagnostics,modelVersion:'foreign'},'fullTotal'),null);
