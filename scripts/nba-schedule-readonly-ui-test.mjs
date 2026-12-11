@@ -7,7 +7,8 @@ import { transform } from 'next/dist/build/swc/index.js';
 import { NBA_TEAM_LABELS } from '../lib/nba/labels.js';
 import { nbaResultQuoteCurrent, validNbaJob, isNbaOpeningModelVersion } from '../lib/nba/analysis-job-display.js';
 import { nbaMarketDisplayState } from '../lib/nba/market-display-state.js';
-import { nbaMarketScore } from '../lib/nba/market-score.js';
+import { nbaMarketScore, nbaMissingScoreReason } from '../lib/nba/market-score.js';
+import { regularMarket } from '../lib/nba/regular-markets.js';
 import { analyzeNbaOpening } from '../lib/nba/opening-model.js';
 import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder, NBA_RANK_MARKETS } from '../lib/nba/shadow-ranking.js';
 import { ALL_LEAGUE_TERMINAL_STATUSES, allLeaguePreflightFailureState } from '../lib/all-league-analysis-v117.js';
@@ -33,7 +34,7 @@ const result = { ...analyzeNbaOpening(game, quote), league: 'NBA', gameId: game.
 const row = { game, quote, canAnalyze: true, observedAt: at, pageActivityAt: at, result, jobState: 'ready' };
 const original = JSON.stringify(result);
 let stateOverrides = {}, stateIndex = 0;
-const scope = { React, NBA_TEAM_LABELS, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, validNbaJob,
+const scope = { React, NBA_TEAM_LABELS, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
   taipeiDate: () => date, dynamic: () => () => null,
   useState: initial => { const index = stateIndex++; return [Object.hasOwn(stateOverrides, index)
     ? stateOverrides[index] : typeof initial === 'function' ? initial() : initial, () => {}]; },
@@ -251,3 +252,20 @@ vm.createContext(normalBatch); vm.runInContext(prepareSource + '\nglobalThis.pre
 assert.equal((await normalBatch.prepare(date)).tasks[0].id, 'actual-task');
 assert.equal(normalScopes.length, 2);
 console.log('PASS shipped NBA retained-board, ranking JSX/actions, load/start and all-league preflight: saved quotes stay visible, read-only labels, no manual record/current claim/analysis actions, fresh recovery and league isolation; source failure preserves original analysis and reaches an explicit terminal state.');
+
+// Render the real game card with W but only two dated stress periods.
+const dec='2026-12-12', timeDec='2026-12-11T17:43:53Z';
+const neutralGame={...game,taipeiDate:dec,neutralSite:true,startTime:'2026-12-12T01:00:00Z'};
+const actualQuote={line:'2平',lineSide:'away',awayWater:.95,homeWater:.95};
+const dates=['2026-10-24','2026-11-24'].flatMap(d=>Array.from({length:30},(_,i)=>({date:d,error:i%9-4})));
+const market=regularMarket('fullRunline',actualQuote,3,dates,dec);
+const partial={modelVersion:'nba-regular-four-market-v1',league:'NBA',gameId:game.id,game:neutralGame,date:dec,observedAt:timeDec,status:'ready',executable:false,
+  regularAnalysis:{fullTotal:215,fullMargin:3,through:'2026-11-24',fullSamples:60,limitations:[]},quotes:{fullRunline:actualQuote},
+  issues:[{code:'NBA_OPENING_NEUTRAL_UNVERIFIED',message:'中立場的跨季開季模型尚未獨立驗證'}],marketAnalyses:{fullRunline:market}};
+const neutralCard=renderToStaticMarkup(React.createElement(scope.Card,{row:{...row,game:neutralGame,result:partial,quote:partial.quotes,
+  observedAt:timeDec,pageActivityAt:timeDec},now:Date.parse(timeDec),onAnalyze:()=>{}}));
+assert.equal((neutralCard.match(/達標的 30 天區間有 2／3 個/g)||[]).length,2);
+assert.match(neutralCard,/W -?[0-9.]+%｜R —/);
+assert.match(neutralCard,/每個至少需 30 筆誤差樣本。中立場的跨季開季模型尚未獨立驗證。/);
+assert.doesNotMatch(neutralCard,/需重新分析以產生|—%/);
+console.log('PASS NBA game card explains the same withheld S and measured W as ranking for both sides.');

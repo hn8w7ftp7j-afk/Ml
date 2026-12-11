@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { regularMarket } from '../lib/nba/regular-markets.js';
 import { analyzeNbaPreseason } from '../lib/nba/preseason-model.js';
 import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder } from '../lib/nba/shadow-ranking.js';
 const date='2026-10-06', now=Date.parse('2026-10-05T19:50:00Z'), observedAt=new Date(now).toISOString();
@@ -97,7 +98,7 @@ function nodes(value){
  if(value&&typeof value==='object')return [value,...nodes(value.props?.children)];
  return value==null||value===false?[]:[value];
 }
-const render=(input,at)=>{uiHook=0;return nodes(sandbox.exports.default({rows:input,date,now:at,onAnalyze:()=>{},busy:false}));};
+const render=(input,at,boardDate=date)=>{uiHook=0;return nodes(sandbox.exports.default({rows:input,date:boardDate,now:at,onAnalyze:()=>{},busy:false}));};
 const staleUi=render([row],now+180001);
 assert.equal(staleUi.filter(n=>n?.props?.['data-nba-rank-key']).length,8);
 assert.ok(staleUi.includes('上次分析｜歷史盤口'));
@@ -198,3 +199,49 @@ for(const modelVersion of ['nba-regular-cross-season-v1','nba-opening-composite-
 }
 assert.ok(render([row],now).includes('候選順序｜7.0 分以上・W/R 為正'));
 console.log('NBA ranking copy PASS: both existing opening models show their unchanged 7.2 gate, preseason retains 7.0, no obsolete totals block or wrong stress-period description');
+
+// Two real regularMarket stress blocks in a synthetic December neutral fixture.
+// The regular model can publish W without an R, and the previous capture can
+// predate the persisted opening-model diagnostic.
+uiView='ranking'; uiFilter='all';
+const decDate='2026-12-12',decAt='2026-12-11T17:43:53Z',decNow=Date.parse(decAt);
+const decGame={...row.game,seasonType:'regular',neutralSite:true,taipeiDate:decDate,startTime:'2026-12-12T01:00:00Z'};
+const decQuotes={fullTotal:{line:'213.5',overWater:.94,underWater:.94},fullRunline:{line:'2平',lineSide:'away',awayWater:.95,homeWater:.95}};
+const historicalErrors=['2026-10-24','2026-11-24'].flatMap(date=>Array.from({length:30},(_,i)=>({date,error:(i%9)-4})));
+const decMarkets=Object.fromEntries(Object.entries(decQuotes).map(([key,quote])=>[key,regularMarket(key,quote,key==='fullTotal'?215:3,historicalErrors,decDate)]));
+const decPayload={modelVersion:'nba-regular-four-market-v1',league:'NBA',gameId:decGame.id,game:decGame,date:decDate,observedAt:decAt,status:'ready',executable:false,
+  strictPointInTime:false,promotionEligible:false,regularAnalysis:{fullTotal:215,fullMargin:3,through:'2026-11-24',fullSamples:60},quotes:decQuotes,
+  marketAnalyses:{...decMarkets,firstHalfTotal:{status:'unavailable'},firstHalfRunline:{status:'unavailable'}}};
+const decRow={game:decGame,result:decPayload,quote:decQuotes,observedAt:decAt,pageActivityAt:decAt,canAnalyze:true};
+const checkUnranked=(r,at)=>{
+ const ui=render([r],at,decDate);
+ const unranked=ui.filter(n=>n?.props?.['data-nba-rank-key']);
+ assert.equal(unranked.length,4);
+ for(const entry of unranked){
+  assert.ok(nodes(entry).some(n=>typeof n==='string' && n.includes('2／3') && n.includes('中立場')));
+  assert.equal(entry.props.children[0].props.children,null,'no numerical place without S');
+  const text=nodes(entry).filter(n=>typeof n==='string').join('');
+  assert.match(text,/W -?[0-9.]+%｜R —/);
+  assert.doesNotMatch(text,/需重新分析以產生|—%/);
+ }
+ return ui;
+};
+assert.ok(checkUnranked(decRow,decNow).includes('0 個已評分｜未評分方向不列名次'));
+assert.ok(checkUnranked(decRow,decNow+180001).includes('上次分析｜歷史盤口'));
+checkUnranked({...decRow,game:{...decGame,neutralSite:false}},decNow+180001);
+const nonNeutralCapture={...decRow,result:{...decPayload,game:{...decGame,neutralSite:false}}};
+assert.ok(!render([nonNeutralCapture],decNow+180001,decDate).some(n=>typeof n==='string' && n.includes('中立場')),
+ 'new schedule data cannot explain the model selection of an old capture');
+const currentEntries=buildNbaShadowRanking([decRow],decDate,decNow).entries;
+assert.ok(currentEntries.every(e=>Number.isFinite(e.expectedNet)&&e.score===null&&e.robustExpectedNet===null));
+assert.deepEqual(buildNbaShadowOrder(currentEntries),[]);
+const mixedRow=structuredClone(decRow);
+mixedRow.result.marketAnalyses.fullTotal=regularMarket('fullTotal',decQuotes.fullTotal,215,[
+ ...Array.from({length:30},(_,i)=>({date:'2026-09-25',error:i%5})),...historicalErrors],decDate);
+const mixedUI=render([mixedRow],decNow,decDate);
+assert.ok(mixedUI.includes('2 個已評分｜未評分方向不列名次'));
+assert.deepEqual(mixedUI.filter(n=>n?.props?.['data-nba-rank-key']).map(n=>n.props.children[0].props.children),[1,2,null,null]);
+const mismatched=structuredClone(decRow);
+mismatched.result.marketAnalyses.fullTotal.sides.over.scoreEvidence.targetDate='2026-12-11';
+assert.match(buildNbaShadowRanking([mismatched],decDate,decNow).entries.find(e=>e.marketKey==='fullTotal'&&e.side==='over').scoreUnavailableReason,/尚未通過核對/);
+console.log('NBA rank display PASS: partial regular evidence, neutral venue, saved captures, qualified and unranked directions, confirmed W alone never supplies R/S');

@@ -74,4 +74,31 @@ const changedQuote=structuredClone(snapshot);changedQuote.games[0].fullTotal.lin
 const changed=await loadNbaAnalysis({date,id:game.sourceId,observedAt:at},{...options,
  loadReader:async()=>++reads===1?snapshot:{...changedQuote,observedAt:'2026-11-04T17:00:01Z'}});
 assert.equal(changed.status,'blocked');assert.ok(changed.issues.some(i=>i.code==='NBA_ANALYSIS_QUOTE_CHANGED'));
-console.log('PASS 58-residual/one-block incident, unchanged reviewed eight-direction W/R/S, durable evidence, ranking, mature-season/source/identity/quote guards');
+
+// Synthetic counterpart of the December neutral-site incident. Two complete
+// 30-day blocks allow W. A third is unavailable, and the opening model has
+// never passed its separate neutral-site release gate.
+const neutralDate='2026-12-12',neutralNow=Date.parse('2026-12-11T17:00:00Z'),neutralAt=new Date(neutralNow).toISOString();
+const newerRows=Array.from({length:40},(_,i)=>createLiveHistoryFixture({
+ date:new Date(Date.parse('2026-11-15')+Math.floor(i/4)*86400000).toISOString().slice(0,10),
+ year:2027,gameId:String(401898000+i)}).row);
+const neutralContext=buildLiveNbaTraining([...rows,...newerRows],{beforeDate:neutralDate,seasonYear:2027,now:neutralNow});
+assert.equal(neutralContext.status,'ready');
+const neutralGame={...game,taipeiDate:neutralDate,startTime:'2026-12-12T01:00:00Z',neutralSite:true};
+const neutralRow={...row,boardDate:neutralDate,boardTime:'09:00',firstHalfTotal:null,firstHalfRunline:null};
+const neutralSnapshot={...snapshot,games:[neutralRow],boardDate:neutralDate,observedAt:neutralAt,pageActivityAt:neutralAt};
+const neutralResult=await loadNbaAnalysis({id:game.sourceId,date:neutralDate,observedAt:neutralAt},{
+ ...options,now:neutralNow,loadSchedule:async()=>({...schedule,data:{games:[neutralGame]}}),loadReader:async()=>neutralSnapshot,
+ loadTraining:async()=>neutralContext,saveCapture:async a=>{captured=buildNbaAnalysisCapture(a);return{persisted:true,status:'saved'};}
+});
+assert.equal(neutralResult.modelVersion,regular.modelVersion);assert.equal(neutralResult.status,'ready');
+assert.ok(neutralResult.issues.some(i=>i.code==='NBA_OPENING_NEUTRAL_UNVERIFIED'));
+assert.ok(!neutralResult.issues.some(i=>i.code==='NBA_REGULAR_STRESS_WARMUP'),'no claim of switching to a model that abstained');
+assert.deepEqual(neutralResult.marketAnalyses,analyzeNbaRegularMarkets(neutralGame,neutralRow,neutralContext).marketAnalyses);
+assert.deepEqual(captured.payload.issues,neutralResult.issues);
+assert.equal(validNbaForwardCapture({revision:captured.revision,payload:captured.payload,capturedAt:neutralAt}),true);
+for(const key of ['fullTotal','fullRunline'])for(const side of Object.values(neutralResult.marketAnalyses[key].sides)){
+ assert.ok(Number.isFinite(side.expectedNet));assert.equal(side.scoreEvidence.blocks.length,2);
+ assert.equal(side.robustExpectedNet,null);assert.equal(nbaMarketScore(side),null);
+}
+console.log('PASS one- and two-block warmup, validated fallback scoring, genuine neutral-site abstention and its durable reason, mature-season/source/identity/quote guards');
