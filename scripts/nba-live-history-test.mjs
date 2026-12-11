@@ -22,6 +22,7 @@ for (const mutate of [
   bad => bad.official.teams[0].providerId = bad.official.teams[1].providerId,
   bad => bad.official.teams[0].officialId = bad.official.teams[1].officialId,
   bad => bad.officialGameId = bad.official.officialGameId = '0052500003',
+  bad => bad.officialGameId = bad.official.officialGameId = '0062500001',
   bad => bad.officialGameId = bad.official.officialGameId = '0022400003',
   bad => bad.game.name = 'NBA Cup Final',
   bad => bad.capturedAt = new Date(now+1).toISOString(),

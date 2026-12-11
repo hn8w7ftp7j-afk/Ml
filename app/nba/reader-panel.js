@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { NBA_TEAM_LABELS } from '../../lib/nba/labels.js';
+import { NBA_TEAM_LABELS, nbaGameCompetitionLabel } from '../../lib/nba/labels.js';
 import { matchNbaReaderGame, nbaReaderDisplayStatus } from '../../lib/nba/reader-display.js';
 import NbaAnalysisPanel from './analysis-panel';
 import styles from './nba.module.css';
@@ -67,13 +67,12 @@ export default function NbaReaderPanel({ date, scheduleResult }) {
         const away = teamName(row.away, row.awayCode);
         const home = teamName(row.home, row.homeCode);
         const match = matchNbaReaderGame(row, scheduleResult);
-        const type = { preseason: '季前賽', regular: '例行賽', postseason: '季後賽' }[match.game?.seasonType];
         const game = match.game;
         const canAnalyze = match.status === 'matched' && status === 'fresh' && game?.status === 'scheduled' && !game.completed
           && game.timeConfirmed === true && Date.parse(game.startTime || '') > now && row.marketStatus !== 'locked' && row.fullTotal != null;
         const validUntil = Math.min(Date.parse(game?.startTime || ''), Date.parse(board?.observedAt || '') + 3 * 60_000, Date.parse(board?.pageActivityAt || board?.observedAt || '') + 3 * 60_000);
         return <article key={`${row.boardDate}:${row.boardTime}:${row.awayCode}:${row.homeCode}`} className={styles.panel}>
-          <div className={styles.cardMeta}><time>{row.boardDate} {row.boardTime}（台灣）</time><span>{type || '賽事類型待核對'}</span></div>
+          <div className={styles.cardMeta}><time>{row.boardDate} {row.boardTime}（台灣）</time><span>{nbaGameCompetitionLabel(game)}</span></div>
           <h2>{away}（客）對 {home}（主）</h2>
           <p className={styles.muted}>{match.status === 'matched' ? '場次、主客隊與開賽時間已核對賽程' : match.status === 'conflict' ? '此盤口尚未與官方賽程配對，保留原始讀取內容' : '賽程尚未取得，場次身分待核對'}</p>
           <div className={styles.readerMarkets}>

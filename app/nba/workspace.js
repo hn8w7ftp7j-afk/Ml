@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NBA_MODULE_VERSION } from '../../lib/nba/config.js';
-import { NBA_TEAM_LABELS } from '../../lib/nba/labels.js';
+import { NBA_TEAM_LABELS, nbaGameCompetitionLabel } from '../../lib/nba/labels.js';
 import { ESPN_NBA_TEAMS, validDate } from '../../lib/nba/identity.js';
 import { nbaRequestKey, nbaScreenNeedsRefresh, readNbaScreen, requestNbaScreen } from '../../lib/nba/client-cache.js';
 import styles from './nba.module.css';
@@ -44,7 +44,7 @@ function StatList({ rows, title }) {
 
 function GameCard({ game, onOpen }) {
   return <article className={styles.gameCard}>
-    <div className={styles.cardMeta}><time dateTime={game.startTime}>{time(game.startTime)}</time><span>{typeLabel(game.seasonType)}</span><span>{game.statusText || game.status}</span></div>
+    <div className={styles.cardMeta}><time dateTime={game.startTime}>{time(game.startTime)}</time><span>{nbaGameCompetitionLabel(game, typeLabel(game.seasonType))}</span><span>{game.statusText || game.status}</span></div>
     <div className={styles.matchup}><div><span>客隊</span><strong>{teamName(game.away)}</strong></div><b>{game.away?.score == null ? '—' : number(game.away.score)}<small>：</small>{game.home?.score == null ? '—' : number(game.home.score)}</b><div><span>主隊</span><strong>{teamName(game.home)}</strong></div></div>
     <div className={styles.cardFooter}><span>{typeof game.venue === 'string' ? game.venue : game.venue?.name || '場館待確認'}</span><button type="button" onClick={() => onOpen(game)}>比賽詳情</button></div>
   </article>;
@@ -55,7 +55,7 @@ function GameDetails({ data, onPlayer }) {
   if (!game) return <Empty>這場比賽尚未取得完整資料。</Empty>;
   const players = data.players || [];
   return <div className={styles.sections}>
-    <section className={styles.panel}><div className={styles.sectionHead}><h2>{teamName(game.away)} 對 {teamName(game.home)}</h2><span className={styles.badge}>{typeLabel(game.seasonType)}</span></div>
+    <section className={styles.panel}><div className={styles.sectionHead}><h2>{teamName(game.away)} 對 {teamName(game.home)}</h2><span className={styles.badge}>{nbaGameCompetitionLabel(game, typeLabel(game.seasonType))}</span></div>
       <p>{time(game.startTime)}（台灣）・{game.statusText || game.status}</p>
       <div className={styles.resultScore}>{number(game.away?.score)} <span>：</span> {number(game.home?.score)}</div>
       <details><summary>比賽身分與來源</summary><p className={styles.mono}>{game.id}</p><p>ESPN 場次識別已核對；NBA 官方識別尚未交叉確認。</p></details>

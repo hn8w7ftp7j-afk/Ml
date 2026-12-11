@@ -159,3 +159,61 @@ for (const sample of conflictGames) {
   assert.equal((await run(card, ticket, { ...readResult, data: { game: header } })).summary.pending, 1);
 }
 console.log('NBA verified manual settlement PASS: real official score crosscheck, four markets, credit decimal tails, OT/half separation, fail-closed source/identity, append-only idempotence, original contract preservation, active-only stats and one fetch per game');
+
+// Historical NBA Cup final with one original contract for each full/half
+// market. Actual official and ESPN identity/period fields, no live writes.
+const cupFixture=JSON.parse(fs.readFileSync(new URL('./fixtures/nba-cup-final-0062500001.json',import.meta.url)));
+const { normalizeGame }=await import('../lib/nba/data.js');
+const championship=normalizeGame(cupFixture.header);
+assert.equal(championship.competitionType,'NBA_CUP_CHAMPIONSHIP');
+const cupNow=Date.parse(cupFixture.card.actualEndTimeUTC)+3600000;
+async function cupOfficial(game=championship,card=cupFixture.card,box=cupFixture.box,options={expectedScheduledStartTime:championship.startTime}) {
+  return loadOfficialNbaEvidence(game,[],{...options,now:()=>cupNow,fetchImpl:async url=>{
+    const pageProps=url.endsWith('/games?date=2025-12-16')?{selectedDate:'2025-12-16',
+      gameCardFeed:{modules:[{cards:[{cardData:card}]}]}}:{game:box};
+    return new Response(`<script id="__NEXT_DATA__">${JSON.stringify({props:{pageProps}})}</script>`);
+  }});
+}
+const cupEvidence=await cupOfficial();
+assert.equal(cupEvidence.officialGameId,'0062500001');assert.equal(cupEvidence.competitionType,'NBA_CUP_CHAMPIONSHIP');
+assert.equal(cupEvidence.startTimeVerification?.status,'verified');
+const cupResult={data:{game:championship},sources:[{provider:'ESPN',url:cupFixture.sourceUrls[2],status:'ready',
+  hash:'a'.repeat(64),fetchedAt:new Date(cupNow).toISOString()}]};
+const cupBet={alreadyPlaced:true,gameId:championship.id,date:championship.taipeiDate,startTime:championship.startTime,
+  away:championship.away.name,home:championship.home.name,marketKey:'fullTotal',side:'over',line:'236.5',water:.94,stake:10000};
+for(const [marketKey,side,line,lineSide,away,home,expected] of [
+  ['fullTotal','over','236.5',null,113,124,'WIN'],['firstHalfTotal','over','120平',null,61,59,'PUSH'],
+  ['fullRunline','away','11平','home',113,124,'PUSH'],['firstHalfRunline','home','2平','home',61,59,'LOSS'],
+]){
+  const r=normalizeNbaManualBetRecord({...cupBet,marketKey,side,line,lineSide}),hash=nbaManualContractHash(r);
+  const s=settleNbaManualBet(r,cupResult,cupEvidence,cupNow);
+  assert.equal(s.status,'SETTLED');assert.equal(s.result,expected);assert.equal(s.contractHash,hash);assert.equal(s.scores.away,away);assert.equal(s.scores.home,home);
+}
+for(const [card,box,game] of [
+  [{gameId:'0022500001'},{gameId:'0022500001'}],[{seasonType:'Regular Season'},{}],[{seasonYear:'2024-25'},{}],
+  [{isNeutral:false},{}],[{},{gameLabel:'NBA Playoffs'}],[{},{gameSubLabel:'Semifinals'}],[{},{isNeutral:false}],
+  [{},{gameStatus:1}],[{homeTeam:{...cupFixture.card.homeTeam,score:125}},{}],
+  [{},{},{...championship,seasonType:'postseason'}],
+]) assert.equal((await cupOfficial(game,{...cupFixture.card,...card},{...cupFixture.box,...box})).status,'blocked');
+const noNote={...championship};delete noNote.competitionType;
+const inferred=await cupOfficial(noNote);assert.equal(inferred.competitionType,'NBA_CUP_CHAMPIONSHIP');
+const direct=await cupOfficial(championship,cupFixture.card,cupFixture.box,{});
+assert.equal(settleNbaManualBet(cupBet,cupResult,direct,cupNow).status,'PENDING');
+const afterContract={...championship,startTime:'2025-12-17T01:35:00Z'};
+const confirmedDelay=await cupOfficial(afterContract);
+assert.equal(settleNbaManualBet(cupBet,{...cupResult,data:{game:afterContract}},confirmedDelay,cupNow).status,'SETTLED');
+assert.equal((await cupOfficial({...championship,startTime:'2025-12-17T01:44:00Z'})).status,'blocked');
+for(const bad of [{...cupEvidence,competitionType:null},{...cupEvidence,officialGameId:'0062400001'},
+  {...cupEvidence,startTimeVerification:null},{...cupEvidence,startTimeVerification:{...cupEvidence.startTimeVerification,
+    officialScheduledStartTime:'2025-12-17T01:31:00Z'}}]){
+  assert.equal(settleNbaManualBet(cupBet,cupResult,bad,cupNow).status,'PENDING');
+}
+for(const game of [championship,noNote]){
+  const calls=[],saved=[];
+  const stats=await settleOpenNbaManualRecords({now:()=>cupNow,list:async()=>[cupBet],load:async()=>({...cupResult,data:{game}}),
+    official:async(g,players,options)=>{calls.push(options);return cupOfficial(g,cupFixture.card,cupFixture.box,options);},
+    archive:async(_,settlement)=>{saved.push(settlement);return {settlement};}});
+  assert.deepEqual(calls,game===noNote?[{},{expectedScheduledStartTime:cupBet.startTime}]:[{expectedScheduledStartTime:cupBet.startTime}]);
+  assert.equal(stats.settled,1);assert.equal(saved.length,1);assert.deepEqual(saved[0].fullScores,{away:113,home:124});
+}
+console.log('PASS historical NBA Cup manual settlement, two official sources, four markets, saved tipoff and fail-closed competition/score checks');

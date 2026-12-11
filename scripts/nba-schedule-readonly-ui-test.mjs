@@ -4,10 +4,11 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
-import { NBA_TEAM_LABELS } from '../lib/nba/labels.js';
+import { NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaCupFinalLabel } from '../lib/nba/labels.js';
 import { nbaResultQuoteCurrent, validNbaJob, isNbaOpeningModelVersion } from '../lib/nba/analysis-job-display.js';
 import { nbaMarketDisplayState } from '../lib/nba/market-display-state.js';
 import { nbaMarketScore, nbaMissingScoreReason } from '../lib/nba/market-score.js';
+import { matchNbaReaderGame, nbaReaderDisplayStatus } from '../lib/nba/reader-display.js';
 import { regularMarket } from '../lib/nba/regular-markets.js';
 import { analyzeNbaOpening } from '../lib/nba/opening-model.js';
 import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder, NBA_RANK_MARKETS } from '../lib/nba/shadow-ranking.js';
@@ -34,7 +35,7 @@ const result = { ...analyzeNbaOpening(game, quote), league: 'NBA', gameId: game.
 const row = { game, quote, canAnalyze: true, observedAt: at, pageActivityAt: at, result, jobState: 'ready' };
 const original = JSON.stringify(result);
 let stateOverrides = {}, stateIndex = 0;
-const scope = { React, NBA_TEAM_LABELS, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
+const scope = { React, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
   taipeiDate: () => date, dynamic: () => () => null,
   useState: initial => { const index = stateIndex++; return [Object.hasOwn(stateOverrides, index)
     ? stateOverrides[index] : typeof initial === 'function' ? initial() : initial, () => {}]; },
@@ -189,7 +190,7 @@ const rankingCompiled = await transform(rankingSource.replace(/^import .*;\n/gm,
   module: { type: 'commonjs' },
 });
 let rankingView = 'ranking';
-const rankingScope = { React, NBA_TEAM_LABELS, buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder,
+const rankingScope = { React, NBA_TEAM_LABELS, nbaCupFinalLabel, buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder,
   useNbaBetLedger: () => ({ status: 'ready', records: [] }),
   NBA_RANK_MARKETS, isNbaOpeningModelVersion,
   NbaBetRecordButton: props => props.readOnly
@@ -269,3 +270,39 @@ assert.match(neutralCard,/W -?[0-9.]+%｜R —/);
 assert.match(neutralCard,/每個至少需 30 筆誤差樣本。中立場的跨季開季模型尚未獨立驗證。/);
 assert.doesNotMatch(neutralCard,/需重新分析以產生|—%/);
 console.log('PASS NBA game card explains the same withheld S and measured W as ranking for both sides.');
+
+// Render the shipped labels. Display text is driven by the normalized
+// competition identity, independently of the season code used by filters.
+const cupGame={...neutralGame,competitionType:'NBA_CUP_CHAMPIONSHIP',seasonType:'regular'};
+const cupLabel='NBA 盃決賽（中立場）';
+for(const [g,label] of [[cupGame,cupLabel],[{...cupGame,neutralSite:null},'NBA 盃決賽'],
+  [{...neutralGame,name:'NBA Cup Championship'},'例行賽（中立場）'],
+  [{...game,neutralSite:false,seasonType:'preseason'},'季前賽'],[{...game,neutralSite:false,seasonType:'postseason'},'季後賽']])
+  assert.equal(nbaGameCompetitionLabel(g),label);
+assert.equal(nbaCupFinalLabel({...cupGame,league:'NHL'}),null);
+const cupMarkup=renderToStaticMarkup(React.createElement(scope.Card,{row:{...row,game:cupGame,result:null},now:Date.parse(timeDec),onAnalyze:()=>{}}));
+assert.ok(cupMarkup.includes(cupLabel) && !cupMarkup.includes('｜例行賽'));
+rankingView='ranking';
+assert.ok(rank({...row,game:{...game,competitionType:'NBA_CUP_CHAMPIONSHIP',neutralSite:true}}).includes(cupLabel));
+
+async function importLabelViews(path, exposed, bindings) {
+  const source=fs.readFileSync(path,'utf8').replace(/^import .*;\n/gm,'').replace('export default function','function');
+  const compiled=await transform(source+'\nObject.assign(globalThis,{'+exposed.join(',')+'});',{
+    filename:path,jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}},module:{type:'commonjs'}});
+  const context={React,NBA_TEAM_LABELS,nbaGameCompetitionLabel,styles:{},...bindings};
+  vm.createContext(context);vm.runInContext(compiled.code,context); return context;
+}
+const noopPanel=()=>null;
+const views=await importLabelViews('app/nba/workspace.js',['GameCard','GameDetails'],{OnOffPanel:noopPanel,OfficialPanel:noopPanel,PregamePanel:noopPanel});
+for(const element of [React.createElement(views.GameCard,{game:cupGame}),React.createElement(views.GameDetails,{data:{game:cupGame}})])
+  assert.ok(renderToStaticMarkup(element).includes(cupLabel));
+const readerBoard={boardDate:dec,status:'fresh',observedAt:timeDec,games:[{...cupGame,boardDate:dec,boardTime:'09:00'}]};
+let readerHook=0;
+const readerView=await importLabelViews('app/nba/reader-panel.js',['NbaReaderPanel'],{matchNbaReaderGame,nbaReaderDisplayStatus,
+  useEffect:()=>{},useState:()=>[[{date:dec,board:readerBoard},0,Date.parse(timeDec)][readerHook++],()=>{}]});
+function readerLabel(games){
+  readerHook=0;return renderToStaticMarkup(React.createElement(readerView.NbaReaderPanel,{date:dec,scheduleResult:{league:'NBA',status:'ready',data:{games}}}));
+}
+assert.ok(readerLabel([cupGame]).includes(cupLabel));
+assert.ok(!readerLabel([]).includes('盃決賽'), 'raw Reader names and a missing schedule match never establish a Cup final');
+console.log('PASS NBA Cup labels across analysis, ranking, Reader, schedule and details with unchanged season categories and identity gates.');

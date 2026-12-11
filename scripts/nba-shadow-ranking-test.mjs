@@ -76,6 +76,7 @@ const { readFileSync } = await import('node:fs');
 const { default: vm } = await import('node:vm');
 const { transform } = await import('next/dist/build/swc/index.js');
 const rankingModule = await import('../lib/nba/shadow-ranking.js');
+const labelsModule = await import('../lib/nba/labels.js');
 const displayModule = await import('../lib/nba/analysis-job-display.js');
 const compiled = await transform(readFileSync(new URL('../app/nba/shadow-ranking.js', import.meta.url),'utf8'), {
  filename:'app/nba/shadow-ranking.js', module:{type:'commonjs'},
@@ -88,7 +89,7 @@ const sandbox={exports:{},Intl,Date,require(id){
  if(id==='react/jsx-runtime')return {jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})};
  if(id.endsWith('/shadow-ranking.js'))return rankingModule;
  if(id.endsWith('/analysis-job-display.js'))return displayModule;
- if(id.endsWith('/labels.js'))return {NBA_TEAM_LABELS:{}};
+ if(id.endsWith('/labels.js'))return {...labelsModule,NBA_TEAM_LABELS:{}};
  if(id.endsWith('/bet-records.js'))return {NbaBetRecordButton:'BetRecordButton', useNbaBetLedger: () => uiLedger};
  throw Error(id);
 }};

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
-import { NBA_TEAM_LABELS } from '../lib/nba/labels.js';
+import { NBA_TEAM_LABELS, nbaGameCompetitionLabel } from '../lib/nba/labels.js';
 import { analyzeNbaOpening } from '../lib/nba/opening-model.js';
 import { nbaResultQuoteCurrent } from '../lib/nba/analysis-job-display.js';
 import { nbaMarketScore, nbaMissingScoreReason } from '../lib/nba/market-score.js';
@@ -20,7 +20,7 @@ const { code } = await transform(helpers + card + '\nglobalThis.Card=NbaGameCard
   jsc: { parser: { syntax: 'ecmascript', jsx: true }, transform: { react: { runtime: 'classic' } } },
   module: { type: 'commonjs' },
 });
-const scope = { nbaMarketDisplayState, React, NBA_TEAM_LABELS, nbaResultQuoteCurrent, nbaMarketScore, nbaMissingScoreReason,
+const scope = { nbaMarketDisplayState, React, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketScore, nbaMissingScoreReason,
   NbaBetRecordButton: () => React.createElement('button', null, '紀錄實際下注') };
 vm.createContext(scope);
 vm.runInContext(code, scope);
