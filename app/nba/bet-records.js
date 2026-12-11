@@ -1,7 +1,9 @@
 'use client';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { nbaManualRecordStats } from '../../lib/nba/manual-bet-stats.js';
-import { readNbaBetRetries, storeNbaBetRetries } from '../../lib/nba/manual-bet-retry.js';
+import { nbaBetRevisionFields, readNbaBetRetries, storeNbaBetRetries } from '../../lib/nba/manual-bet-retry.js';
+import { NbaBetAnalysisEvidence } from './bet-analysis-evidence.js';
+import { NbaGivingScoreLookup } from './giving-score-lookup.js';
 import { summarizeHighScoreBets } from '../../lib/league-bet-status.js';
 const Ledger = createContext(null);
 export function useNbaBetLedger() {
@@ -81,7 +83,8 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
   async function save(entry) {
     const payload = { date, gameId: entry.game.id, marketKey: entry.marketKey, side: entry.side,
       away: entry.away, home: entry.home, startTime: entry.game.startTime,
-      line: entry.line, lineSide: entry.lineSide ?? null, water: entry.water, stake: 10000, alreadyPlaced: true };
+      line: entry.line, lineSide: entry.lineSide ?? null, water: entry.water, stake: 10000, alreadyPlaced: true,
+      ...nbaBetRevisionFields(entry.analysisRevision) };
     const identity = key(payload);
     if (records.some(row => key(row) === identity)) return;
     return mutate(attempts.current.get(identity) || payload, identity);
@@ -152,6 +155,7 @@ export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false })
       <strong className={`nbaBetStatus ${cancelled ? 'cancelled' : 'recorded'}`}>{cancelled ? '已取消' : '已下注 ✓'}</strong>
       <span>原下注盤口｜{marketNames[recorded.marketKey]}｜{pick(recorded)} {recorded.line}</span>
       <small>下注水位 {recorded.water}｜{recorded.stake.toLocaleString('zh-TW')} 元</small>
+      <NbaBetAnalysisEvidence bet={recorded} compact/>
     </div>}
     {retry && !saving && <div className="nbaSavedBet"><strong>紀錄待確認</strong><span>{marketNames[retry.marketKey]}｜{pick(retry)} {retry.line}</span><small>原水位 {retry.water}</small></div>}
     {!readOnly && <button className={`mini ${ledger.status !== 'ready' ? 'secondary' : recorded && !cancelled ? 'cancel' : 'green'}`} title={cancelled ? '恢復原本的 10,000 元紀錄與原盤口、水位，不會送單' : recorded ? '只取消網站紀錄，不會撤銷實際下注' : '保存你已自行完成的下注；每筆固定 10,000 元，不會送單'} disabled={ledger.status !== 'ready' || ledger.settling || saving} onClick={() => recorded ? ledger.changeStatus(recorded, cancelled ? 'restore' : 'cancel') : ledger.save(entry)}>{actionLabel}</button>}
@@ -166,9 +170,12 @@ export function NbaBetRecords() {
     <p>{ledger.date}｜每筆固定 10,000 元｜{ledger.status === 'ready' ? `已結算 ${stats.settled} 筆｜待結算 ${stats.pending} 筆` : '帳本尚未完成同步'}</p>
     {ledger.status === 'ready' && <p>實際紀錄：{stats.wins} 贏／{stats.losses} 輸／{stats.pushes} 走水｜勝率 {stats.winRate == null ? '—' : `${(stats.winRate * 100).toFixed(2)}%`}｜損益 {money(stats.profit)} 元｜ROI {stats.roi == null ? '—' : `${(stats.roi * 100).toFixed(2)}%`}</p>}
     <details className="rankingDetails"><summary>紀錄與結算說明</summary><p>僅記錄已自行完成的下注，不會送單。勝率按正負結算筆數計算，走水與取消紀錄不計；損益依保存的原盤口、水位及有效輸贏金額 1.5% 退水。本人申報紀錄不列入模型驗證樣本。</p></details>
+    <NbaGivingScoreLookup records={ledger.records} date={ledger.date} request={request}/>
     {ledger.settlementNotice && <p role="status">{ledger.settlementNotice}</p>}
     {ledger.error && <p className="errorBox" role="alert">{ledger.error}</p>}
-    {ledger.records.map(record => <div className="nbaArchivedRecord" key={record.id}><strong>{record.away}（客）@ {record.home}（主）</strong><p>{marketNames[record.marketKey]}｜{pick(record)}｜{record.line}｜水位 {record.water}</p><p>實際金額 {record.stake.toLocaleString('zh-TW')} 元｜{record.status === 'CANCELLED' ? '已取消紀錄' : '已下注 ✓'}</p>{record.settlement && <p>{results[record.settlement.result]}｜{record.settlement.scores.period === 'FIRST_HALF' ? '上半' : '全場含延長'}比分 {record.settlement.scores.away}：{record.settlement.scores.home}｜損益 {money(record.settlement.profit)} 元｜退水 {money(record.settlement.rebate)} 元</p>}<button className={`mini ${record.status === 'CANCELLED' ? 'secondary' : 'cancel'}`} disabled={ledger.status !== 'ready' || ledger.settling || ledger.pending.has(key(record))} onClick={() => ledger.changeStatus(record, record.status === 'CANCELLED' ? 'restore' : 'cancel')}>{ledger.pending.has(key(record)) ? '保存中…' : record.status === 'CANCELLED' ? '重新紀錄下注' : '取消下注'}</button><small>保存時間 {new Date(record.recordedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}{record.note ? `｜${record.note}` : ''}</small></div>)}
+    {ledger.records.map(record => <div className="nbaArchivedRecord" key={record.id}><strong>{record.away}（客）@ {record.home}（主）</strong><p>{marketNames[record.marketKey]}｜{pick(record)}｜{record.line}｜水位 {record.water}</p><p>實際金額 {record.stake.toLocaleString('zh-TW')} 元｜{record.status === 'CANCELLED' ? '已取消紀錄' : '已下注 ✓'}</p>
+      <NbaBetAnalysisEvidence bet={record}/>
+      {record.settlement && <p>{results[record.settlement.result]}｜{record.settlement.scores.period === 'FIRST_HALF' ? '上半' : '全場含延長'}比分 {record.settlement.scores.away}：{record.settlement.scores.home}｜損益 {money(record.settlement.profit)} 元｜退水 {money(record.settlement.rebate)} 元</p>}<button className={`mini ${record.status === 'CANCELLED' ? 'secondary' : 'cancel'}`} disabled={ledger.status !== 'ready' || ledger.settling || ledger.pending.has(key(record))} onClick={() => ledger.changeStatus(record, record.status === 'CANCELLED' ? 'restore' : 'cancel')}>{ledger.pending.has(key(record)) ? '保存中…' : record.status === 'CANCELLED' ? '重新紀錄下注' : '取消下注'}</button><small>保存時間 {new Date(record.recordedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}{record.note ? `｜${record.note}` : ''}</small></div>)}
     {!ledger.records.length && <p>{ledger.status === 'loading' ? '帳本同步中…' : ledger.status === 'ready' ? '此日期尚無已記錄的下注。' : '帳本尚未同步完成。'}</p>}
   </section>;
 }

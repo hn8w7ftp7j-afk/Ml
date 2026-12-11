@@ -134,7 +134,9 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
           const scoring = nbaMarketScore(estimate);
           return <div className="scoreRow" key={side}><div className={`score ${scoring?.score >= 8.5 ? 'strongest' : 'pass'}`} title="S 分數"><small>S 分數</small>{scoring ? scoring.score.toFixed(1) : '—'}</div><div className="scoreBody"><div className="scorePick">{pick}</div><div className="scorePrice">水位 {num(water, 3)}</div><div className="scoreMeta">{estimate ? `估計勝率 ${(estimate.winProbability * 100).toFixed(2)}%` : marketDisplay.label}</div>{estimate ? <div className="scoreMeta">W {num(estimate.expectedNet)}%｜R {scoring ? `${num(estimate.robustExpectedNet)}%` : '—'}{!scoring && <div>{nbaMissingScoreReason(estimate, result)}</div>}</div> : showEstimates ? <div className="scoreMeta">每 100 元淨額 {num(legacyEstimate)} 元</div> : null}
             {estimate && <details className="rankingDetails"><summary>估計明細</summary><p>模型估計勝率 {(estimate.winProbability * 100).toFixed(2)}%｜走水 {(estimate.pushProbability * 100).toFixed(2)}%。W／R 為每 100 元含退水淨額。</p></details>}
-          </div>{showRecord && <div className="rowActions"><NbaBetRecordButton allowNew={allowNew} entry={{ game: row.game, marketKey: key, side, line: price.line, lineSide: total ? null : price.lineSide, water, away: name(row.game.away), home: name(row.game.home) }}/></div>}</div>;
+          </div>{showRecord && <div className="rowActions"><NbaBetRecordButton allowNew={allowNew} entry={{ game: row.game, marketKey: key, side,
+            analysisRevision: allowNew ? marketDisplay.analysisRevision : undefined,
+            line: price.line, lineSide: total ? null : price.lineSide, water, away: name(row.game.away), home: name(row.game.home) }}/></div>}</div>;
         });
       }
       return <div className={`marketBlock actualMarket ${market ? '' : 'nbaUnavailableMarket'}`} key={key}><h3>{label}｜{title(market)}</h3>
