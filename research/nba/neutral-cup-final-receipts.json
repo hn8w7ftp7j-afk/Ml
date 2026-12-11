@@ -1,0 +1,230 @@
+[
+  {
+    "seasonYear": 2024,
+    "gameId": "401607495",
+    "officialId": "0062300001",
+    "espn": {
+      "url": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=401607495",
+      "retrievedAt": "Fri, 11 Dec 2026 20:15:16 GMT",
+      "responseSha256": "47df301fd2712782d3471eb30ff4ad9cdad99099899de3d2457a48fd0b7aad0a",
+      "id": "401607495",
+      "time": "2023-12-10T01:30Z",
+      "neutral": true,
+      "label": "NBA In-Season Tournament Championship",
+      "final": true,
+      "sides": {
+        "home": {
+          "teamId": "13",
+          "code": "LAL",
+          "points": 123,
+          "periods": [
+            34,
+            31,
+            25,
+            33
+          ]
+        },
+        "away": {
+          "teamId": "11",
+          "code": "IND",
+          "points": 109,
+          "periods": [
+            29,
+            31,
+            22,
+            27
+          ]
+        }
+      }
+    },
+    "nba": {
+      "url": "https://www.nba.com/game/ind-vs-lal-0062300001/box-score",
+      "retrievedAt": "Fri, 11 Dec 2026 20:15:10 GMT",
+      "responseSha256": "e2a504b3c10fcaadf4666694cf06a838c7bf02f20002cad3d4ca223f5e7499d1",
+      "id": "0062300001",
+      "time": "2023-12-10T01:30:00Z",
+      "neutral": false,
+      "label": "Emirates NBA Cup",
+      "stage": "Championship",
+      "final": true,
+      "arena": "T-Mobile Arena",
+      "city": "Las Vegas",
+      "sides": {
+        "home": {
+          "teamId": "1610612747",
+          "code": "LAL",
+          "points": 123,
+          "periods": [
+            34,
+            31,
+            25,
+            33
+          ]
+        },
+        "away": {
+          "teamId": "1610612754",
+          "code": "IND",
+          "points": 109,
+          "periods": [
+            29,
+            31,
+            22,
+            27
+          ]
+        }
+      }
+    }
+  },
+  {
+    "seasonYear": 2025,
+    "gameId": "401734908",
+    "officialId": "0062400001",
+    "espn": {
+      "url": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=401734908",
+      "retrievedAt": "Fri, 11 Dec 2026 20:15:16 GMT",
+      "responseSha256": "39b71836fab44431130e6f4f89755426859acf9bcccc1f1f217b761034421a33",
+      "id": "401734908",
+      "time": "2024-12-18T01:30Z",
+      "neutral": true,
+      "label": "NBA Cup Championship",
+      "final": true,
+      "sides": {
+        "home": {
+          "teamId": "25",
+          "code": "OKC",
+          "points": 81,
+          "periods": [
+            28,
+            22,
+            14,
+            17
+          ]
+        },
+        "away": {
+          "teamId": "15",
+          "code": "MIL",
+          "points": 97,
+          "periods": [
+            27,
+            24,
+            26,
+            20
+          ]
+        }
+      }
+    },
+    "nba": {
+      "url": "https://www.nba.com/game/mil-vs-okc-0062400001/box-score",
+      "retrievedAt": "Fri, 11 Dec 2026 20:15:11 GMT",
+      "responseSha256": "d175ae761137cdb449a2bb7e7c6f2af180f07033838295aa946fa6e2e3cbe4e8",
+      "id": "0062400001",
+      "time": "2024-12-18T01:30:00Z",
+      "neutral": true,
+      "label": "Emirates NBA Cup",
+      "stage": "Championship",
+      "final": true,
+      "arena": "T-Mobile Arena",
+      "city": "Las Vegas",
+      "sides": {
+        "home": {
+          "teamId": "1610612760",
+          "code": "OKC",
+          "points": 81,
+          "periods": [
+            28,
+            22,
+            14,
+            17
+          ]
+        },
+        "away": {
+          "teamId": "1610612749",
+          "code": "MIL",
+          "points": 97,
+          "periods": [
+            27,
+            24,
+            26,
+            20
+          ]
+        }
+      }
+    }
+  },
+  {
+    "seasonYear": 2026,
+    "gameId": "401809839",
+    "officialId": "0062500001",
+    "espn": {
+      "url": "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=401809839",
+      "retrievedAt": "Fri, 11 Dec 2026 20:15:16 GMT",
+      "responseSha256": "0c7c95899290dc04c97d9f8789443bf734c190d8d5ac6d5b2a8437b6f6f6174d",
+      "id": "401809839",
+      "time": "2025-12-17T01:30Z",
+      "neutral": true,
+      "label": "NBA Cup Championship",
+      "final": true,
+      "sides": {
+        "home": {
+          "teamId": "18",
+          "code": "NY",
+          "points": 124,
+          "periods": [
+            28,
+            31,
+            30,
+            35
+          ]
+        },
+        "away": {
+          "teamId": "24",
+          "code": "SA",
+          "points": 113,
+          "periods": [
+            30,
+            31,
+            33,
+            19
+          ]
+        }
+      }
+    },
+    "nba": {
+      "url": "https://www.nba.com/game/sas-vs-nyk-0062500001/box-score",
+      "retrievedAt": "Fri, 11 Dec 2026 20:15:10 GMT",
+      "responseSha256": "d0fd69234d3fd52cc52af3ea0c3650cfdd2884c77cb969f9264a8f4306722f32",
+      "id": "0062500001",
+      "time": "2025-12-17T01:30:00Z",
+      "neutral": true,
+      "label": "Emirates NBA Cup",
+      "stage": "Championship",
+      "final": true,
+      "arena": "T-Mobile Arena",
+      "city": "Las Vegas",
+      "sides": {
+        "home": {
+          "teamId": "1610612752",
+          "code": "NYK",
+          "points": 124,
+          "periods": [
+            28,
+            31,
+            30,
+            35
+          ]
+        },
+        "away": {
+          "teamId": "1610612759",
+          "code": "SAS",
+          "points": 113,
+          "periods": [
+            30,
+            31,
+            33,
+            19
+          ]
+        }
+      }
+    }
+  }
+]

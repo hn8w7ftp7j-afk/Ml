@@ -7,6 +7,7 @@
     "node": ">=20.9.0"
   },
   "scripts": {
+    "test:nba-neutral-site": "node scripts/nba-neutral-venue-cohorts-test.mjs && node scripts/nba-neutral-cup-final-replay.mjs && node scripts/nba-neutral-site-evaluation-test.mjs",
     "test:nba-opening-v6": "node scripts/nba-opening-v6-historical-alias-test.mjs && node scripts/nba-opening-v6-independent-evidence-test.mjs && node scripts/nba-opening-v6-test.mjs && node scripts/nba-opening-v6-independent-test.mjs && node scripts/nba-opening-totals-v6-runtime-test.mjs && node scripts/prepare-nba-opening-v6-release.mjs && node scripts/nba-opening-totals-v6-client-test.mjs && node --experimental-loader=./scripts/next-route-test-loader.mjs scripts/nba-opening-totals-integration-test.mjs",
     "nba:opening-v6": "node scripts/nba-opening-v6.mjs",
     "test:nba-opening-v5": "node scripts/nba-opening-independent-evidence-test.mjs && node scripts/nba-opening-v5-test.mjs && node scripts/nba-opening-v5-independent-test.mjs && node scripts/nba-opening-totals-v5-runtime-test.mjs",
