@@ -51,7 +51,21 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   const state={readerToken:'synthetic-period-worker-token',deviceId:'synthetic-period-worker-device',autoEnabled:true,...(withDiagnostics?{pairedAt:at}:{})},uploads=[],diagnosticReports=[],reloadCalls=[];
   let shouldFail=failPeriod;
   const tabs=captures.map((capture,index)=>({id:index+1,active:index===0,lastAccessed:index+1,...(enableRecovery?{url:'https://www.tai888.in/newapp/#/BS'}:{})}));
-  const chrome={runtime:{onInstalled:event,onStartup:event,onMessage:event},alarms:{onAlarm:event},tabs:{onUpdated:event,query:async()=>tabs,reload:async id=>reloadCalls.push(id),sendMessage:async(tabId)=>({ok:true,capture:{readerVersion:version,captures:[captures[tabId-1]]}})},webNavigation:{getAllFrames:async()=>[{frameId:0}]},storage:{local:{get:async()=>structuredClone(state),set:async value=>Object.assign(state,value),remove:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])delete state[key];}}}};
+  // Missing a reply is not the same as the user closing the source tab.
+  const silent=new Set(),partial=new Set(),session={};
+  const chrome={runtime:{onInstalled:event,onStartup:event,onMessage:event},alarms:{onAlarm:event},tabs:{
+    onUpdated:event,query:async query=>tabs.filter(tab=>!query?.active||tab.active),
+    get:async id=>{const tab=tabs.find(item=>item.id===id);if(!tab)throw Error('No tab with id: '+id);return tab;},
+    reload:async id=>reloadCalls.push(id),
+    sendMessage:async (tabId,_,target)=>silent.has(tabId)||target.frameId===2?undefined:{ok:true,capture:{readerVersion:version,captures:[captures[tabId-1]]}},
+  },webNavigation:{getAllFrames:async({tabId})=>partial.has(tabId)
+    ?[{frameId:0},{frameId:2,url:'https://www.tai888.in/newapp/'}]:[{frameId:0}]},storage:{local:{get:async()=>structuredClone(state),set:async value=>Object.assign(state,value),remove:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])delete state[key];}}}};
+  if(enableRecovery)chrome.storage.session={
+    getKeys:async()=>Object.keys(session),
+    get:async keys=>structuredClone(Object.fromEntries((Array.isArray(keys)?keys:[keys]).filter(key=>Object.hasOwn(session,key)).map(key=>[key,session[key]]))),
+    set:async value=>Object.assign(session,structuredClone(value)),
+    remove:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])delete session[key];},
+  };
   const worker=vm.createContext({chrome,Date:Clock,URL,setTimeout,clearTimeout,queueMicrotask,TextEncoder,AbortController,crypto:webcrypto,
     // Imported helpers execute outside the VM: give their outbox the same
     // fixture clock so real calendar rollover cannot age out its reports.
@@ -70,7 +84,9 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   vm.runInContext(backgroundSource.replace(/^import .*?;\n/gm,''),worker);
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
-  return{state,uploads,diagnosticReports,reloadCalls,run,first,clearFailure(){shouldFail=null;}};
+  return{state,session,uploads,diagnosticReports,reloadCalls,run,first,silent,partial,
+    closeTab(id){const index=tabs.findIndex(tab=>tab.id===id);assert.ok(index>=0);tabs.splice(index,1);},
+    clearFailure(){shouldFail=null;}};
 }
 const separateWorker=await execute([ft,ht]);
 assert.equal(separateWorker.first.ok,true,JSON.stringify(separateWorker.state.readerStatuses.EPL));assert.equal(separateWorker.uploads.length,2);
@@ -126,37 +142,82 @@ console.log('PASS actual rejected soccer worker → automatic diagnostic outbox 
 
 const mutableSources=[ft,changed,ht];
 const recoveryWorker=await execute(mutableSources,{withDiagnostics:true,enableRecovery:true});
-assert.deepEqual(recoveryWorker.reloadCalls,[1,2],'only disagreeing FT sources reload; a valid HT tab is untouched');
-assert.equal(recoveryWorker.uploads.length,0,'requesting reload never grants authority to the conflicting capture');
-assert.equal(recoveryWorker.state.readerStatuses.EPL.conflictRecovery.state,'REQUESTED');
-assert.deepEqual(recoveryWorker.diagnosticReports[0].leagues.EPL.conflictRecovery,
-  sanitizeDiagnosticReport(recoveryWorker.diagnosticReports[0]).leagues.EPL.conflictRecovery,'automatic repair evidence survives the actual diagnostic upload allow-list');
+const eplIncident='soccerConflictRecoveryV1:EPL:2026-10-19:FT';
+assert.deepEqual(recoveryWorker.reloadCalls,[],'manual sync must preserve both responsive soccer tabs and the unrelated HT source');
+assert.equal(recoveryWorker.uploads.length,0,'waiting for agreement does not authorize an upload');
+const waiting=recoveryWorker.diagnosticReports[0].leagues.EPL.conflictRecovery;
+assert.equal(waiting.state,'WAITING_FOR_MATCH');
+assert.equal(waiting.refreshedTabCount,0);
+assert.deepEqual(waiting,plain(recoveryWorker.state.readerStatuses.EPL.conflictRecovery));
+assert.deepEqual(waiting,sanitizeDiagnosticReport(recoveryWorker.diagnosticReports[0]).leagues.EPL.conflictRecovery,
+  'the waiting state survives both worker and API sanitization');
+assert.doesNotMatch(JSON.stringify(waiting),/peers|tabId|documentId|tai888\.in|synthetic-period-worker/i);
+assert.deepEqual(recoveryWorker.session[eplIncident].peers,[1,2],'only the two conflicting FT sources are tracked');
+assert.equal(recoveryWorker.state[eplIncident].peers,undefined,'tab IDs never enter persistent local storage');
 await recoveryWorker.run('alarm');
-assert.deepEqual(recoveryWorker.reloadCalls,[1,2]);
-assert.equal(recoveryWorker.uploads.length,0,'persistent true prices remain rejected after refresh');
-assert.equal(recoveryWorker.state.readerStatuses.EPL.conflictRecovery.state,'ALREADY_ATTEMPTED');
-assert.ok(recoveryWorker.state['soccerConflictRecoveryV1:EPL:2026-10-19:FT']);
+assert.deepEqual(recoveryWorker.reloadCalls,[]);
+assert.equal(recoveryWorker.uploads.length,0,'persistent price differences remain rejected on automatic scans');
+assert.equal(recoveryWorker.state.readerStatuses.EPL.conflictRecovery.state,'WAITING_FOR_MATCH');
+recoveryWorker.silent.add(2);
+await recoveryWorker.run('alarm');
+assert.equal(recoveryWorker.diagnosticReports.at(-1).frameScan.noReply,1);
+assert.equal(recoveryWorker.uploads.length,0,'losing the conflicting listener cannot authorize the remaining FT quote or HT sibling');
+assert.equal(recoveryWorker.state.readerStatuses.EPL.ok,false);
+assert.deepEqual(recoveryWorker.reloadCalls,[]);
+assert.ok(recoveryWorker.state[eplIncident]);
+assert.equal(recoveryWorker.state.readerStatuses.EPL.conflictRecovery.state,'WAITING_FOR_MATCH');
+recoveryWorker.silent.delete(2);
 mutableSources[1]=ft;
+recoveryWorker.partial.add(2);
+await recoveryWorker.run('alarm');
+assert.equal(recoveryWorker.uploads.length,0,'a mixed frame tab cannot certify that a silent child is consistent');
+recoveryWorker.partial.clear();
 recoveryWorker.state['soccerConflictRecoveryV1:UCL:2026-10-19:FT']={at:now,attemptedTabCount:2,refreshedTabCount:2};
 recoveryWorker.state['soccerConflictRecoveryV1:EPL:2026-10-20:FT']={at:now,attemptedTabCount:2,refreshedTabCount:2};
 await recoveryWorker.run('alarm');
 assert.equal(recoveryWorker.uploads.length,2,'only fresh mutually consistent sources can pass existing live-ingest gates');
 assert.equal(recoveryWorker.state.readerStatuses.EPL.ok,true);
-assert.equal(recoveryWorker.state['soccerConflictRecoveryV1:EPL:2026-10-19:FT'],undefined,'successful live save closes only the resolved dated period incident');
+assert.equal(recoveryWorker.state[eplIncident],undefined,'successful live save closes only the resolved dated period incident');
+assert.equal(recoveryWorker.session[eplIncident],undefined);
 assert.ok(recoveryWorker.state['soccerConflictRecoveryV1:UCL:2026-10-19:FT'],'EPL live success cannot rearm a UCL incident');
 assert.ok(recoveryWorker.state['soccerConflictRecoveryV1:EPL:2026-10-20:FT'],'one board date cannot rearm another date');
 mutableSources[1]=changed;
 await recoveryWorker.run('alarm');
-assert.deepEqual(recoveryWorker.reloadCalls,[1,2,1,2],'a new conflict can recover after the previous one was actually saved');
+assert.deepEqual(recoveryWorker.reloadCalls,[],'a new conflict also preserves responsive sources');
+assert.equal(recoveryWorker.state.readerStatuses.EPL.conflictRecovery.state,'WAITING_FOR_MATCH');
 assert.equal(recoveryWorker.uploads.length,2,'new conflicting captures cannot reuse prior live success to upload');
+const uclBoard=capture=>({...capture,league:'UCL',pageLeagueLabel:'歐洲冠軍聯賽',
+  tables:capture.tables.map(table=>({...table,sectionTitle:'歐洲冠軍聯賽'}))});
+const closedWorker=await execute([uclBoard(ft),uclBoard(changed)],{enableRecovery:true,withDiagnostics:true,failPeriod:'FT'});
+const uclIncident='soccerConflictRecoveryV1:UCL:2026-10-19:FT';
+assert.equal(closedWorker.diagnosticReports[0].leagues.UCL.conflictRecovery.state,'WAITING_FOR_MATCH');
+closedWorker.silent.add(1);
+await closedWorker.run('alarm');
+assert.equal(closedWorker.uploads.length,0,'remaining UCL tab is not proof of consensus while its peer is silent');
+closedWorker.closeTab(1);
+await closedWorker.run('alarm');
+assert.equal(closedWorker.uploads.length,1,'after closure the remaining fresh source can go through normal live validation');
+assert.deepEqual(closedWorker.uploads[0].sourceCapture.tables,uclBoard(changed).tables);
+assert.equal(closedWorker.state.readerStatuses.UCL.ok,false);
+assert.ok(closedWorker.state[uclIncident],'a failed live upload cannot clear the incident even after the duplicate is closed');
+assert.ok(closedWorker.session[uclIncident]);
+closedWorker.clearFailure();
+await closedWorker.run('alarm');
+assert.equal(closedWorker.uploads.length,2);
+assert.equal(closedWorker.state.readerStatuses.UCL.ok,true);
+assert.equal(closedWorker.state[uclIncident],undefined,'only the subsequent live ACK clears the UCL incident');
+assert.equal(closedWorker.session[uclIncident],undefined);
+assert.deepEqual(closedWorker.reloadCalls,[]);
 const partialRecoverySources=[ft,changed,ht];
 const partialRecovery=await execute(partialRecoverySources,{enableRecovery:true,failPeriod:'HT'});
 partialRecoverySources[1]=ft;
 await partialRecovery.run('alarm');
 assert.equal(partialRecovery.state.readerStatuses.EPL.ok,false);
-assert.ok(partialRecovery.state['soccerConflictRecoveryV1:EPL:2026-10-19:FT'],'a partially saved scan cannot close the recovery incident');
+assert.ok(partialRecovery.state[eplIncident],'a partially saved scan cannot close the recovery incident');
+assert.ok(partialRecovery.session[eplIncident]);
 partialRecovery.clearFailure();
 await partialRecovery.run('manual');
 assert.equal(partialRecovery.state.readerStatuses.EPL.ok,true);
-assert.equal(partialRecovery.state['soccerConflictRecoveryV1:EPL:2026-10-19:FT'],undefined);
-console.log('PASS real soccer worker: responsive conflict → bounded reload → fresh recheck → persistent rejection or live ACK → incident reset, with automatic repair diagnostics');
+assert.equal(partialRecovery.state[eplIncident],undefined);
+assert.equal(partialRecovery.session[eplIncident],undefined);
+console.log('PASS real soccer worker: preserve responsive sources, reject silent duplicates, resume on agreement or closure, clear scoped incidents only on live ACK');

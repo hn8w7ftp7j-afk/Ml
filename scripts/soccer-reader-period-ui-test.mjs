@@ -87,3 +87,11 @@ assert.ok(markup.indexOf('原盤更新失敗')<markup.indexOf('<details'),'a col
 const otherDate={league,date:'2026-10-20'};markup=renderToStaticMarkup(ui.render(otherDate));assert.doesNotMatch(markup,/白禮頓|大 0\.84/,'changing date cannot display the previous date as its current board');
 await ui.load({...body,date:'2026-10-19'},otherDate);markup=renderToStaticMarkup(ui.render(otherDate));assert.match(markup,/原盤更新失敗/);assert.doesNotMatch(markup,/白禮頓|大 0\.84/);
 console.log('PASS shipped soccer Reader UI: independent FT/HT freshness, clock bounds, safe optional receipts, identity-backed locked boards vs missing capture, raw prices, actual download link and league/date isolation');
+
+const futureGame = { ...scheduled, status: 'scheduled' };
+const withSchedule = game => renderToStaticMarkup(ui.render({league,date,scheduleGames:[game]}));
+await ui.load({...body, sourceObservations:sources.slice(0,1)});
+assert.match(withSchedule(futureGame),/尚未收到新水位.*立即同步.*修復讀取/);
+assert.doesNotMatch(withSchedule({...futureGame, status:'final'}),/尚未收到新水位/);
+await ui.load(body);
+assert.doesNotMatch(withSchedule(futureGame),/尚未收到新水位/);

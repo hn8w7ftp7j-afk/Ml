@@ -6,7 +6,7 @@ export const DIAGNOSTIC_SCHEMA = 'READER-DIAGNOSTICS-v1';
 export const DIAGNOSTIC_LEAGUES = Object.freeze(['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL']);
 const STATES = new Set(['synced', 'error', 'disconnected', 'missing', 'idle']);
 const CODES = new Set(['unknown-league', 'no-board-candidates', 'conflicting-duplicate-rows',
-  'conflicting-duplicate-frames', 'conflicting-duplicate-tabs', 'no-complete-tab',
+  'conflicting-duplicate-frames', 'conflicting-duplicate-tabs', 'soccer-conflict-peer-pending', 'no-complete-tab',
   'soccer-authority-source-missing', 'invalid-source-host', 'no-board-table',
   'missing-expected-game-count', 'missing-detected-game-count', 'no-parsed-games',
   'conflicting-normalized-rows', 'board-date-mismatch', 'missing-observed-time',
@@ -129,7 +129,8 @@ function sanitizeConflictRecovery(input, league) {
   const nba = league === 'NBA';
   const expectedVersion = nba ? 'NBA-CONFLICT-RECOVERY-v1' : 'SOCCER-CONFLICT-RECOVERY-v1';
   if (input?.version !== expectedVersion
-    || !(nba ? ['REQUESTED', 'ALREADY_ATTEMPTED', 'EXHAUSTED', 'FAILED'] : ['REQUESTED', 'ALREADY_ATTEMPTED', 'FAILED']).includes(input.state)
+    || !(nba ? ['REQUESTED', 'ALREADY_ATTEMPTED', 'EXHAUSTED', 'FAILED'] : ['REQUESTED', 'ALREADY_ATTEMPTED', 'FAILED', 'WAITING_FOR_MATCH']).includes(input.state)
+    || (input.state === 'WAITING_FOR_MATCH' && (input.refreshedTabCount !== 0 || input.attemptedTabCount < 2))
     || !Number.isInteger(input.attemptedTabCount) || input.attemptedTabCount < 1 || input.attemptedTabCount > 100000
     || !Number.isInteger(input.refreshedTabCount) || input.refreshedTabCount < 0 || input.refreshedTabCount > input.attemptedTabCount
     || typeof input.attemptedAt !== 'string' || !Number.isFinite(Date.parse(input.attemptedAt))) return null;
