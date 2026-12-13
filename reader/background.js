@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.74';
+const VERSION = '2.1.75';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -148,6 +148,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if(message?.type==='TAI888_SEEN_CAPTURE') {
     if(!seenSenderAllowed(sender)) {reply({queued:false,durable:false,code:'SEEN_SOURCE_INVALID'});return;}
+    rememberSoccerChild(sender, message.evidence?.league);
     getSeenOutbox().enqueue(message.evidence).then(result=>{reply(result);if(result.durable)getSeenOutbox().flush().catch(()=>{});})
       .catch(()=>reply({queued:false,durable:false,code:'SEEN_LOCAL_SAVE_FAILED'}));return true;
   }
@@ -430,12 +431,53 @@ chrome.tabs.onRemoved?.addListener(id => {
   chrome.storage.session?.remove(embeddedKey(id)).catch(() => {});
 });
 
+// An already authorised child can observe a football table before the popup
+// is opened. Keep a session-only pointer, never its DOM, price, or outer URL.
+// Every scan must still re-read that exact live document and parse its quotes.
+const soccerChildPrefix = 'readerSoccerChild:';
+function rememberSoccerChild(sender, league) {
+  if (!chrome.storage.session?.getKeys || !['EPL', 'UCL'].includes(league)
+    || sender?.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id) || sender.tab.id < 0
+    || !Number.isInteger(sender.frameId) || sender.frameId <= 0 || !sender.documentId
+    || frameSourceKind(sender.tab.url) === 'tai888' || frameSourceKind(sender.url) !== 'tai888'
+    || sender.origin !== new URL(sender.url).origin) return;
+  const { frameId, documentId } = sender;
+  chrome.storage.session.set({ [soccerChildPrefix + documentId]: {
+    tabId: sender.tab.id, frameId, documentId,
+  } }).catch(() => {});
+}
+
+async function appendSoccerChildren(tabs, session, names) {
+  if (!names.length) return;
+  const stored = await session.get(names).catch(() => ({}));
+  for (const key of names) {
+    const doc = stored[key];
+    if (!doc || key !== soccerChildPrefix + doc.documentId) continue;
+    const { tabId, frameId, documentId } = doc;
+    const current = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
+    if (!current || current.documentId !== documentId || current.documentLifecycle !== 'active'
+      || frameSourceKind(current.url) !== 'tai888') {
+      await session.remove(key).catch(() => {});
+      continue;
+    }
+    if (!tabs.has(tabId)) {
+      const active = await chrome.tabs.get(tabId).catch(() => null);
+      if (!active) continue;
+      tabs.set(tabId, { id: tabId, active: active.active, lastAccessed: active.lastAccessed,
+        soccerDocuments: new Set() });
+    }
+    tabs.get(tabId).soccerDocuments?.add(documentId);
+  }
+}
+
 async function readerSources(target) {
   const tabs = new Map((await chrome.tabs.query({ url: PATTERNS })).map(tab => [tab.id, tab]));
   const session = chrome.storage.session;
   const selected = new Map();
+  let soccerKeys = [];
   if (session?.getKeys) {
     const keys = await session.getKeys().catch(() => []);
+    soccerKeys = keys.filter(key => key.startsWith(soccerChildPrefix));
     const names = keys.filter(key => key.startsWith(embeddedKey('')));
     if (names.length) {
       const entries = await session.get(names).catch(() => ({}));
@@ -472,6 +514,7 @@ async function readerSources(target) {
       await session.set({ [embeddedKey(id)]: top.documentId }).catch(() => {});
     }
   }
+  await appendSoccerChildren(tabs, session, soccerKeys);
   return { tabs: [...tabs.values()], reason };
 }
 
@@ -529,7 +572,10 @@ async function collectCandidates(tabs) {
       frameScan.enumerationFailures++;
       return [{ frameId: 0 }];
     });
-    if (tab.embeddedDocument) {
+    if (tab.soccerDocuments) {
+      frames = (frames || []).filter(frame => frame.frameId > 0 && frame.documentLifecycle === 'active'
+        && tab.soccerDocuments.has(frame.documentId) && frameSourceKind(frame.url) === 'tai888');
+    } else if (tab.embeddedDocument) {
       const samePage = frames?.some(frame => frame.frameId === 0 && frame.documentId === tab.embeddedDocument);
       frames = samePage ? frames.filter(frame => frame.frameId > 0 && frame.documentId
         && frameSourceKind(frame.url) === 'tai888') : [];
@@ -593,6 +639,7 @@ async function collectCandidates(tabs) {
         }
         const rawCaptures = Array.isArray(answer?.capture?.captures) ? answer.capture.captures : answer?.capture ? [answer.capture] : [];
         for (const rawCapture of rawCaptures) {
+          if (tab.soccerDocuments && !['EPL', 'UCL'].includes(rawCapture?.league)) continue;
           const capture = sanitizeCapture(rawCapture);
           if (answer?.ok && capture.league && !capture.tables.length) emptyCaptures.push({ tabId: tab.id, frameId: frame.frameId, league: capture.league, diagnostics: capture.diagnostics });
           if (answer?.ok && capture.league && capture.tables.length) candidates.push({ tabId: tab.id, frameId: frame.frameId, active: Boolean(tab.active), lastAccessed: Number(tab.lastAccessed || 0), capture, parsed: parseTai888Capture(capture, new Date()) });
@@ -732,7 +779,7 @@ async function recoverTabs(tabs, tabIds, { force = false, partialTabs = [] } = {
   const targets = new Set(tabIds);
   let requested = false;
   for (const tab of tabs) {
-    if (tab.embeddedDocument) continue;
+    if (tab.embeddedDocument || tab.soccerDocuments) continue;
     const partial = partialTabs.find(item => item.tabId === tab.id);
     if (!targets.has(tab.id) && !partial) continue;
     const last = Number(recoveryCooldownByTab.get(tab.id) || 0);
@@ -932,7 +979,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
   if (reason === 'manual' && scan.silentTabIds.length) {
     let reloaded = 0;
     for (const tabId of scan.silentTabIds) {
-      if (tabs.find(tab => tab.id === tabId)?.embeddedDocument) continue;
+      if (tabs.some(tab => tab.id === tabId && (tab.embeddedDocument || tab.soccerDocuments))) continue;
       if (preferredTabId != null && tabId !== preferredTabId) continue;
       try { await chrome.tabs.reload(tabId); reloaded += 1; } catch {}
     }

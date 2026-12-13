@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.74';
+  const READER_VERSION = '2.1.75';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -115,6 +115,20 @@
     } catch {
       return '';
     }
+  }
+
+  // Only an accessible same-origin parent can establish the live source of
+  // an inherited soccer document. Never promote a referrer or an opaque URL.
+  function inheritedSoccerUrl() {
+    try {
+      if (location.protocol !== 'about:' || !['blank', 'srcdoc'].includes(location.pathname)
+        || globalThis.parent === globalThis) return '';
+      const owner = globalThis.parent.location;
+      if (!globalThis.origin || globalThis.origin !== owner.origin || owner.protocol !== 'https:'
+        || owner.username || owner.password || owner.port
+        || (owner.hostname !== 'tai888.in' && !owner.hostname.endsWith('.tai888.in'))) return '';
+      return (owner.origin + owner.pathname).slice(0, 500);
+    } catch { return ''; }
   }
 
   function tai888SourceHost() {
@@ -751,8 +765,13 @@
         && teamLabels.length === 2 && teamLabels.every(Boolean) && teamLabels[0] !== teamLabels[1]
         && names.filter(text => /[\[［【(（]\s*主\s*[\]］】)）]/u.test(text)).length === 1;
     }));
-    return records.filter(record => !completeRows.some(parent => parent !== record
-      && owners.get(parent)?.contains(owners.get(record))))
+    const completeOwners = new Set(completeRows.map(row => owners.get(row)));
+    return records.filter(record => {
+      for (let parent = owners.get(record)?.parentElement; parent; parent = parent.parentElement) {
+        if (completeOwners.has(parent)) return false;
+      }
+      return true;
+    })
       .sort((a, b) => a.top - b.top || a.left - b.left || b.right - a.right);
   }
 
@@ -836,7 +855,7 @@
         league,
         ...(['NHL','EPL','UCL'].includes(league) ? { pageLeagueLabel: normalized.diagnostics.pageLeagueLabel } : {}),
         sourceHost: tai888SourceHost(),
-        pageUrl: currentTai888PageUrl(),
+        pageUrl: currentTai888PageUrl() || (['EPL','UCL'].includes(league) ? inheritedSoccerUrl() : ''),
         observedAt: new Date().toISOString(),
         frameUrl: currentTai888PageUrl(),
         activityAt: new Date(activityAt).toISOString(),

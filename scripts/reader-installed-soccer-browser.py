@@ -74,7 +74,7 @@ def check_embedded_source(context, worker):
         assert "wrapper.invalid" not in json.dumps(report)
 
 
-def check_nba_price_updates(context, worker):
+def nba_board():
     headers = ["時間", "主客隊伍", "讓分", "大小盤", "獨贏", "一輸二贏", "上半讓分", "上半大小"]
     rows = [["12-11", "09:00"], ["POR-拓荒者", "DAL-獨行俠[主]"],
             ["0.950", '<span id="old"><span>1-25 0.950</span></span>'],
@@ -86,6 +86,11 @@ def check_nba_price_updates(context, worker):
              '<tr><td colspan="8">聯盟：NBA 美國職籃(1)</td></tr><tr>'
              + ''.join('<td>' + ''.join(f'<div>{value}</div>' for value in cell) + '</td>' for cell in rows)
              + '</tr></table>')
+    return board
+
+
+def check_nba_price_updates(context, worker):
+    board = nba_board()
     stage("open NBA board")
     with context.new_page() as page:
         page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=board))
@@ -117,6 +122,59 @@ def check_nba_price_updates(context, worker):
         after = captured_pairs("hidden NBA price exclusion")
         assert all(not s for s in after[2]["pair"]), after[2]
         assert after[6]["pair"] == ["0.950", "1平 0.950"], after[6]
+
+
+def check_embedded_football(context, worker):
+    """Exercise actual tab selection, including a non-Tai888 outer document."""
+    from html import escape
+    wrapper = "https://outer.example.test/fixture"
+    fixture = FIXTURE["market_board"](FIXTURE["LABEL"])
+    embedded = f'<iframe width="1000" height="600" src="{URL}"></iframe>'
+    inherited = f'<iframe width="1000" height="600" srcdoc="{escape(fixture, quote=True)}"></iframe>'
+    popup_url = worker.url.rsplit('/', 1)[0] + '/popup.html'
+
+    def report(popup):
+        result = popup.evaluate("chrome.runtime.sendMessage({type:'GET_READER_DIAGNOSTICS'})")
+        assert result["ok"], result
+        return result["report"]
+
+    stage("automatic EPL discovery alongside a separate standard source")
+    with context.new_page() as popup, context.new_page() as outer, context.new_page() as standard:
+        popup.route(worker.evaluate("chrome.runtime.getURL('')") + "**", lambda route: route.continue_())
+        popup.goto(popup_url)
+        standard.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=nba_board()))
+        standard.goto(URL)
+        outer.route(wrapper, lambda route: route.fulfill(content_type="text/html", body=embedded))
+        outer.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=fixture))
+        outer.goto(wrapper)
+        outer.bring_to_front()
+        outer.frame_locator("iframe").get_by_text(FIXTURE["LABEL"]).wait_for()
+        snapshot = report(popup)
+        live = [b for b in snapshot["boards"] if b["league"] == "EPL"]
+        assert len(live) == 1 and live[0]["frameId"] > 0, snapshot["frameScan"]
+        assert sorted(b["league"] for b in snapshot["boards"]) == ["EPL", "NBA"]
+        assert live[0]["sourceHost"] == "www.tai888.in"
+        assert "outer.example.test" not in json.dumps(snapshot)
+        # No popup target was provided. The same collection path runs on alarms.
+        assert snapshot["frameScan"]["attempted"] == 2, snapshot["frameScan"]
+        outer.locator('iframe').evaluate("f => f.remove()")
+        remaining = report(popup)["boards"]
+        assert [item["league"] for item in remaining] == ["NBA"], "detached football frame was replayed or NBA was lost"
+
+    stage("test same-origin srcdoc with real unmodified owner path")
+    with context.new_page() as page:
+        page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=inherited))
+        page.goto(URL)
+        page.frame_locator("iframe").get_by_text(FIXTURE["LABEL"]).wait_for()
+        result = worker.evaluate("""async url => {
+          const [tab] = await chrome.tabs.query({url});
+          const frames = await chrome.webNavigation.getAllFrames({tabId:tab.id});
+          const f = frames.find(f => f.frameId > 0);
+          const r = await chrome.tabs.sendMessage(tab.id, {type:'TAI888_CAPTURE_BASEBALL_TABLE'}, {documentId:f.documentId});
+          return r.capture.captures.find(c => c.league === 'EPL');
+        }""", URL)
+        assert result and result["tables"] and result["pageUrl"] == URL, result and result["pageUrl"]
+        assert result["sourceHost"] == "www.tai888.in"
 
 
 def main():
@@ -173,6 +231,7 @@ def main():
                         assert quote[2]["pair"] == ["1.020", "1+50 0.840"] and quote[3]["pair"] == ["大3平 1.040", "小 0.800"], quote
                     else:
                         assert not live, live
+            check_embedded_football(context, worker)
             check_embedded_source(context, worker)
             check_nba_price_updates(context, worker)
         finally:

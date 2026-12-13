@@ -257,6 +257,10 @@
     return prefix && registry.standardMarker(text, league) && /^\s*(?:\(\s*\d+\s*\))?\s*$/.test(text.slice(prefix[0].length));
   }
 
+  // Raw DOM evidence keeps the original text nodes. Trim only the outside of
+  // each token in a parsing copy, preserving column order and interior spaces.
+  const trimCreditToken = value => typeof value === 'string' ? value.trim() : value;
+
   function normalizeCreditTables(sourceTables, league) {
     const tables = new Map(), games = new Set(), issues = new Set();
     let label = '', headerCount = 0, rawTableRowCount = 0, excludedProps = 0;
@@ -264,12 +268,12 @@
     for (const source of sourceTables || []) {
       if (source.periodEvidenceTruncated || !singleCreditTitle(source.sectionTitle, league)
         || !Array.isArray(source.headers) || source.headers.length !== creditHeader.length
-        || !creditHeader.every((value, index) => source.headers[index] === value)) continue;
+        || !creditHeader.every((value, index) => trimCreditToken(source.headers[index]) === value)) continue;
       headerCount++;
-      let sectionTitle = source.sectionTitle;
+      let sectionTitle = source.sectionTitle.trim();
       const primaries = new Set();
       for (const row of source.rows || []) {
-        const pairs = row.cells.map(cell => cell.pair);
+        const pairs = row.cells.map(cell => Array.isArray(cell.pair) ? cell.pair.map(trimCreditToken) : cell.pair);
         const markers = pairs.flat().filter(globalThis.Tai888LeagueRegistry.soccerBoundary);
         if (markers.length) {
           // A nested wrapper can contain headers and rows from many other
