@@ -13,7 +13,8 @@ import { readerSaveReceiptFixture } from './reader-save-receipt-fixture.mjs';
 // and HTTP persistence responses are synthetic here. No Production requests.
 const source = readFileSync('reader/background.js', 'utf8').replace(/^import .*?;\n/gm, line => line.includes('./nba-conflict-recovery.js') ? readNbaRecoverySource('reader/nba-conflict-recovery.js', 'utf8').replace(/^export /gm, '') + '\n' : '');
 const leagues = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
-const clock = Date.parse('2026-10-27T00:00:00.000Z'), at = new Date(clock).toISOString();
+let clock = Date.parse('2026-10-27T00:00:00.000Z');
+const at = new Date(clock).toISOString();
 const poison = 'private-cookie-and-password';
 class Clock extends Date {
   constructor(...args) { super(...(args.length ? args : [clock])); }
@@ -182,3 +183,68 @@ assert.equal(silentFrame.state.readerStatuses.UCL.dateStatuses[0].saveReceipt.st
 await runSync(silentFrame, 'alarm');
 assert.deepEqual(reloads, [1], 'an alarm does not repeatedly reload a silent tab');
 console.log('PASS actual Reader worker: eight-league durable receipt contracts, strict counts and identity/time binding, sanitized capture evidence, failed/missing-ack retries, legacy revalidation and isolated date/price heartbeat markers; Production NOT VERIFIED');
+
+// A verified live save is the only way to arm repair for a background tab.
+const sourceTab = { id: 17, url: 'https://tai888.in/board?private=fixture', active: false, status: 'complete' };
+const sourceFrames = [{ frameId: 0, documentId: 'source-top', url: sourceTab.url },
+  { frameId: 7, parentFrameId: 0, documentId: 'source-odds', url: 'https://odds.tai888.in/board' }];
+function nbaDocumentWorker({ mixed = false, confirmed = true } = {}) {
+  const flow = harness(board('NBA'), confirmed ? undefined : () => ({ ok: true }), { scanFrames: true });
+  const env = { mode: 'NBA', tab: { ...sourceTab }, frames: structuredClone(sourceFrames), reloaded: [], session: {} };
+  const { worker } = flow;
+  Object.assign(worker.chrome.tabs, {
+    query: async () => [env.tab],
+    get: async () => ({ ...env.tab, ...env.atLastCheck }),
+    reload: async id => env.reloaded.push(id),
+    sendMessage: async (_id, message, target) => {
+      if (message.type !== 'TAI888_CAPTURE_BASEBALL_TABLE' || env.mode === 'silent') return null;
+      const league = target.documentId === 'source-odds' ? env.mode : mixed ? 'UCL' : null;
+      const captures = league ? [{ league, observedAt: at, tables: [{ rows: [] }] }] : [];
+      return { ok: true, capture: { readerVersion: version, captures, seenCaptureVersion: 'READER-SEEN-CAPTURE-v1' } };
+    },
+  });
+  worker.chrome.webNavigation = { getAllFrames: async () => structuredClone(env.frames) };
+  worker.chrome.storage.session = { get: async () => structuredClone(env.session),
+    set: async values => Object.assign(env.session, structuredClone(values)), remove: async key => { delete env.session[key]; } };
+  worker.parseTai888Capture = capture => board(capture.league);
+  return { ...flow, env };
+}
+const recoveryKey = 'nbaDocumentRecoveryV1';
+const tick = async (flow, ms = 91_000) => { clock += ms; return runSync(flow, 'alarm'); };
+const nbaRepair = nbaDocumentWorker();
+await tick(nbaRepair, 0);
+assert.equal(nbaRepair.state.readerStatuses.NBA.dateStatuses[0].saveReceipt.status, 'CONFIRMED');
+assert.match(nbaRepair.env.session[recoveryKey].key, /^[a-f0-9]{64}$/);
+assert.ok(!JSON.stringify(nbaRepair.env.session).includes('private='));
+nbaRepair.env.mode = 'silent';
+await tick(nbaRepair, 1000);
+await tick(nbaRepair, 1000);
+assert.deepEqual(nbaRepair.env.reloaded, []);
+await tick(nbaRepair);
+await tick(nbaRepair);
+assert.deepEqual(nbaRepair.env.reloaded, [sourceTab.id], 'one reload of the previously confirmed document across repeated misses');
+const restoredWorker = nbaDocumentWorker();
+Object.assign(restoredWorker.env.session, structuredClone(nbaRepair.env.session));
+restoredWorker.env.mode = 'silent';
+await tick(restoredWorker);
+assert.deepEqual(restoredWorker.env.reloaded, [], 'service worker restart cannot rearm a reserved reload');
+for (const variant of ['mixed', 'failed', 'active', 'loading', 'navigating', 'discarded', 'url', 'document', 'tab', 'expired', 'changedAtRefresh', 'otherLeague']) {
+  const flow = nbaDocumentWorker({ mixed: variant === 'mixed', confirmed: variant !== 'failed' });
+  await tick(flow, 0);
+  if (['mixed', 'failed'].includes(variant)) assert.equal(flow.env.session[recoveryKey], undefined);
+  else assert.ok(flow.env.session[recoveryKey]?.key, variant);
+  const { tab, frames } = flow.env;
+  if (variant === 'otherLeague') { flow.env.mode = 'UCL'; await tick(flow); }
+  flow.env.mode = 'silent'; await tick(flow, 1000);
+  if (variant === 'active') tab.active = true;
+  if (variant === 'loading') tab.status = 'loading';
+  if (variant === 'navigating') tab.pendingUrl = tab.url + '/pending';
+  if (variant === 'discarded') tab.discarded = true;
+  if (variant === 'url') tab.url += '#another-board';
+  if (variant === 'document') frames[1].documentId = 'replaced';
+  if (variant === 'tab') tab.id++;
+  if (variant === 'changedAtRefresh') flow.env.atLastCheck = { active: true };
+  await tick(flow, variant === 'expired' ? 31 * 60_000 : 91_000);
+  assert.deepEqual(flow.env.reloaded, [], variant);
+}
+console.log('PASS background NBA source recovery, persisted one-shot, receipt/document/URL/tab/age/active/mixed-league guards');

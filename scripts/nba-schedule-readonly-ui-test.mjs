@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
 import { NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaCupFinalLabel } from '../lib/nba/labels.js';
 import { nbaResultQuoteCurrent, validNbaJob, isNbaOpeningModelVersion } from '../lib/nba/analysis-job-display.js';
+import { nbaRowCanWaitForReader } from '../lib/nba/reader-analysis-wait.js';
 import { nbaMarketDisplayState } from '../lib/nba/market-display-state.js';
 import { buildNbaAnalysisCapture, restoreNbaAnalysisBoard } from '../lib/nba/analysis-journal.js';
 import { nbaMarketScore, nbaMissingScoreReason } from '../lib/nba/market-score.js';
@@ -36,7 +37,7 @@ const result = { ...analyzeNbaOpening(game, quote), league: 'NBA', gameId: game.
 const row = { game, quote, canAnalyze: true, observedAt: at, pageActivityAt: at, result, jobState: 'ready' };
 const original = JSON.stringify(result);
 let stateOverrides = {}, stateIndex = 0;
-const scope = { React, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
+const scope = { React, nbaRowCanWaitForReader, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
   taipeiDate: () => date, dynamic: () => () => null,
   useState: initial => { const index = stateIndex++; return [Object.hasOwn(stateOverrides, index)
     ? stateOverrides[index] : typeof initial === 'function' ? initial() : initial, () => {}]; },
@@ -151,11 +152,11 @@ assert.match(normalMain, /data-test="record"/);
 // The global batch can be running another league after this NBA result loaded.
 const allRun = { runId: 'batch-live', state: 'running', leagues: { NBA: { boardDate: date, resultLoaded: true } } };
 const controls = renderMain(false, { allRun, otherBusy: true }, { runId: allRun.runId, date, status: 'completed' });
-assert.match(controls, /<button class="secondary">更新盤口<\/button>/);
+assert.match(controls, /<button class="secondary">讀取最新盤口<\/button>/);
 assert.match(controls, /<button class="primary giant">分析全部 NBA<\/button>/);
 assert.match(controls, /class="secondary allLeagueAnalyzeButton" disabled/);
 const awaitingNba = renderMain(false, { allRun: { ...allRun, leagues: { NBA: { status: 'result_pending' } } } });
-assert.match(awaitingNba, /<button class="secondary">更新盤口<\/button>/);
+assert.match(awaitingNba, /<button class="secondary">讀取最新盤口<\/button>/);
 assert.match(awaitingNba, /<button class="primary giant" disabled/);
 const staleReceipt = renderMain(false, { allRun, otherBusy: true }, { runId: 'older-job', date, status: 'completed' });
 assert.match(staleReceipt, /<button class="primary giant" disabled/);
@@ -195,7 +196,7 @@ const startAction = source.indexOf('  async function start(id =');
 const endAction = source.indexOf('\n  const changeDate =', startAction);
 const actionSource = source.slice(startAction, endAction);
 for (const flags of [{ readOnly: true }, { scheduleStatus: 'unavailable' }]) {
-  const calls = [], action = { operation: { current: false }, busy: false, dateRef: { current: date }, notification: { current: null },
+  const calls = [], action = { AbortController, readerWait: { current: null }, operation: { current: false }, busy: false, dateRef: { current: date }, notification: { current: null },
     setStarting: () => {}, setError: () => {}, setProgress: () => {}, setMessage: value => calls.push(value),
     prepareNbaNotification: () => {}, load: async () => ({ ...flags, tasks: [{ nbaQuery: { id: game.sourceId } }] }),
     api: async () => { throw Error('a read-only board must never POST a model job'); },
@@ -333,3 +334,107 @@ function readerLabel(games){
 assert.ok(readerLabel([cupGame]).includes(cupLabel));
 assert.ok(!readerLabel([]).includes('盃決賽'), 'raw Reader names and a missing schedule match never establish a Cup final');
 console.log('PASS NBA Cup labels across analysis, ranking, Reader, schedule and details with unchanged season categories and identity gates.');
+
+// An unchanged stale quote cannot promise a score even when a heartbeat was
+// recent. Keep the published score display separate from pending source work.
+const staleAt = new Date(now - 60 * 60000).toISOString();
+const staleRow = { ...row, quote: { ...quote, marketStatus: 'open' }, canAnalyze: false, result: null, jobState: null,
+  pageActivityAt: staleAt, observedAt: at, reason: 'Reader 盤口已過期，請重新同步' };
+const staleCard = card(staleRow);
+assert.match(staleCard, /盤口已過期/);
+assert.match(staleCard, />等新盤後分析這一場</);
+assert.doesNotMatch(staleCard, /待補分析|請按「分析全部 NBA」|估計勝率/);
+const startedCard = card({ ...staleRow, game: { ...game, startTime: at } });
+assert.match(startedCard, /賽前分析已截止/);
+assert.doesNotMatch(startedCard, /等新盤後分析這一場|待補分析/);
+
+const { waitForNbaReader } = await import('../lib/nba/reader-analysis-wait.js');
+const boardWith = (value, state) => ({ date, league: 'NBA', rows: [value], readerStatus: state, tasks: value.canAnalyze
+  ? [{ game: value.game, nbaQuery: { id: value.game.sourceId, date, observedAt: value.observedAt } }] : [] });
+const staleBoard = boardWith(staleRow, 'stale');
+const freshRow = { ...staleRow, reason: '', canAnalyze: true, pageActivityAt: at };
+const freshBoard = boardWith(freshRow, 'fresh');
+async function waitScenario(nextBoard, { cancel, id = game.sourceId } = {}) {
+  let clock = now, reads = 0;
+  const controller = new AbortController();
+  const answer = await waitForNbaReader(staleBoard, id, { signal: controller.signal, now: () => clock,
+    read: async (expectedDate, signal, remaining) => {
+      assert.equal(expectedDate, date); assert.equal(signal, controller.signal); assert.ok(remaining > 0 && remaining < 75000);
+      reads++;
+      if (cancel === 'during_read') controller.abort();
+      return typeof nextBoard === 'function' ? nextBoard(reads) : nextBoard;
+    },
+    delay: async ms => { clock += ms; if (cancel === 'during_wait') controller.abort(); },
+  });
+  return { answer, reads, elapsed: clock - now };
+}
+const recoveredWait = await waitScenario(i => i < 2 ? staleBoard : freshBoard);
+assert.deepEqual(recoveredWait.answer.tasks, freshBoard.tasks);
+assert.equal(recoveredWait.reads, 2);
+const neverUpdated = await waitScenario(staleBoard);
+assert.ok(neverUpdated.elapsed <= 75000);
+assert.match(neverUpdated.answer.reason, /立即同步一次/);
+for (const invalid of [
+  null, { ...freshBoard, date: '2026-10-30' }, { ...freshBoard, readOnly: true }, { ...freshBoard, league: 'MLB' },
+  boardWith({ ...freshRow, game: { ...game, home: game.away } }, 'fresh'),
+  boardWith({ ...freshRow, game: { ...game, startTime: at } }, 'fresh'),
+  boardWith({ ...freshRow, game: { ...game, completed: true } }, 'fresh'),
+  boardWith({ ...freshRow, quote: { ...freshRow.quote, marketStatus: 'locked' } }, 'fresh'),
+  boardWith({ ...freshRow, pageActivityAt: staleAt }, 'fresh'),
+  { ...freshBoard, rows: [freshRow, freshRow] },
+  { ...freshBoard, tasks: [...freshBoard.tasks, ...freshBoard.tasks] },
+  { ...freshBoard, tasks: [{ game, nbaQuery: { date, id: '999', observedAt: at } }] },
+  { ...freshBoard, tasks: [{ game, nbaQuery: { date: '2026-10-30', id: game.sourceId, observedAt: at } }] },
+]) assert.equal((await waitScenario(invalid)).answer.tasks, undefined);
+assert.equal((await waitScenario(freshBoard, { cancel: 'during_wait' })).reads, 0);
+assert.equal((await waitScenario(freshBoard, { cancel: 'during_read' })).answer.tasks, undefined);
+assert.equal((await waitScenario(freshBoard, { id: '999' })).reads, 0);
+const afterReceipt = { ...direct.result, generatedAt: at };
+const reused = await waitScenario(boardWith({ ...freshRow, result: afterReceipt }, 'fresh'));
+assert.match(reused.answer.reason, /已讀取這次新盤的分析結果/);
+assert.equal(reused.answer.tasks, undefined);
+console.log('PASS NBA stale screen and explicit pending analysis: exact fixture, source heartbeat, unchanged water, bounded refresh, deadline, cancellation, saved current prices and date guards');
+for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loading_stale', 'leave_loading_fresh']) {
+  let reads = 0, submissions = 0, waiting = false;
+  const posted = [], messages = [], readerWait = { current: null }, dateRef = { current: date };
+  const action = {
+    operation: { current: false }, busy: false, setStarting() {}, setProgress() {}, setError(message) { if (message) throw Error(message); },
+    setMessage: value => messages.push(value), dateRef, readerWait, setWaitingForReader(value) { waiting = value; },
+    notification: { current: null }, prepareNbaNotification() {}, setRows() {}, jobRef: { current: null },
+    load: async (value, options) => {
+      reads++; assert.equal(value, date);
+      if (reads === 1) {
+        assert.equal(options.signal, readerWait.current.signal, 'scope cancellation must include the first pending board request');
+        if (ending.startsWith('leave_loading_')) readerWait.current.abort();
+        return ending === 'leave_loading_fresh' ? freshBoard : staleBoard;
+      }
+      assert.equal(waiting, true); assert.equal(options.followLatest, false);
+      assert.ok(options.signal instanceof AbortSignal);
+      return ending === 'timeout' ? staleBoard : freshBoard;
+    },
+    Date: class extends Date { static now() { return now; } }, nbaRowCanWaitForReader, AbortSignal, AbortController,
+    waitForNbaReader: (board, id, options) => {
+      let clock = now;
+      return waitForNbaReader(board, id, { ...options, now: () => clock, delay: async ms => {
+        clock += ms;
+        if (ending === 'cancel') readerWait.current.abort();
+        if (ending === 'changed_date') dateRef.current = '2026-10-30';
+      }});
+    },
+    nbaBatchLoaded: false, crypto: { randomUUID: () => 'test-only-wait-request' }, store: () => true, setJob() {},
+    api: async (url, options) => {
+      assert.equal(url, '/api/analysis-jobs'); assert.equal(options.method, 'POST'); submissions++;
+      posted.push(JSON.parse(options.body)); return { runId: 'test-only-wait-run' };
+    },
+  };
+  vm.createContext(action); vm.runInContext(actionSource + '\nglobalThis.submit=start;', action);
+  await action.submit();
+  if (ending.startsWith('leave_loading_')) {
+    assert.equal(reads, 1);
+    assert.doesNotMatch(messages.join(' '), /最多 75 秒/);
+  } else assert.match(messages.join(' '), /最多 75 秒/);
+  assert.equal(submissions, ending === 'success' ? 1 : 0, ending);
+  if (submissions) assert.deepEqual(posted[0], { league: 'NBA', date, tasks: freshBoard.tasks });
+  assert.equal(waiting, false); assert.equal(readerWait.current, null); assert.equal(action.operation.current, false);
+}
+console.log('PASS explicit NBA start consumes fresh server tasks exactly once, ends after expiry or cancellation and rejects changed scope');
