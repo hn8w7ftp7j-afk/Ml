@@ -63,7 +63,7 @@ function extract(source, name) {
 }
 const calls = [], submissions = [], screen = [], saved = [];
 const base = {
-  Date, encodeURIComponent, crypto: globalThis.crypto,
+  Date, AbortController, readerWait: { current: null }, encodeURIComponent, crypto: globalThis.crypto,
   loadNbaUpcomingBoard: options => loadNbaUpcomingBoard({ ...options, now }),
   api: async (url, options) => {
     calls.push(url);
@@ -121,5 +121,10 @@ assert.equal(batch.allLeagueRun.leagues.NBA.boardDate, tomorrow);
 assert.equal(batch.leagueDatesRef.current.NBA, tomorrow);
 assert.ok(batch.manualAnalysisScopesRef.current.has(`NBA:${tomorrow}`));
 assert.ok(allSubmissions[0].batches.filter(row => row.league !== 'NBA').every(row => row.date === today));
-assert.ok(workspace.includes("load(dateRef.current, { followLatest: !id })"), 'single-game selection stays on its own date');
+const dated = [];
+const singleGame = vm.createContext({ ...base, dateRef: { current: today }, operation: { current: false },
+  load: async (value, options) => { dated.push([value, options.followLatest]); return null; } });
+vm.runInContext(extract(workspace, 'start'), singleGame);
+await singleGame.start('401999999');
+assert.deepEqual(dated, [[today, false]], 'single-game selection stays on its own date');
 console.log('NBA upcoming board date PASS: stale/missing/fresh Reader, official next-day slate, manual dates, midnight/year/leap boundaries, freshness and league isolation, real single-league submission and all-league preflight');

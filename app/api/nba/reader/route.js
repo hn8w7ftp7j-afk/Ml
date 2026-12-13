@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { bearerToken, verifyReaderToken, readerOriginAllowed, readerCorsHeaders } from '../../../../lib/reader-auth-v2.js';
 import { checkRateLimit, readJsonBody, requireApiAuth } from '../../../../lib/security.js';
+import { latestNbaQuoteSourceDiagnostic } from '../../../../lib/reader-diagnostic-store.js';
+import { nbaReaderSyncFailure } from '../../../../lib/nba/reader-sync-diagnostic.js';
 import { validDate } from '../../../../lib/nba/identity.js';
 import { normalizeNbaReaderPayload, nbaReaderPublicView, assertNbaReaderMonotonic } from '../../../../lib/nba/reader.js';
 import { loadNbaReaderSnapshot, storeNbaReaderSnapshot } from '../../../../lib/nba/reader-store.js';
@@ -21,12 +23,22 @@ export async function GET(request) {
   const denied = await requireApiAuth(request); if (denied) return denied;
   const params = new URL(request.url).searchParams;
   const date = params.get('date') || '';
+  const diagnostic = params.has('diagnostic');
+  if (diagnostic && (params.size !== 2 || params.get('diagnostic') !== '1' || !validDate(date)))
+    return respond(request, { ok: false, code: 'NBA_READER_DATE_INVALID', error: '查詢診斷需要 NBA 盤日' }, 400);
   if ((date && !validDate(date)) || (params.has('league') && params.get('league') !== 'NBA')) return respond(request, { ok: false, code: 'NBA_READER_DATE_INVALID', error: 'NBA 日期必須是有效的 YYYY-MM-DD，聯盟必須是 NBA' }, 400);
   const rate = checkRateLimit(request, { id: 'nba-reader-status', limit: 240, windowMs: 600_000 });
   if (!rate.allowed) return respond(request, { ok: false, error: '讀取太頻繁，請稍後再試', retryAfter: rate.retryAfter }, 429);
   try {
     const snapshot = await loadNbaReaderSnapshot(date);
-    return respond(request, { ok: true, ...nbaReaderPublicView(snapshot, { boardDate: date }) });
+    const board = nbaReaderPublicView(snapshot, { boardDate: date });
+    if (diagnostic) {
+      const reports = board.status === 'stale' && snapshot?.deviceId
+        ? await latestNbaQuoteSourceDiagnostic(snapshot.deviceId, snapshot.observedAt) : [];
+      return respond(request, { ok: true, boardDate: date, observedAt: board.observedAt,
+        failure: nbaReaderSyncFailure(reports, { observedAt: board.observedAt, sourceDeviceId: snapshot?.deviceId }) });
+    }
+    return respond(request, { ok: true, ...board });
   } catch (error) {
     console.warn('[NBA_READER_READ_FAILED]', { code: error.code || 'NBA_READER_READ_FAILED', status: error.status || 503 });
     return respond(request, { ok: false, code: error.code || 'NBA_READER_READ_FAILED', error: error.message || 'NBA 盤口暫時無法取得' }, error.status || 503);
