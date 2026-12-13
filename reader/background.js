@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.75';
+const VERSION = '2.1.76';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -76,9 +76,41 @@ const recoveryCooldownByTab = new Map();
 const RECOVERY_COOLDOWN_MS = 90_000;
 const SOCCER_CONFLICT_RECOVERY_PREFIX = 'soccerConflictRecoveryV1:';
 
-// A responsive page may still display an old board. Refresh every implicated
-// soccer source once, then let the unchanged selector compare fresh captures.
-// Persist the incident before reloading so worker restarts cannot create a loop.
+// A duplicate price is not a dead renderer. Reloading every responsive
+// soccer tab at once can lose both boards. Keep the documents intact and
+// let the ordinary mutation / alarm / manual scan re-read and compare them.
+// Tab identities are meaningful only within one Chrome session. The durable
+// diagnostic contains only the count. No tab IDs enter a server report.
+const soccerPeerStore = storage => chrome.storage?.session?.get && chrome.storage.session.set
+  ? chrome.storage.session : storage;
+function peerWaitStatus(at, count) {
+  return { version: 'SOCCER-CONFLICT-RECOVERY-v1', state: 'WAITING_FOR_MATCH',
+    attemptedAt: new Date(at).toISOString(), attemptedTabCount: count, refreshedTabCount: 0 };
+}
+async function unresolvedSoccerPeer(selection, league, tabs, scan, storage) {
+  const keys = (selection.scopeSelections || []).map(({boardDate, period}) =>
+    SOCCER_CONFLICT_RECOVERY_PREFIX + league + ':' + boardDate + ':' + period);
+  if (!keys.length) return null;
+  const incidents = await soccerPeerStore(storage).get(keys);
+  for (const key of keys) {
+    const incident = incidents[key];
+    if (!Array.isArray(incident?.peers)) continue;
+    // A closed or deliberately repurposed tab isn't a second board. An
+    // open but silent, empty or invalid source is not proof of agreement.
+    const waiting = incident.peers.some(id => {
+      if (!tabs.some(tab => tab.id === id)) return false;
+      if (!scan.documents.get(id)?.sourceFramesReplied) return true;
+      const own = selection.assessed.filter(row => row.candidate.tabId === id);
+      if (own.length) return !own.some(row => row.ok);
+      return !scan.candidates.some(row => row.tabId === id && row.parsed?.league
+        && row.parsed.league !== league && row.parsed.games?.length);
+    });
+    if (waiting) return peerWaitStatus(incident.at, incident.peers.length);
+  }
+  return null;
+}
+
+// Same-tab frame disagreements retain their original one-reload budget.
 async function recoverSoccerConflict(selection, { league, tabs, storage, reload, now = Date.now(), manual = false }) {
   if (!['EPL', 'UCL'].includes(league)
     || !['conflicting-duplicate-tabs', 'conflicting-duplicate-frames'].includes(selection?.error)
@@ -95,6 +127,18 @@ async function recoverSoccerConflict(selection, { league, tabs, storage, reload,
     }));
   if (ids.length < (selection.error === 'conflicting-duplicate-tabs' ? 2 : 1)) return null;
   const key = `${SOCCER_CONFLICT_RECOVERY_PREFIX}${league}:${selection.boardDate}:${selection.period}`;
+  if (selection.error === 'conflicting-duplicate-tabs') {
+    const peerStore = soccerPeerStore(storage);
+    const prior = (await peerStore.get(key))[key];
+    const priorIds = Array.isArray(prior?.peers) ? prior.peers : [];
+    const peers = [...new Set([...priorIds.filter(id => tabs.some(tab => tab.id === id)), ...ids])];
+    const at = priorIds.length ? prior.at : now;
+    if (priorIds.length !== peers.length || peers.some((id, i) => id !== priorIds[i])) {
+      if (peerStore !== storage) await storage.set({ [key]: { at, attemptedTabCount: peers.length, refreshedTabCount: 0 } });
+      await peerStore.set({ [key]: { at, peers, attemptedTabCount: peers.length, refreshedTabCount: 0 } });
+    }
+    return peerWaitStatus(at, peers.length);
+  }
   const saved = (await storage.get(key))[key];
   if (saved && (!manual || now - Number(saved.at) < RECOVERY_COOLDOWN_MS)) return {
     version: 'SOCCER-CONFLICT-RECOVERY-v1', state: 'ALREADY_ATTEMPTED',
@@ -1030,7 +1074,9 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       statuses[league] = { ok: false, state: 'error', league, diagnosticCode: selection.error,
         diagnosticIssues: selection.assessed?.flatMap(item => item.issues || []),
         ...(conflictRecovery ? { conflictRecovery } : {}),
-        message: conflictRecovery?.state === 'REQUESTED'
+        message: conflictRecovery?.state === 'WAITING_FOR_MATCH'
+          ? `${LABELS[league]}分頁盤口不同，已暫停同步並保留原頁。Reader 會自動重讀，也可只保留一個正確的同日同時段分頁，再按「立即同步」。`
+          : conflictRecovery?.state === 'REQUESTED'
           ? `${LABELS[league]}來源盤口衝突，已要求重新整理 ${conflictRecovery.refreshedTabCount} 個來源；載入後自動重讀，核對一致前不採用衝突盤口。`
           : conflictRecovery?.state === 'ALREADY_ATTEMPTED'
           ? `${LABELS[league]}來源盤口仍不一致；已嘗試重新整理，已停止上傳並自動回報來源差異。${league === 'NBA' ? '冷卻後會在有限次數內重試。' : '請只保留一個相同日期與期間的標準盤來源。'}`
@@ -1038,6 +1084,21 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
           ? `NBA 來源盤口仍不一致，已達本次衝突的自動重整上限；已停止上傳並回報差異，請只保留一個正確的 NBA 標準盤來源。`
           : `${LABELS[league]}已讀取，但檢查未通過${detail ? `：${detail}` : ''}`, readerVersion: VERSION };
       continue;
+    }
+    if (soccer) {
+      let pending;
+      try { pending = await unresolvedSoccerPeer(selection, league, tabs, scan, chrome.storage.local); }
+      catch {
+        statuses[league] = { ok: false, state: 'error', league, diagnosticCode: 'soccer-conflict-peer-pending',
+          readerVersion: VERSION, message: `${LABELS[league]}分頁狀態暫時無法核對，等待下次同步。` };
+        continue;
+      }
+      if (pending) {
+        statuses[league] = { ok: false, state: 'error', league, diagnosticCode: 'soccer-conflict-peer-pending',
+          readerVersion: VERSION, conflictRecovery: pending,
+          message: `${LABELS[league]}先前衝突的分頁尚未全部回應。請只保留正確的同日同時段分頁，再按「立即同步」。` };
+        continue;
+      }
     }
     const sources = (soccer ? selection.selections : selection.selections || [{ selected: selection.selected }]).map(({ selected, sourceScopes, boardDates }) => {
       // Comparison projections must never replace the captured evidence sent to
@@ -1123,7 +1184,9 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     if (league === 'NBA' && !failures.length && accepted.length && results.some(result =>
       result.league === 'NBA' && result.ok && !result.skipped)) await rememberNbaDocument(tabs, scan, sources).catch(() => {});
     if (soccer && accepted.length && !failures.length && confirmedSoccerScopes.length) {
-      try { await chrome.storage.local.remove([...new Set(confirmedSoccerScopes)]); } catch {}
+      const cleared = [...new Set(confirmedSoccerScopes)];
+      try { await chrome.storage.session?.remove?.(cleared); } catch {}
+      try { await chrome.storage.local.remove(cleared); } catch {}
     }
 
   }
