@@ -44,7 +44,7 @@ function harness({replay=false,props={}}={}){
     useEffect:(fn,deps)=>{const n=i++,old=hooks[n];if(old&&deps.every((v,j)=>Object.is(v,old.deps[j])))return;hooks[n]={deps};effects.push(()=>{old?.cleanup?.();hooks[n].cleanup=fn();});},
     fetch:(url,options)=>new Promise((resolve,reject)=>calls.push({url,options,respond:(body,status=200)=>resolve({ok:status>=200&&status<300,json:async()=>body}),reject}))});
   vm.runInContext(replay?replayCode:code,scope);
-  function render(next=currentProps){currentProps=next;let turns=0;do{dirty=false;i=0;tree=replay?scope.RawSeenReplay(currentProps):scope.RawSeenHistoryIndexPanel();effects.splice(0).forEach(fn=>fn());assert.ok(turns++<20);}while(dirty);}
+  function render(next=currentProps){currentProps=next;let turns=0;do{dirty=false;i=0;tree=replay?scope.RawSeenReplay(currentProps):scope.RawSeenHistoryIndexPanel(currentProps);effects.splice(0).forEach(fn=>fn());assert.ok(turns++<20);}while(dirty);}
   async function settle(){for(let n=0;n<30;n++){await Promise.resolve();if(dirty)render();}}
   const form=(n=0)=>nodes(tree).filter(n=>n.type==='form')[n];
   return{scope,calls,render,settle,get tree(){return tree;},get markup(){return tree?renderToStaticMarkup(tree):'';},
@@ -54,6 +54,38 @@ function harness({replay=false,props={}}={}){
     click:label=>nodes(tree).find(n=>n.type==='button'&&text(n.props.children).includes(label)).props.onClick(),
     unmount:()=>hooks.forEach(h=>h?.cleanup?.())};
 }
+// The empty-board link spans two Taipei board dates and only reads existing
+// history. For each fixture keep the most recent of the loaded observations.
+for (const league of ['EPL', 'UCL']) {
+  const history = harness({props:{initialLeague:league,boardDate:'2026-12-31'}});
+  history.render();
+  const filters = {league,from:'2026-12-31',through:'2027-01-01',gameKey:''};
+  const url = new URL(history.calls[0].url,'https://fixture.invalid');
+  assert.deepEqual(Object.fromEntries(url.searchParams),{league,from:filters.from,through:filters.through});
+  const observations = [];
+  for (let i=0; i<5; i++) {
+    const awayKey = '客隊'+i, homeKey = '主隊'+i;
+    for (const [batch,instant] of [['b','2026-12-31T02:14:00.000Z'],['c','2026-12-31T02:13:00.000Z']]) {
+      const item = row(league,batch);
+      item.boardDate=i<3?filters.from:filters.through; item.awayRaw=item.awayKey=awayKey; item.homeRaw=item.homeKey=homeKey;
+      item.gameKey=[item.boardTime,awayKey,homeKey].join('|');
+      item.capture.captureBatchId=item.captureBatchId=batch.repeat(64); item.capture.observedAt=item.observedAt=instant;
+      observations.push(item);
+    }
+  }
+  history.calls[0].respond(result(filters,observations));await history.settle();
+  assert.match(history.markup,/已載入 5 場對戰/);
+  assert.equal((history.markup.match(/data-raw-replay=/g)||[]).length,5,'one replay per historical fixture');
+  assert.deepEqual(nodes(history.tree).filter(n=>n.type===RawSeenReplay).map(n=>n.props.capture.captureId),Array(5).fill('b'.repeat(64)));
+  assert.doesNotMatch(history.markup,/將已保存來源加入歷史查詢/);
+  history.click('只查這一場');await history.settle();
+  const selected = observations.slice(0,2), gameFilters={league,from:filters.from,through:filters.from,gameKey:selected[0].gameKey};
+  history.calls[1].respond(result(gameFilters,selected));await history.settle();
+  assert.equal((history.markup.match(/data-raw-replay=/g)||[]).length,2,'both sources remain available on drill-down');
+  assert.ok(history.calls.every(call=>!call.options.method),'read-only history path');
+  history.unmount();
+}
+
 const h=harness();h.render();assert.equal(h.calls.length,1,'mount queries its visible recent seven board days');
 const initial=new URL(h.calls[0].url,'https://fixture.invalid');
 assert.equal(initial.pathname,'/api/soccer/raw-seen-history-index');assert.deepEqual(Object.fromEntries(initial.searchParams),{league:'UCL',from:'2026-11-02',through:'2026-11-08'});

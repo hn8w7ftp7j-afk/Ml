@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.72';
+  const READER_VERSION = '2.1.73';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -77,7 +77,9 @@
   }
   function publishSeenRecords(records, reason = seenCaptureReason) {
     try {
-      for (const evidence of globalThis.Tai888SeenEvidence?.collect(records, seenMetadata(reason)) || []) publishSeenCapture(evidence, 'ROWS');
+      const observed = globalThis.Tai888SeenEvidence?.collect(records, seenMetadata(reason)) || [];
+      for (const evidence of observed) publishSeenCapture(evidence, 'ROWS');
+      return observed;
     } catch (error) { notifyBackground({ type: 'SEEN_CAPTURE_FAILURE', code: error?.code === 'SEEN_SOURCE_INVALID' ? 'SEEN_SOURCE_INVALID' : 'SEEN_CAPTURE_FAILED', pendingCount: pendingSeenCaptures.size }); }
   }
   function publishSeenSections(sections, league) {
@@ -537,8 +539,8 @@
       if (!cells.length) cells = rowCellElements(element);
       const box = element.getBoundingClientRect();
       if (!cells.length) {
-        const text = clean(element.innerText || element.textContent || '');
-        if (!adapter.headingLeague({ text })) return null;
+        const text = clean(paintedDividerText(element));
+        if (!adapter.headingLeague({ text }) && !globalThis.Tai888LeagueRegistry?.soccerBoundary?.(text)) return null;
         return { text, cells: [{ pair: [text], left: box.left, right: box.right }], top: box.top, left: box.left, right: box.right };
       }
       const values = cells.map(cell => {
@@ -566,7 +568,8 @@
       if (rawByNode.has(element) || !visible(element)) continue;
       const cells = rowCellElements(element).map(cell => ({ text: clean(cell.innerText || cell.textContent || '') }));
       const probe = { text: clean(element.innerText || element.textContent || ''), cells };
-      if (adapter.headingLeague(probe) || adapter.sportsHeader(probe)) add(element);
+      if (adapter.headingLeague(probe) || adapter.sportsHeader(probe)
+        || globalThis.Tai888LeagueRegistry?.soccerBoundary?.(probe.text)) add(element);
     }
     const headers = records.filter(adapter.sportsHeader);
     for (const element of extras) {
@@ -590,8 +593,9 @@
     if (!globalThis.Tai888SeenEvidence) return;
     try {
       seenCaptureReason = reason;
-      publishSeenRecords(collectSeenRecords(), reason);
+      const observed = publishSeenRecords(collectSeenRecords(), reason);
       for (const league of ['NHL', 'EPL', 'UCL']) publishSeenSections(collectSeenCardSections(league), league);
+      return observed;
     }
     catch { notifyBackground({ type: 'SEEN_CAPTURE_FAILURE', code: 'SEEN_CAPTURE_FAILED', pendingCount: pendingSeenCaptures.size }); }
   }
@@ -761,7 +765,7 @@
       cardModule: Boolean(globalThis.Tai888SoccerCardNormalizer),
     };
     seenCaptureReason = captureReason;
-    captureSeenMutation(captureReason);
+    const currentObservations = captureSeenMutation(captureReason);
     if (!liveNormalizerAvailable) return [];
     const { elements, records } = collectRecords();
     const nhlCards = captureNhlCards();
@@ -793,6 +797,13 @@
         const cards = captureSoccerCards(league);
         normalized = geometry.tables.length || geometry.diagnostics.sawLeagueMarker && geometry.diagnostics.headerCount
           ? geometry : desktop.tables.length ? desktop : cards.tables.length ? cards : desktop.diagnostics.sawLeagueMarker ? desktop : cards;
+        if (!normalized.tables.length) {
+          // Only use cells just read from this document in this scan, before
+          // archival delivery. Never load an outbox item or historical receipt.
+          const cells = currentObservations?.find(item => item.league === league);
+          const credit = globalThis.Tai888SoccerTableNormalizer?.normalizeCreditTables?.(cells?.tables, league);
+          if (credit) normalized = credit;
+        }
         const marker = sectionDiagnostics.find(item => item.league === league && item.accepted);
         if (!normalized.diagnostics.sawLeagueMarker && marker) {
           normalized = { tables: [], diagnostics: { ...normalized.diagnostics, league, pageLeagueLabel: marker.label,

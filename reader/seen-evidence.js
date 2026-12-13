@@ -112,9 +112,14 @@
       }
       // An explicit foreign/unidentified league boundary closes the previous
       // lane instead of attributing its rows to the preceding known league.
-      if (/^(?:聯盟|联盟)\s*[:：]?/.test(recordText(row))
-        || globalThis.Tai888LeagueRegistry?.excludedSoccerCompetition?.(recordText(row))) {
-        for (const lane of lanes.filter(item => overlaps(box, item))) { lane.league = ''; lane.table = null; }
+      const boundary = recordText(row);
+      const closeAll = /^(?:聯盟|联盟)\s*[:：]?/.test(boundary)
+        || globalThis.Tai888LeagueRegistry?.excludedSoccerCompetition?.(boundary);
+      if (closeAll || globalThis.Tai888LeagueRegistry?.soccerBoundary?.(boundary)
+        && [...lanes, ...pending].some(item => ['EPL', 'UCL'].includes(item.league) && overlaps(box, item))) {
+        for (const lane of lanes.filter(item => overlaps(box, item) && (closeAll || ['EPL', 'UCL'].includes(item.league)))) {
+          lane.league = ''; lane.table = null;
+        }
         // A later table header must not resurrect the preceding senior
         // football label after a different competition closed that lane.
         for (let index=pending.length-1;index>=0;index--) if (['EPL','UCL'].includes(pending[index].league)

@@ -12,9 +12,24 @@ const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite
 const safeText=v=>typeof v==='string'&&v.length>0&&v.length<=200&&!/[\u0000-\u001f\u007f]/.test(v);
 const readonly=v=>v?.archiveOnly===true&&v.currentBoardUpdated===false&&v.historicalAvailabilityVerified===false&&v.executable===false&&v.coverageComplete===false&&v.closingCoverage==='NOT_VERIFIED'&&v.formalEligible===false&&v.calibrationEligible===false&&v.identityVerified===false;
 const time=v=>instant(v)?taipeiHistoryTime(v):'未確認';
-function initialFilters() {
+function initialFilters(initialLeague, boardDate) {
   const through=new Date(Date.now()+8*3600000).toISOString().slice(0,10),from=new Date(Date.parse(through+'T00:00:00Z')-6*86400000).toISOString().slice(0,10);
+  if (initialLeague) {
+    const start = day(boardDate) ? boardDate : through;
+    const next = new Date(Date.parse(start+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+    return {league:initialLeague,from:start,through:next,gameKey:''};
+  }
   return {league:'UCL',from,through,gameKey:''};
+}
+
+function latestPerBoardGame(entries) {
+  const latest = new Map();
+  for (const row of entries) {
+    const key = [row.boardDate,row.gameKey].join('|');
+    const previous = latest.get(key);
+    if (!previous || Date.parse(row.observedAt) > Date.parse(previous.observedAt)) latest.set(key,row);
+  }
+  return [...latest.values()];
 }
 export function validateRawHistoryIndex(value,filters) {
   const invalid=()=>{throw new Error('歷史索引回應未通過核對，未將異常回應當成沒有盤口。');};
@@ -40,8 +55,8 @@ export function validateRawHistoryIndex(value,filters) {
   }
   return value;
 }
-export default function RawSeenHistoryIndexPanel() {
-  const [draft,setDraft]=useState(initialFilters),[result,setResult]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+export default function RawSeenHistoryIndexPanel({initialLeague='',boardDate}={}) {
+  const [draft,setDraft]=useState(()=>initialFilters(initialLeague,boardDate)),[result,setResult]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [sourceId,setSourceId]=useState(''),[sourceMessage,setSourceMessage]=useState('');
   const request=useRef({sequence:0,controller:null});
   async function load(filters,append=false){
@@ -57,7 +72,7 @@ export default function RawSeenHistoryIndexPanel() {
     }catch(cause){if(current())setError(cause.name==='AbortError'?'歷史查詢逾時，請重試；原始保存仍保留。':cause.message||'歷史查詢失敗。');}
     finally{window.clearTimeout(timeout);if(current())setBusy(false);}
   }
-  useEffect(()=>{load(initialFilters());return()=>{++request.current.sequence;request.current.controller?.abort();};},[]);
+  useEffect(()=>{const filters=initialFilters(initialLeague,boardDate);setDraft(filters);load(filters);return()=>{++request.current.sequence;request.current.controller?.abort();};},[initialLeague,boardDate]);
   function change(key,value){++request.current.sequence;request.current.controller?.abort();setDraft(previous=>({...previous,[key]:value}));setResult(null);setError('');setBusy(false);}
   async function indexSource(event){
     event.preventDefault();if(!digest(sourceId)){setSourceMessage('請輸入 64 碼的原始保存識別。');return;}
@@ -72,12 +87,14 @@ export default function RawSeenHistoryIndexPanel() {
     }catch(cause){if(current())setSourceMessage(cause.name==='AbortError'?'索引核對逾時；可用同一保存識別重試。':cause.message||'索引核對失敗。');}
     finally{window.clearTimeout(timeout);if(current())setBusy(false);}
   }
+  const groupGames = initialLeague && result && !result.filters.gameKey;
+  const entries = groupGames ? latestPerBoardGame(result.entries) : result?.entries || [];
   return <section className={`panel ${styles.panel}`} aria-label="足球原始保存歷史查詢" aria-busy={busy}>
-    <h2>英超／歐冠：依盤日查原始保存</h2>
+    <h2>{initialLeague?'依盤日查對戰與原盤':'英超／歐冠：依盤日查原始保存'}</h2>
     <p>已核對的原始盤面可依盤日與場次查閱，不論是否下注。每筆保留來源批次、原始時間與盤口文字。</p>
     <p className={styles.notice}>這是原文重播的查閱索引。官方場次身分、當時可分析資格、所有開盤及尾盤完整度尚未確認；索引時間不代表賽前已可使用。</p>
     <form className={styles.filters} onSubmit={event=>{event.preventDefault();const data=new FormData(event.currentTarget),filters=Object.fromEntries(['league','from','through','gameKey'].map(k=>[k,String(data.get(k)||'')]));setDraft(filters);load(filters);}}>
-      <label>聯盟<select name="league" value={draft.league} onChange={e=>change('league',e.target.value)}><option value="UCL">歐冠 UCL</option><option value="EPL">英超 EPL</option></select></label>
+      {initialLeague?<input type="hidden" name="league" value={initialLeague}/>:<label>聯盟<select name="league" value={draft.league} onChange={e=>change('league',e.target.value)}><option value="UCL">歐冠 UCL</option><option value="EPL">英超 EPL</option></select></label>}
       <label>起始盤日<input name="from" type="date" required value={draft.from} onChange={e=>change('from',e.target.value)}/></label>
       <label>結束盤日<input name="through" type="date" required value={draft.through} onChange={e=>change('through',e.target.value)}/></label>
       <label>場次識別（選填）<input name="gameKey" value={draft.gameKey} maxLength={200} onChange={e=>change('gameKey',e.target.value)}/></label>
@@ -86,8 +103,9 @@ export default function RawSeenHistoryIndexPanel() {
     {error&&<p role="alert" className={styles.error}>{error}</p>}
     {result&&<>
       <p role="status">已載入 {result.entries.length} 筆來源場次紀錄{result.hasMore?'，尚有下一頁。':'；本次索引查詢已列完。'} 全部來源是否已索引仍未確認。</p>
+      {groupGames && entries.length>0 && <p>已載入 {entries.length} 場對戰，每場顯示已載入紀錄中最近一次的原盤。</p>}
       {result.status==='NOT_INITIALIZED'?<p className={styles.notice}>歷史查閱索引尚未建立；原始保存仍可查看，不能當成沒有盤口。</p>:result.entries.length===0&&<p className={styles.notice}>這段盤日尚未查到已索引的場次；未辨識或未索引的來源不代表沒有開盤。</p>}
-      <ol className={styles.games}>{result.entries.map(row=><li key={[row.boardDate,row.gameKey,row.captureBatchId].join('|')}>
+      <ol className={styles.games}>{entries.map(row=><li key={[row.boardDate,row.gameKey,row.captureBatchId].join('|')}>
         <h3>{row.boardDate} {row.boardTime}｜{row.awayRaw} → {row.homeRaw}</h3>
         <p>{row.marketCount} 個已辨識進球市場｜僅供查閱，無分析／投注操作</p>
         <p className={styles.meta}>整理版本 {row.derivationVersion}{row.derivationVersion!==RAW_SEEN_DERIVATION_VERSION?'｜舊版歷史索引，尚未由目前版本重新核對。':'｜目前整理版本。'}</p>
@@ -99,10 +117,10 @@ export default function RawSeenHistoryIndexPanel() {
       </li>)}</ol>
       {result.hasMore&&<button type="button" className="secondary" disabled={busy} onClick={()=>load({...result.filters,after:result.nextAfter},true)}>載入下一頁（最多 50 筆）</button>}
     </>}
-    <details className={styles.index}><summary>將已保存來源加入歷史查詢</summary>
+    {!initialLeague && <details className={styles.index}><summary>將已保存來源加入歷史查詢</summary>
       <p>從上方原始保存摘要複製「保存識別」。伺服器會重新核對已存入的完整來源；重複操作不增加同批紀錄。</p>
       <form className={styles.filters} onSubmit={indexSource}><label>原始保存識別<input value={sourceId} maxLength={64} onChange={e=>setSourceId(e.target.value.trim())}/></label><button type="submit" className="secondary" disabled={busy}>核對來源並建立查閱索引</button></form>
       {sourceMessage&&<p role="status">{sourceMessage}</p>}
-    </details>
+    </details>}
   </section>;
 }

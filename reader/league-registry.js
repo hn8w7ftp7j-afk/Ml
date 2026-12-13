@@ -97,5 +97,15 @@
     return /^\s*(?:[（(]\s*\d{1,2}\s*[）)])?\s*$/.test(suffix);
   }
 
-  globalThis.Tai888LeagueRegistry = Object.freeze({ ids, leagues, identify, identifyAll, standardMarker, soccerPeriodEvidence, excludedSoccerCompetition, version: 'TAI888-LEAGUES-v2.2.0' });
+  function soccerBoundary(value) {
+    if (typeof value !== 'string') return false;
+    if (value.length > 240 || /[\[［【(（]\s*主\s*[\]］】)）]/u.test(value) || /\d{1,2}[/-]\d{1,2}|\d{1,2}:\d{2}|\d+\.\d/.test(value)) return false;
+    return Boolean(/^(?:聯盟|联盟)/.test(value) || identify(value)
+      || excludedSoccerCompetition(value)
+      || /(?:聯賽|联赛|聯盟|联盟|盃|杯|\bLeague\b|\bChampionship\b)/i.test(value)
+      || /^(?:西甲|德甲|意甲|法甲|英冠|英甲|英乙|青年|女子|U\s*[-－]?\d{1,2})(?:\s*[（(]\d+[）)])?$/i.test(value)
+      || /^(?:全場|全场|上半場|上半场)?(?:角球|罰牌|罚牌|黃牌|黄牌|紅牌|红牌)(?:數|数)?(?:[（(]\d+[）)])?$/u.test(value));
+  }
+
+  globalThis.Tai888LeagueRegistry = Object.freeze({ ids, leagues, identify, identifyAll, soccerBoundary, standardMarker, soccerPeriodEvidence, excludedSoccerCompetition, version: 'TAI888-LEAGUES-v2.2.0' });
 })();

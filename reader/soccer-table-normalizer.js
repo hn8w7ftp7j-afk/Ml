@@ -223,5 +223,111 @@
       samples: [...rejectedSamples, ...samples].slice(0, 8), skippedAlternativeCount,
       excludedProps, ...identityFailureCounts, tableIssues: [...issues], conflictingGameKeys: [] } };
   }
-  globalThis.Tai888SoccerTableNormalizer = Object.freeze({ normalize, columns, geometryGroups, version: 'SOCCER-DESKTOP-v2' });
+  // The desktop credit board renders each price/line as a separate text
+  // fragment inside one cell. Its compact alternatives omit moneyline and
+  // odd/even. Only this complete observed header identifies that layout.
+  const creditHeader = ['時間', '主客隊伍', '獨贏', '讓球', '大小盤', '單雙', '上半讓球', '上半大小', '備註'];
+  const creditWater = /^\d{1,4}\.\d{3}$/;
+  const creditLine = /^\d+(?:\.\d)?(?:平|[+-]\d{1,3})?$/;
+  const youth = /青(?:年|少)|女(?:子|足)|後備|后备|預備|预备|\b(?:U|UNDER)[\s-]*\d{1,2}\b|\b(?:women|youth|reserves?|academy)\b/i;
+
+  function creditPair(key, pair) {
+    if (!Array.isArray(pair)) return null;
+    const count = key === 'moneyline' ? 3 : 2;
+    if (!pair.length || pair.every(value => value === '')) return ['', ''];
+    if (pair.length === count && pair.every(value => /^[-－—]$/.test(value))) return pair;
+    if (key === 'moneyline' && pair.length === 3 && pair.every(value => creditWater.test(value))) {
+      return [`主勝 ${pair[0]}`, `和 ${pair[2]}`, `客勝 ${pair[1]}`];
+    }
+    if (key === 'runline' && pair.length === 3 && creditWater.test(pair[2])) {
+      if (creditLine.test(pair[0]) && creditWater.test(pair[1])) return [pair[2], `${pair[0]} ${pair[1]}`];
+      if (creditWater.test(pair[0]) && creditLine.test(pair[1])) return [`${pair[1]} ${pair[2]}`, pair[0]];
+    }
+    if (key === 'total' && pair.length === 5 && creditLine.test(pair[0]) && pair[1] === '大' && pair[3] === '小'
+      && creditWater.test(pair[2]) && creditWater.test(pair[4])) return [`大${pair[0]} ${pair[2]}`, `小 ${pair[4]}`];
+    return null;
+  }
+
+  // A table wrapper can retain the title of the preceding league. Reopen
+  // only on a standalone heading. Mixed nested labels always close scope.
+  function singleCreditTitle(value, league) {
+    if (typeof value !== 'string' || value.length > 240) return false;
+    const registry = globalThis.Tai888LeagueRegistry, text = clean(value).normalize('NFKC');
+    const prefix = registry.leagues[league].marker.exec(text);
+    return prefix && registry.standardMarker(text, league) && /^\s*(?:\(\s*\d+\s*\))?\s*$/.test(text.slice(prefix[0].length));
+  }
+
+  function normalizeCreditTables(sourceTables, league) {
+    const tables = new Map(), games = new Set(), issues = new Set();
+    let label = '', headerCount = 0, rawTableRowCount = 0, excludedProps = 0;
+    if (!['EPL', 'UCL'].includes(league)) return null;
+    for (const source of sourceTables || []) {
+      if (source.periodEvidenceTruncated || !singleCreditTitle(source.sectionTitle, league)
+        || !Array.isArray(source.headers) || source.headers.length !== creditHeader.length
+        || !creditHeader.every((value, index) => source.headers[index] === value)) continue;
+      headerCount++;
+      let sectionTitle = source.sectionTitle;
+      const primaries = new Set();
+      for (const row of source.rows || []) {
+        const pairs = row.cells.map(cell => cell.pair);
+        const markers = pairs.flat().filter(globalThis.Tai888LeagueRegistry.soccerBoundary);
+        if (markers.length) {
+          // A nested wrapper can contain headers and rows from many other
+          // competitions. It is a boundary, never a priced match or a new
+          // league proof when its markers disagree.
+          sectionTitle = pairs.length === 1 && pairs[0].length === 1 && singleCreditTitle(markers[0], league) ? markers[0] : '';
+          primaries.clear();
+          continue;
+        }
+        if (!sectionTitle) continue;
+        const [when, team] = pairs;
+        // Full physical rows establish identity. Nested per-cell fragments,
+        // toolbar labels and one-cell card archives have no such authority.
+        if (pairs.length < 6 || !Array.isArray(when) || !date.test(when[0])) continue;
+        if (pairs.every(pair => pair.length > 3 && pair.some(item => date.test(item))
+          && pair.some(item => time.test(item)) && pair.some(item => homeMarker.test(item)))) continue;
+        if (team?.some(name => props.test(name) || youth.test(name))) { excludedProps++; continue; }
+        const primary = pairs.length === 8 || pairs.length === 9;
+        const alternative = pairs.length === 6 || pairs.length === 7;
+        if (!primary && !alternative || !time.test(when[1]) || when.length !== 2 && !(when.length === 3 && when[2] === '滾球')
+          || team?.length !== 3 || team[2] !== 'grade' || !homeMarker.test(team[0]) || homeMarker.test(team[1])) {
+          issues.add('SOCCER_TABLE_IDENTITY_INVALID'); continue;
+        }
+        const home = globalThis.Tai888SoccerTeams.resolve(team[0]), away = globalThis.Tai888SoccerTeams.resolve(team[1]);
+        if (!home || !away || home.key === away.key) { issues.add('SOCCER_TABLE_IDENTITY_INVALID'); continue; }
+        const matchTime = [when[0], when[1].padStart(5, '0')];
+        const identity = JSON.stringify([...matchTime, home.key, away.key]);
+        if (primary) primaries.add(identity);
+        if (!primaries.has(identity)) { issues.add('SOCCER_TABLE_HEADERS_AMBIGUOUS'); continue; }
+
+        const groups = primary ? [[3, 4, 2], [6, 7]] : [[2, 3], [4, 5]];
+        const prices = groups.map(indexes => ['runline', 'total', 'moneyline'].map((key, index) =>
+          indexes[index] === undefined ? ['', ''] : creditPair(key, pairs[indexes[index]])));
+        if (prices.flat().some(pair => pair === null)
+          || row.marketLocked && prices.flat(2).some(value => value && !/^[-－—]$/.test(value))) {
+          issues.add('SOCCER_TABLE_QUOTES_AMBIGUOUS'); continue;
+        }
+        if (!prices.flat(2).some(Boolean)) { issues.add('SOCCER_TABLE_QUOTES_AMBIGUOUS'); continue; }
+        games.add(identity); label ||= sectionTitle; rawTableRowCount++;
+        for (const [index, values] of prices.entries()) {
+          if (!values.some(pair => pair.some(Boolean))) continue;
+          // Keep observed primary headers unqualified. Only the verified
+          // server-side configuration may bind them to a full-match period.
+          const headers = [creditHeader[0], creditHeader[1], ...(
+            index ? [creditHeader[6], creditHeader[7], ''] : [creditHeader[3], creditHeader[4], creditHeader[2]]),
+            creditHeader[5], creditHeader[8]];
+          const key = JSON.stringify([sectionTitle, headers]);
+          if (!tables.has(key)) tables.set(key, { sectionTitle, headers, rows: [] });
+          tables.get(key).rows.push({ cells: [matchTime, [team[1], team[0]], ...values].map(pair => ({ pair })) });
+        }
+      }
+    }
+    if (!label) return null;
+    if (tables.size > 12 || [...tables.values()].some(table => table.rows.length > 100)) issues.add('SOCCER_LAYOUT_RECORDS_TRUNCATED');
+    return { tables: [...tables.values()], diagnostics: { league, pageLeagueLabel: label, sawLeagueMarker: true,
+      gameCount: games.size, expectedGameCount: issues.size ? null : games.size, gameCountBasis: 'UNIQUE_DATE_TIME_TEAMS',
+      rawTableRowCount, headerCount, excludedProps, tableIssues: [...issues], conflictingGameKeys: [] } };
+  }
+
+  globalThis.Tai888SoccerTableNormalizer = Object.freeze({ normalize, normalizeCreditTables, columns, geometryGroups, version: 'SOCCER-DESKTOP-v2' });
 })();
