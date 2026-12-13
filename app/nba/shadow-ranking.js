@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { NbaBetRecordButton, useNbaBetLedger } from './bet-records.js';
-import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder, NBA_RANK_MARKETS } from '../../lib/nba/shadow-ranking.js';
+import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder, isNbaObservationOnly, NBA_RANK_MARKETS } from '../../lib/nba/shadow-ranking.js';
 import { NBA_TEAM_LABELS, nbaCupFinalLabel } from '../../lib/nba/labels.js';
 import { isNbaOpeningModelVersion } from '../../lib/nba/analysis-job-display.js';
 const name = team => NBA_TEAM_LABELS[team?.abbreviation] || team?.name || '球隊待核對';
@@ -61,8 +61,9 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     const row = displayRows.find(item => item.game.id === entry.game.id);
     const cup = nbaCupFinalLabel(entry.game);
     return <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
-      <b>{view === 'order' ? entry.betOrderIndex : entry.score == null ? null : index + 1}</b><strong className={`rankScore nbaRankScore ${entry.score >= 8.5 ? 'strongest' : ''}`} title="固定 S 分數">{entry.score == null ? '—' : entry.score.toFixed(1)}<small>S 分數</small></strong>
+      <b>{view === 'order' ? entry.betOrderIndex : entry.score == null ? null : index + 1}</b><strong className={`rankScore nbaRankScore ${entry.observationOnly ? 'researchOnlyScore' : entry.score >= 8.5 ? 'strongest' : ''}`} title="固定 S 分數">{entry.score == null ? '—' : entry.score.toFixed(1)}<small>S 分數</small></strong>
       <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
+        {entry.observationOnly && <strong className="warningLine">觀察中｜不列入候選或提醒</strong>}
         <div className="scoreMeta">W {num(entry.expectedNet)}%｜R {entry.robustExpectedNet == null ? '—' : `${num(entry.robustExpectedNet)}%`}</div>
         {entry.score == null && <div className="scoreMeta">{entry.scoreUnavailableReason}</div>}
         <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water, 3)}</div>
@@ -77,6 +78,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     <div className="rankingViewTabs" aria-label="影子排名檢視"><button className={view === 'ranking' ? 'active' : ''} onClick={() => setView('ranking')}>全部方向</button><button className={view === 'order' ? 'active' : ''} onClick={() => setView('order')}>候選順序</button></div>
     <div className="panelHead"><h2>{view === 'order' ? hasOpening ? '候選順序｜通過門檻・W/R 為正' : '候選順序｜7.0 分以上・W/R 為正' : '全部方向'}</h2><span className="state shadow">模型估計</span></div>
     {hasReadOnlyRows && <p className="noticeBox" role="status">賽程待核對的賽事僅供查閱已保存分析，不代表目前盤口；暫不開放新增下注紀錄或重新分析。</p>}
+    {view === 'ranking' && (filter === 'all' || filter === 'firstHalfTotal') && <p className="muted">上半場大分觀察中。仍顯示評分，也可手動紀錄實際下注，暫不列入候選順序與高分提醒。</p>}
     {hasOpening && <p className="muted">開季跨季模型：S ≥ 7.2、W &gt; 0、R &gt; 0 才列入候選順序。各市場須通過對應驗證才產生評分。</p>}
     <div className="rankingViewTabs" aria-label="NBA 排名盤口篩選">
       {[['all', '全部方向'], ...NBA_RANK_MARKETS].map(([key, label]) => <button key={key} className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
@@ -100,6 +102,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
       const row = upcoming.get(record.gameId), entry = {game:row.game,marketKey:record.marketKey,side:record.side};
       return <div className="nbaArchivedRecord" key={record.id}>
         <strong>{record.away}（客）@ {record.home}（主）</strong>
+        {isNbaObservationOnly(record.marketKey, record.side) && <strong className="warningLine">觀察中｜僅顯示已下注紀錄</strong>}
         <NbaBetRecordButton entry={entry} allowNew={false} readOnly={unverified(row)}/>
       </div>;
     })}</section>}

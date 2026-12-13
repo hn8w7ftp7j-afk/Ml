@@ -13,7 +13,8 @@ import { validateSoccerCapture } from '../lib/soccer/reader.js';
 // from production; advancing time never changes a saved evidence timestamp.
 const fixture = await soccerSqlFixture(), NativeDate = Date;
 const epoch = value => value instanceof NativeDate ? value.getTime() : Date.parse(value);
-let clock = Math.floor(NativeDate.now() / 1000) * 1000, analyzing = false, beforeQueueRelease = null;
+// Both kickoffs (+24h and +25h) must fall on the same Taipei schedule date.
+let clock = NativeDate.parse('2026-12-13T12:00:00+08:00'), analyzing = false, beforeQueueRelease = null;
 class TestDate extends NativeDate {
   constructor(...args) { super(...(args.length ? args : [clock])); }
   static now() { return clock; }

@@ -53,16 +53,19 @@ const groups = buildNbaShadowOrder([...later, ...orderedInput].reverse());
 assert.equal(groups.length, 2);
 assert.equal(groups[0].gameDate, row.game.startTime);
 assert.ok(groups.every(group => group.entries.every(entry => entry.score >= 7)));
-assert.deepEqual(groups.flatMap(group => group.entries).map(entry => entry.betOrderIndex), Array.from({length:14}, (_,i)=>i+1));
+assert.deepEqual(groups.flatMap(group => group.entries).map(entry => entry.betOrderIndex), Array.from({length:12}, (_,i)=>i+1));
+assert.ok(groups.every(group => group.entries.every(e => e.marketKey !== 'firstHalfTotal' || e.side !== 'over')));
 const marketOrder = ['全場讓分','全場大小','上半讓分','上半大小'];
 assert.ok(groups.every(group => group.entries.every((entry,i)=>!i || marketOrder.indexOf(group.entries[i-1].market) <= marketOrder.indexOf(entry.market))));
 assert.deepEqual(buildNbaShadowOrder(orderedInput), buildNbaShadowOrder(orderedInput.slice().reverse()));
 console.log('NBA order PASS: shared MLB threshold, chronological game groups, market order, contiguous direction sequence');
-const screenshotEntry = { ...orderedInput[1], score: 7, expectedNet: 6.56, robustExpectedNet: -2.57 };
+const eligible = orderedInput.find(entry => entry.marketKey === 'firstHalfTotal' && entry.side === 'under');
+assert.equal(buildNbaShadowOrder([eligible]).length, 1);
+const screenshotEntry = { ...eligible, score: 7, expectedNet: 6.56, robustExpectedNet: -2.57 };
 assert.deepEqual(buildNbaShadowOrder([screenshotEntry]), [], '截圖的 S7/W6.56/R-2.57 不得進候選');
 for (const field of ['expectedNet', 'robustExpectedNet']) {
   for (const value of [0, -1, null, undefined, NaN, Infinity]) {
-    assert.deepEqual(buildNbaShadowOrder([{ ...orderedInput[1], [field]: value }]), []);
+    assert.deepEqual(buildNbaShadowOrder([{ ...eligible, [field]: value }]), []);
   }
 }
 const original = structuredClone(all.entries);
@@ -107,7 +110,8 @@ assert.equal(linkedButtons.length,8);
 assert.ok(linkedButtons.every(b=>b.props.entry.analysisRevision===linkedRow.result.persistence.revision));
 const linkedOrder=buildNbaShadowOrder(buildNbaShadowRanking([linkedRow],date,now).entries
   .map(e=>({...e,score:8.5,expectedNet:4,robustExpectedNet:2}))).flatMap(g=>g.entries);
-assert.equal(linkedOrder.length,8);
+assert.equal(linkedOrder.length,7);
+assert.equal(linkedOrder.filter(e => e.marketKey === 'firstHalfTotal').map(e => e.side).join(), 'under');
 assert.ok(linkedOrder.every(e=>e.analysisRevision===linkedRow.result.persistence.revision));
 assert.ok(render([linkedRow],now+180001).filter(n=>n?.type==='BetRecordButton')
   .every(b=>!b.props.allowNew && b.props.entry.analysisRevision===undefined),'historical prices never supply a new reference');
