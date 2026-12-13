@@ -1,6 +1,6 @@
 {
   "name": "mlb-positive-ev",
-  "version": "11.10.152",
+  "version": "11.10.153",
   "private": true,
   "type": "module",
   "engines": {
@@ -62,7 +62,7 @@
     "soccer:return-error": "node scripts/soccer-return-error-build.mjs",
     "soccer:calibration-walk-forward": "node scripts/soccer-calibration-walk-forward-build.mjs",
     "test:soccer-minutes-forward": "node scripts/soccer-minutes-forward-store-test.mjs && node scripts/soccer-minutes-forward-validation-test.mjs && node scripts/soccer-minutes-forward-collection-test.mjs && node scripts/soccer-minutes-forward-ui-test.mjs /tmp/minutes-forward-ui-contract.json && node --experimental-loader=./scripts/next-route-test-loader.mjs scripts/soccer-minutes-forward-route-test.mjs && node --experimental-loader=./scripts/next-route-test-loader.mjs scripts/soccer-minutes-forward-cron-test.mjs",
-    "test:soccer-prediction": "node scripts/soccer-prediction-score-test.mjs && node scripts/soccer-prediction-service-test.mjs && node --experimental-loader=./scripts/soccer-synthetic-identity-loader.mjs scripts/soccer-prediction-ui-test.mjs && node scripts/soccer-prediction-ui-test.mjs --producer /tmp/soccer-prediction-ui-contract.json",
+    "test:soccer-prediction": "node scripts/soccer-water-review-test.mjs && node scripts/soccer-epl-handicap-confirmation-test.mjs && node scripts/soccer-prediction-score-test.mjs && node scripts/soccer-prediction-service-test.mjs && node --experimental-loader=./scripts/soccer-synthetic-identity-loader.mjs scripts/soccer-prediction-ui-test.mjs && node scripts/soccer-prediction-ui-test.mjs --producer /tmp/soccer-prediction-ui-contract.json",
     "test:soccer-performance": "node scripts/soccer-performance-client-test.mjs && node scripts/soccer-performance-stats-test.mjs && node scripts/soccer-performance-ledger-test.mjs && node --experimental-loader=./scripts/next-route-test-loader.mjs scripts/soccer-performance-api-test.mjs"
   },
   "dependencies": {

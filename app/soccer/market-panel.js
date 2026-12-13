@@ -55,7 +55,7 @@ export function SoccerScoringReadiness({result,game,now=Date.now()}){
     <strong>{hasPrediction?'預測評分已計算':predictionMode&&readiness.quoteCount>0?'預測計算尚未完成':readiness.status==='SCORES_AVAILABLE'?'正式評分已計算':readiness.status==='SCORING_BLOCKED'?'正式評分尚未完成':readiness.status==='PARTIAL'?'部分原盤尚未產生 S 分數':'尚無可確認期間的原盤供評分'}</strong>
     <p>八方向原盤 {readiness.quoteCount} 筆；已有 S 分數 {readiness.scoredQuoteCount} 筆{readiness.unassignedQuoteCount?`；期間待確認 ${readiness.unassignedQuoteCount} 筆`:''}。</p>
     {readiness.status==='SCORING_BLOCKED'&&<p>{predictionMode?'已收到盤口，本次預測所需的來源、期間或計算內容仍待核對。':'已收到盤口，但下列評分依據尚未補齊，目前無法產生 S 分數。'}</p>}
-    <p>目前符合排名 {readiness.qualifiedQuoteCount+(readiness.predictionQualifiedQuoteCount||0)} 筆；未達門檻 {readiness.belowThresholdQuoteCount} 筆；歷史分數 {readiness.historicalScoreCount} 筆；資格待發布 {readiness.unpublishedScoreCount} 筆。</p>
+    <p>{hasPrediction?'通過門檻及適用複核':'目前符合排名'} {readiness.qualifiedQuoteCount+(readiness.predictionQualifiedQuoteCount||0)} 筆{readiness.reviewFailedQuoteCount>0&&`｜未通過複核 ${readiness.reviewFailedQuoteCount} 筆`}｜未達門檻 {readiness.belowThresholdQuoteCount} 筆｜歷史分數 {readiness.historicalScoreCount} 筆｜資格待發布 {readiness.unpublishedScoreCount} 筆。</p>
     {hasPrediction&&<p className="soccerMarketNote">預測 S {readiness.predictionQuoteCount} 筆；依現有比分模型與原盤計算。模型情境 R 只反映本次參數情境，完整模型誤差尚未驗證；缺少 npxG、人員或校準驗收不會單獨阻擋預測。</p>}
     {Object.entries(owners).map(([owner,label])=>{const items=blockers.filter(item=>item.owner===owner);return items.length?<section key={owner} aria-label={label}><strong>{label}</strong><ul>{items.map(item=><li key={item.code}>{item.label}<p>{item.nextAction}</p></li>)}</ul></section>:null;})}
     {readiness.evidenceReadiness?.blockers?.length>0&&<details className="soccerDetails" aria-label="本次分析的正式資料缺項"><summary>正式模型資料尚缺 {readiness.evidenceReadiness.blockers.length} 項</summary>
@@ -325,6 +325,22 @@ function SoccerQuoteEvidence({quote:q,game,result,now,periodConfirmed,scoreKind}
   </>;
 }
 
+function SoccerWaterReview({quote, status}){
+  const review=quote.waterReview;
+  if(!review||!['PREDICTION_QUALIFIED','REVIEW_FAILED'].includes(status)
+    ||review.originalWater!==quote.water||!finite(review.delta))return null;
+  const trial=review.basePassed&&review.delta>0&&finite(review.trialWater)&&review.trialWater>0;
+  const values=item=>finite(item?.S)&&finite(item.W)&&finite(item.R_model)
+    ? `S ${item.S.toFixed(1)}｜W ${returnPct(item.W)}｜R ${returnPct(item.R_model)}` : '缺少完整複核資料';
+  return <details className="soccerDetails">
+    <summary>{trial?`複核水位 ${review.trialWater}（減 ${review.delta.toFixed(2)}）`:review.secondary?'原水位雙模型複核':'水位複核明細'}</summary>
+    {review.secondary&&<p>第二模型原盤｜{values(review.secondary)}</p>}
+    {trial&&<p>複核｜{values(review.primary)}</p>}
+    {trial&&review.secondaryTrial&&<p>第二模型複核｜{values(review.secondaryTrial)}</p>}
+    <p className="soccerMarketNote">複核只篩選排名，紀錄及結算仍採用原水位。</p>
+  </details>;
+}
+
 function SoccerRawMarketQuote({quote,unassigned=false,expectedPeriod=null,index=0,game,result,direction,now,score,archivedRow}){
   const q=quote||{};
   const periodConfirmed=!unassigned&&Boolean(periods[q.period])&&(!expectedPeriod||q.period===expectedPeriod);
@@ -344,6 +360,7 @@ function SoccerRawMarketQuote({quote,unassigned=false,expectedPeriod=null,index=
       <p className="soccerMarketPrice">球頭 <strong>{line||'未提供'}</strong><span>水位 <strong>{water??'未提供'}</strong></span></p>
       <p className="soccerMarketNote">{historical?'當時 W':'W'} {returnPct(historical?.W ?? presentation.W)}｜{historical||presentation.scoreKind==='PREDICTION'?'模型情境 R':'R'} {returnPct(historical?.R ?? presentation.R)}</p>
       <p className="soccerScoreStatus" data-score-status={historical?'HISTORICAL':presentation.status}>{historical?`評分時間 ${clock(historical.calculatedAt)}（台灣時間）｜歷史預測，不列目前排名`:presentation.status==='UNAVAILABLE'&&periodConfirmed?(result?.predictionContext?.mode==='PREDICTION'?'預測資料尚未通過核對':'正式評分尚未完成'):presentation.label}</p>
+      {q.waterReview&&<SoccerWaterReview quote={q} status={presentation.status}/>}
       {reason&&<p className="soccerMarketCaution">{historical?'本次無法更新':'無法預測'}：{reason}。</p>}
       {blockers.length>0&&<p className="soccerMarketCaution">無法評分：{blockers.slice(0,1).map(item=>item.label).join('；')}。</p>}
     </div></div>
@@ -397,7 +414,7 @@ export function SoccerMarketDirections({directions=[],unassignedQuotes=[],histor
     })}</div></SoccerRecordButtonGroup>
     {!items.length&&<p className="soccerMarketEmpty">尚無八方向分析，請先核對賽前資料。</p>}
     {unknown.length>0&&<section className="soccerMarketUnassigned"><h4>期間待確認的原盤</h4><p className="soccerMarketCaution">以下原盤未能確認屬全場或上半場，暫不配入八方向。</p>{unknown.map((quote,i)=><SoccerRawMarketQuote quote={quote} unassigned index={i} key={`${quote.key||i}:${i}`}/>)}</section>}
-    <SoccerDeferredDetails className="soccerDetails soccerMarketResearchDetails" label="預測依據與診斷">{() => <><p className="soccerMarketNote">每筆有效原盤獨立顯示預測 S，沿用既有 S 公式。預測排名維持 S ≥ 7.2、W &gt; 0、模型情境 R &gt; 0，並核對場次、期間及盤口時效。</p><p className="soccerMarketCaution">依目前可取得的資料預測；缺項保留標示。尚無有效計算依據時不產生分數。進球門檻機率僅描述比分分布，不是過盤率或獲利勝率。</p>
+    <SoccerDeferredDetails className="soccerDetails soccerMarketResearchDetails" label="預測依據與診斷">{() => <><p className="soccerMarketNote">每筆有效原盤獨立顯示預測 S，沿用既有 S 公式。預測排名維持 S ≥ 7.2、W &gt; 0、模型情境 R &gt; 0，並核對場次、期間及盤口時效。每個市場只比較未下注方向。選出的最高 W 盤口若未通過水位複核，該市場不補位。</p><p className="soccerMarketCaution">依目前可取得的資料預測；缺項保留標示。尚無有效計算依據時不產生分數。進球門檻機率僅描述比分分布，不是過盤率或獲利勝率。</p>
       {result?.predictionContext?.version==='SOCCER-AVAILABLE-DATA-PREDICTION-v1'&&result.predictionContext.mode==='PREDICTION'&&<section className="soccerMarketNote" aria-label="本次預測依據"><strong>本次預測依據</strong><p>比分分布採同聯盟歷史比賽模型，搭配本筆原盤與已保存模型情境。</p>{result.predictionContext.contextualGoalEffectApplied===false&&<p>npxG、人員及比賽條件尚未量化套入本次進球率；已取得的來源資料仍保留供查閱，不以假設係數補值。</p>}<p>缺項會保留標示；模型與完整收益誤差未驗證。</p></section>}
       <SoccerScenarioResearch result={result} game={game} now={now}/>
       <SoccerAutomaticAnalysisStatus result={result} game={game} now={now}/>

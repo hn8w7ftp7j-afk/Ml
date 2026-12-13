@@ -69,7 +69,13 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
   const renderEntry=(e,i)=><article className="soccerRankRow" key={e.stableKey} data-soccer-rank-key={e.stableKey}>
     <b aria-label={`方向第 ${i+1} 名`}>{i+1}</b><div className="soccerRankScore">{e.score==null?'—':e.score.toFixed(1)}<small>{e.prediction?'預測 S':'S 分數'}</small></div>
     <div className="soccerRankBody">{view!=='order'&&<h3>{matchTitle(e.game)}</h3>}<p className="soccerRankSelection">下注方向：{rankingPickLabel(e.game,e.quote)}</p><p className="soccerRankPick">{e.market}｜{e.quote.label}｜水位 {e.quote.water}</p><p>W {num(e.W==null?null:e.W*100)}%｜{e.prediction?'模型情境 R':'R'} {num(e.R==null?null:e.R*100)}%</p>{view!=='order'&&<time dateTime={e.game.startTime}>{time(e.game.startTime)}（台灣）</time>}
-      <details className="soccerDetails soccerRankDetails"><summary>評分明細</summary><p>{e.prediction?'依現有資料預測・完整模型誤差未驗證':'已通過目前盤口資格核對'}。</p><p>原盤時間：{time(e.quote.provenance?.observedAt)}（台灣）</p></details>
+      <details className="soccerDetails soccerRankDetails"><summary>評分明細</summary>
+        {e.quote.waterReview?.passed===true&&<p>
+          {e.quote.waterReview.delta>0
+            ? `水位減 ${num(e.quote.waterReview.delta)} 至 ${e.quote.waterReview.trialWater}，${e.quote.waterReview.secondaryTrial?'兩個模型均通過':'通過'}複核。`
+            : '原水位通過兩個模型複核。'}排名顯示原盤分數。
+        </p>}
+        <p>{e.prediction?'依現有資料預測・完整模型誤差未驗證':'已通過目前盤口資格核對'}。</p><p>原盤時間：{time(e.quote.provenance?.observedAt)}（台灣）</p></details>
     </div><div className="soccerRankActions"><SoccerRecordButton game={e.game} result={e.result} quote={e.quote}/><button className="mini secondary" disabled={externalBusy||['queued','loading'].includes(states[e.game.id]?.status)} onClick={()=>run(e.game)}>重新分析</button></div>
   </article>;
   const renderRow=row=>{
@@ -93,7 +99,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
       return <section className="soccerOrderGame" key={game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{matchTitle(game)}</strong></div><time dateTime={game.startTime}>{time(game.startTime)}（台灣）</time></header>{gameRows.map(renderRow)}</section>;
     }):rows.map(renderRow)}
     {readProgress?.total===0&&<p>目前範圍沒有未開賽場次。</p>}
-    {!incomplete&&readProgress?.total!==0&&!entries.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R 及目前盤口核對的未下注方向。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
+    {!incomplete&&readProgress?.total!==0&&!entries.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R、盤口核對及適用複核的未下注方向。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
     {previous.length>0&&<section aria-label="上次分析｜盤口待更新">
       <h3>上次分析｜盤口待更新</h3>
       <p>這是上次達標時的盤口。已自行下注且盤口、水位相符，可按「紀錄實際下注」。</p>
@@ -108,9 +114,14 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
         <div className="soccerRankActions"><SoccerRecordButton game={entry.game} quote={entry.quote} historicalRevision={entry.recordRevision}/></div>
       </article>)}
     </section>}
-    <p className="soccerAvailability">同場同期間同盤種只列未下注方向中 EV（W）最高的合格盤口。預測候選・S ≥ 7.2、W／R 為正。完整模型誤差未驗證。</p>
+    <p className="soccerAvailability">每場每個市場最多列一筆。先選未下注且達標的最高 W 原盤，水位複核未過就略過，不補下一筆。完整模型誤差未驗證。</p>
     {ranking.outdatedGames>0&&<p>{ranking.outdatedGames} 場賽前資料已過期或待核對，請重新核對。</p>}{!incomplete&&ranking.pendingGames>0&&<p>{ranking.pendingGames} 場尚無已核對的目前評分。</p>}
-    <details className="soccerDetails"><summary>排序與評分說明</summary><p>預測候選維持 S ≥ 7.2、W &gt; 0、模型情境 R &gt; 0，並通過場次、期間與盤口時效核對。依現有資料預測，缺項及未驗證狀態另行標示。</p><p>全部排名依 S、W、R 排序；時間順序排名依開賽時間分場，同場依全場讓球、全場大小、上半讓球、上半大小排列，每個市場先從合格盤口中選 W 最高的一筆，W 相同時依 R、固定盤口識別排序。其他原盤保留在分析結果。場次與方向序號分開顯示。</p></details>
+    <details className="soccerDetails"><summary>排序與評分說明</summary>
+      <p>原盤及複核都需 S ≥ 7.2、W &gt; 0、模型情境 R &gt; 0，並核對場次、期間與盤口時效。原盤 W 相同時，依 R、固定盤口識別排序。</p>
+      {ledger.league!=='ucl'&&<p>英超全場讓球先由兩個模型核對原水位。選定讓球方後，兩個模型再以水位減 0.06 複核。全場大球減 0.04，上半讓球方減 0.12。</p>}
+      {ledger.league!=='epl'&&<p>歐冠上半讓球方和受讓方均以原水位減 0.20 複核，平手盤減 0.08。</p>}
+      <p>複核只用來篩選。排名、紀錄及結算保留原水位。全部排名依原盤 S、W、R 排序。時間順序排名依開賽時間分場，同場依全場讓球、全場大小、上半讓球、上半大小排列。</p>
+    </details>
   </section>;
 }
 export default function SoccerWorkspace({games,states,run,league,date,children,analysisReady=true,coverageComplete=true,reminderReady=true,reminderOnly=false,onHighScoreStatusChange,externalBusy=false,readProgress,onRetryReads}){

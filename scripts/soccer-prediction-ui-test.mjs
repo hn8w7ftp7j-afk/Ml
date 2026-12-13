@@ -15,6 +15,7 @@ import { soccerRecordDirectionKey, soccerRecordKey } from '../lib/soccer/manual-
 import { soccerReaderIdentityVerified } from '../lib/soccer/reader-identity-proof.js';
 import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
 import { soccerMatchCard } from '../lib/soccer/match-card-transport.js';
+import { soccerWaterRule, SOCCER_WATER_REVIEW_VERSION } from '../lib/soccer/water-review-policy.js';
 import { candidateFixture } from './helpers/soccer-candidate-fixture.mjs';
 
 // Explicit synthetic client fixtures. The package command uses the existing
@@ -24,6 +25,24 @@ const producerOnly = process.argv[2] === '--producer';
 const contractPath = producerOnly ? process.argv[3] : process.argv[2];
 assert.ok(!producerOnly || typeof contractPath === 'string' && contractPath.length > 0, 'Producer mode requires its actual service/DB output file');
 const sha = character => character.repeat(64);
+// Synthetic projections exercise UI filtering only. The server / DB cases
+// below must bring their own actual review results.
+function syntheticReview(game, q) {
+  const rule = soccerWaterRule(game.league, q);
+  if (!rule || q.predictionScore?.eligiblePrediction === false) return null;
+  const { W, R } = q.predictionScore ?? q;
+  const check = (factor, second = false) => {
+    const weightedEV = W * factor, robustEV = R * factor;
+    const S = deterministicScore({ weightedEV, robustEV, actualWater: true, qaPassed: true, executable: false }).score;
+    return { S, W: weightedEV, R_model: robustEV, scenarioCount: 16,
+      ...(second ? { artifactHash: sha('5'), confirmationVersion: 'synthetic', cutoff: at } : {}) };
+  };
+  return { version: SOCCER_WATER_REVIEW_VERSION, gameId: game.id, league: game.league,
+    sourceQuoteKey: q.key, originalWater: q.water, ...rule, trialWater: +(q.water - rule.delta).toFixed(4),
+    basePassed: true, passed: true, primary: rule.delta ? check(.9) : null,
+    secondary: rule.dual ? check(1, true) : null, secondaryTrial: rule.dual && rule.delta ? check(.9, true) : null,
+    reason: null, scenarioArtifactHash: sha('b'), formalEligible: false, executable: false };
+}
 function fixture(league = 'epl', W = .0435, R = .024, key = 'synthetic-price') {
   const game = { id: `soccer:${league}:123`, sourceId: '123', league, date: '2026-11-10', status: 'scheduled',
     startTime: new Date(now + 3600000).toISOString(), home: { name: '合成主隊', sourceId: '359' }, away: { name: '合成客隊', sourceId: '364' } };
@@ -53,6 +72,7 @@ function fixture(league = 'epl', W = .0435, R = .024, key = 'synthetic-price') {
     qualificationVersion: result.qualificationVersion, quoteGeneration: result.quoteGeneration,
     score, S: score, W, R_model: R, distributionHash: sha('a'), scenarioArtifactHash: sha('b'),
     checkedAt: at, validUntil: result.validUntil, formalEligible: false, executable: false };
+  quote.waterReview = syntheticReview(result.evidence.game, quote);
   return { game: result.evidence.game, result, now };
 }
 function marketFixture(league, period, direction, key, W = .0435, R = .024) {
@@ -64,6 +84,7 @@ function marketFixture(league, period, direction, key, W = .0435, R = .024) {
   Object.assign(q.predictionScore, { period });
   Object.assign(q.predictionScore.quote, { period, kind, direction: side.toUpperCase(), lineSide: q.lineSide });
   Object.assign(q.predictionQualification, { period, direction, quoteIdentity: soccerQuoteIdentity(q) });
+  q.waterReview = syntheticReview(value.game, q);
   return value;
 }
 const show = ({ game, result, now: clock }) => soccerQuoteScorePresentation({ result, direction: result.directions[0],
@@ -294,7 +315,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   const value = fixture(league);
   const card = renderToStaticMarkup(marketContext.SoccerMarketDirections({ directions: value.result.directions,
     result: value.result, game: value.game, now }));
-  assert.match(card, /預測 S/); assert.match(card, /模型情境 R/); assert.match(card, /預測通過排名門檻/);
+  assert.match(card, /預測 S/); assert.match(card, /模型情境 R/); assert.match(card, /原盤達標，入選以排名為準/);
   assert.match(card, /完整模型誤差未驗證/); assert.match(card, /10 分制/); assert.match(card, /尚未量化套入本次進球率/);
   stateIndex = 0;
   ledger.rankedQuotes = new Set(rank(value).order.map(entry => entry.quote));
@@ -317,6 +338,47 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   }
   rankingView = 'ranking';
 
+}
+
+// A rejected top price still wins the comparison. Neither an unreviewed
+// response nor an actual failed trial may promote a lower-W alternative.
+if (!producerOnly) for (const [league, period, best, other, discount] of [
+  ['epl', 'FT', 'TOTAL_OVER', 'TOTAL_UNDER', .04],
+  ['ucl', 'HT', 'HANDICAP_AWAY', 'HANDICAP_HOME', .20],
+]) {
+  const original = marketFixture(league, period, best, 'top', .08, .015);
+  const next = marketFixture(league, period, other, 'second', .06, .02);
+  original.result.directions.push(next.result.directions[0]);
+  assert.equal(rank(next).order.length, 1);
+  assert.equal(rank(original).entries[0].W, .08);
+  for (const missing of [true, false]) {
+    const value = structuredClone(original), { game, result } = value;
+    result.status = 'RESEARCH_ONLY';
+    const q = result.directions[0].quotes[0];
+    assert.equal(q.waterReview.delta, discount);
+    if (missing) delete q.waterReview;
+    else {
+      q.predictionQualification.eligible = false;
+      Object.assign(q.waterReview, { passed: false, reason: 'TRIAL_BELOW_THRESHOLD',
+        primary: { S: 7.1, W: .05, R_model: -.001, scenarioCount: 16 } });
+    }
+    assert.equal(show(value).status, 'REVIEW_FAILED');
+    assert.equal(show(value).score, q.predictionScore.S);
+    assert.equal(soccerScoringReadiness(result, now, game).reviewFailedQuoteCount, 1);
+    const states = { [game.id]: { status: 'done', data: result } };
+    const scope = { league, date: game.date, now };
+    const report = soccerHighScoreCandidates([game], states, scope);
+    assert.equal(summarizeSoccerHighScoreBets(report.candidates, { ...report, ...scope, ledgerReady: true }).state, 'none');
+    assert.deepEqual(rank(value).entries, []);
+    assert.deepEqual(rank(value).order, []);
+    assert.deepEqual(buildSoccerRanking([game], states, { now: now + 180001, includePrevious: true }).previousEntries, []);
+    const markup = renderToStaticMarkup(marketContext.SoccerMarketDirections({ directions: result.directions, result, game, now }));
+    assert.match(markup, missing ? /缺少複核資料/ : /未通過水位複核/);
+    if (!missing) {
+      assert.match(markup, /水位 <strong>0\.95<\/strong>/);
+      assert.ok(markup.includes(`複核水位 ${q.waterReview.trialWater}（減 ${discount.toFixed(2)}）`));
+    }
+  }
 }
 
 // Past prices are shown separately in both the ranking and the bet reminder.
@@ -354,6 +416,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   const archivedQuote = { key: sha('7'), unit: 'GOALS', kind: 'TOTAL', side: 'over', line: '3.5', lineSide: null,
     period: 'FT', label: '大 3.5', water: .78, S: original.predictionScore.S,
     W: original.predictionScore.W, R: original.predictionScore.R_model, observedAt: priorAt, calculatedAt: priorAt };
+  archivedQuote.waterReview = syntheticReview(game, archivedQuote);
   const archive = { status: 'HISTORICAL_PREDICTION', league, date: game.date, gameId: game.id, startTime: game.startTime,
     homeId: game.home.sourceId, awayId: game.away.sourceId, neutralSite: false, revision: sha('f'), observedAt: priorAt,
     eligible: false, executable: false, quotes: [archivedQuote] };
