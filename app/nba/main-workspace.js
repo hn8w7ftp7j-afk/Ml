@@ -8,6 +8,7 @@ import { nbaMarketScore, nbaMissingScoreReason } from '../../lib/nba/market-scor
 import { nbaMarketDisplayState } from '../../lib/nba/market-display-state.js';
 import { buildNbaBetReminder } from '../../lib/nba/shadow-ranking.js';
 import NbaShadowRanking from './shadow-ranking.js';
+import NbaPointsComparison from './points-comparison.js';
 import { NbaBetRecordProvider, NbaBetRecordButton, NbaBetRecords } from './bet-records.js';
 import AnalysisNotificationControl from '../analysis-notification-control.js';
 import AllLeagueProgress from '../all-league-progress.js';
@@ -83,6 +84,11 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
   const preseason = result?.preseasonAnalysis;
   const regular = result?.regularAnalysis;
   const opening = result?.openingAnalysis;
+  const pointsMarkets = opening ? Object.keys(openingMarketLabels).filter(key => {
+    const market = result.marketAnalyses?.[key];
+    return market?.status === 'ready' && market.pointsAdjustment?.version === 'nba-points-v1'
+      && Number.isFinite(market.pointsAdjustment.baselineQuantity) && Number.isFinite(market.quantity);
+  }) : [];
   const validationPending = opening ? Object.entries(result?.marketAnalyses || {}).filter(([key, market]) => market?.status === 'insufficient' && openingValidationView(market?.validationDiagnostics, key)?.status === 'FAIL').map(([key]) => openingMarketLabels[key]) : [];
   const estimatedMarkets = opening ? Object.entries(result?.marketAnalyses || {}).filter(([key, market]) => openingMarketLabels[key] && market?.status === 'ready').map(([key]) => openingMarketLabels[key]) : [];
   const pendingMarkets = readOnly ? [] : Object.entries(openingMarketLabels).filter(([key]) => row.quote?.[key] && nbaMarketDisplayState(row, key, now).label === '待補分析').map(([, label]) => label);
@@ -102,7 +108,7 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
     {pendingMarkets.length > 0 && <p className="muted">{pendingMarkets.join('、')}待補分析。請按「分析全部 NBA」或本場分析按鈕補齊。</p>}
     {opening && <p className="muted">開季分析｜上一季基準＋本季表現。{estimatedMarkets.length > 0 && `${estimatedMarkets.join('、')}已產生估計。`}{validationPending.length > 0 ? `${validationPending.join('、')}待驗證，暫不計分。` : '未開盤或核對未完成的市場不產生估計。'}</p>}
     {reference && <p className="muted">跨季基準，尚未校正。</p>}
-    {(prediction || reference) && <details className="rankingDetails"><summary>比分預估與樣本</summary>
+    {(prediction || reference) && <details className="rankingDetails"><summary>{pointsMarkets.length ? '原始比分預估與樣本' : '比分預估與樣本'}</summary>
     {prediction && !preseason && !opening && <div className="detailGrid"><div><span>原比分總分</span><b>{num(prediction.baseTotal)}</b></div><div><span>校正後總分</span><b>{num(prediction.total)}</b></div><div><span>總分修正</span><b>{prediction.correction > 0 ? '+' : ''}{num(prediction.correction)}</b></div><div><span>參考方向</span><b>{assessment?.direction === 'over' ? '大分' : assessment?.direction === 'under' ? '小分' : '未定'}</b></div></div>}
     {opening && <div className="detailGrid"><div><span>全場預估分差（主−客）</span><b>{num(opening.fullMargin)}</b></div><div><span>上半預估分差（主−客）</span><b>{num(opening.halfMargin)}</b></div><div><span>跨季誤差樣本</span><b>{opening.distributionSamples}</b></div><div><span>本季主／客隊已打場次</span><b>{opening.baseline.home.currentGames}／{opening.baseline.away.currentGames}</b></div></div>}
     {regular && <div className="detailGrid"><div><span>全場預估分差（主−客）</span><b>{num(regular.fullMargin)}</b></div><div><span>上半預估總分</span><b>{num(regular.halfTotal)}</b></div><div><span>上半預估分差（主−客）</span><b>{num(regular.halfMargin)}</b></div><div><span>上半誤差樣本</span><b>{regular.halfSamples}</b></div></div>}
@@ -120,6 +126,10 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
       const market = readOnly ? analyzed || result?.quotes?.[key] : live;
       const total = key.endsWith('Total');
       const showHistory = !readOnly && analyzed && !marketDisplay.matches;
+      const pointsNote = pointsMarkets.includes(key) && <p className="scoreMeta">
+        {key.startsWith('firstHalf') ? '本季校正' : '跨季比分誤差加權'}｜{total ? '預估總分' : '預估分差（主減客）'}
+        {' '}{num(modelMarket.pointsAdjustment.baselineQuantity)} → <strong>{num(modelMarket.quantity)}</strong>
+      </p>;
       const title = price => `${price?.line || '—'}${price && !total ? `｜${price.lineSide === 'home' ? '主隊' : '客隊'}讓分` : ''}`;
       function renderSides(price, { showEstimates, showRecord, allowNew }) {
         if (!price) return null;
@@ -133,7 +143,8 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
         return choices.map(([side, pick, water, legacyEstimate]) => {
           const estimate = showEstimates && modelMarket?.status === 'ready' ? modelMarket.sides[side] : null;
           const scoring = nbaMarketScore(estimate);
-          return <div className="scoreRow" key={side}><div className={`score ${scoring?.score >= 8.5 ? 'strongest' : 'pass'}`} title="S 分數"><small>S 分數</small>{scoring ? scoring.score.toFixed(1) : '—'}</div><div className="scoreBody"><div className="scorePick">{pick}</div><div className="scorePrice">水位 {num(water, 3)}</div><div className="scoreMeta">{estimate ? `估計勝率 ${(estimate.winProbability * 100).toFixed(2)}%` : marketDisplay.label}</div>{estimate ? <div className="scoreMeta">W {num(estimate.expectedNet)}%｜R {scoring ? `${num(estimate.robustExpectedNet)}%` : '—'}{!scoring && <div>{nbaMissingScoreReason(estimate, result)}</div>}</div> : showEstimates ? <div className="scoreMeta">每 100 元淨額 {num(legacyEstimate)} 元</div> : null}
+          const observing = key === 'firstHalfTotal' && side === 'over';
+          return <div className="scoreRow" key={side}><div className={`score ${observing ? 'researchOnlyScore' : scoring?.score >= 8.5 ? 'strongest' : 'pass'}`} title="S 分數"><small>S 分數</small>{scoring ? scoring.score.toFixed(1) : '—'}</div><div className="scoreBody"><div className="scorePick">{pick}{observing && <strong className="warningLine">觀察中｜不列入候選或提醒</strong>}</div><div className="scorePrice">水位 {num(water, 3)}</div><div className="scoreMeta">{estimate ? `估計勝率 ${(estimate.winProbability * 100).toFixed(2)}%` : marketDisplay.label}</div>{estimate ? <div className="scoreMeta">W {num(estimate.expectedNet)}%｜R {scoring ? `${num(estimate.robustExpectedNet)}%` : '—'}{!scoring && <div>{nbaMissingScoreReason(estimate, result)}</div>}</div> : showEstimates ? <div className="scoreMeta">每 100 元淨額 {num(legacyEstimate)} 元</div> : null}
             {estimate && <details className="rankingDetails"><summary>估計明細</summary><p>模型估計勝率 {(estimate.winProbability * 100).toFixed(2)}%｜走水 {(estimate.pushProbability * 100).toFixed(2)}%。W／R 為每 100 元含退水淨額。</p></details>}
           </div>{showRecord && <div className="rowActions"><NbaBetRecordButton allowNew={allowNew} entry={{ game: row.game, marketKey: key, side,
             analysisRevision: allowNew ? marketDisplay.analysisRevision : undefined,
@@ -142,16 +153,22 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
       }
       return <div className={`marketBlock actualMarket ${market ? '' : 'nbaUnavailableMarket'}`} key={key}><h3>{label}｜{title(market)}</h3>
         {readOnly && market ? <p className="muted">以下為保存時的盤口與水位。</p> : marketDisplay.message && <p className="muted">{marketDisplay.message}</p>}
+        {analyzed && (readOnly || marketDisplay.matches) && pointsNote}
         {modelMarket?.status === 'insufficient' && openingValidationView(modelMarket.validationDiagnostics, key)?.status === 'FAIL' && <NbaMarketValidation diagnostics={modelMarket.validationDiagnostics} market={key}/>}
         {renderSides(market, { showEstimates: !!analyzed && (readOnly || marketDisplay.matches), showRecord: !readOnly, allowNew: !readOnly })}
         {showHistory && <details className="rankingDetails"><summary>上次分析｜{title(analyzed)}</summary>
           <p className="muted">分析盤口時間 {localTime(result.observedAt)}</p>
+          {pointsNote}
           {renderSides(analyzed, { showEstimates: true, showRecord: !live, allowNew: false })}
         </details>}
       </div>;
     })}</div>
     <button className="secondary" disabled={busy || !(canAnalyze || canWait)} onClick={() => onAnalyze(row.game.sourceId)}>{canWait ? '等新盤後分析這一場' : row.result ? '重新分析這一場' : '分析這一場'}</button>
     <details className="details"><summary>分析明細</summary>
+      {pointsMarkets.length > 0 && <p>各盤口箭頭左側是原始預估，右側是計算機率與 W、R、S 的校正值。
+        {pointsMarkets.some(key => key.startsWith('full')) && '全場依較早比賽的比分誤差調整跨季與本季模型的權重。'}
+        {pointsMarkets.some(key => key.startsWith('firstHalf')) && '上半場只採本季盤口校正。'}
+      </p>}
       {opening && <><p>開季使用上一季已核對的例行賽作基準，以本季較早比賽逐步更新；同日及未來賽果不納入。本季樣本足夠後，會接回原本的本季模型；S 仍需完整壓力樣本。</p>{opening.totalsValidation ? <><p>大小分：兩隊本季皆未滿 10 場時，比分預估維持既有基準；之後使用逐步校正。大小分機率以各自的較早比賽誤差估計，上半場另用前兩節實際比分。</p><p>大小分驗證：{opening.totalsValidation.validationYear} 球季跨時代回溯外部驗證，另核對 2021–2026 既有資料；不是前瞻驗證。讓分維持原 {opening.validationYear} 球季時間切分驗證。各市場分別檢查比分誤差與參考門檻機率；未通過者不產生 W／R／S。</p></> : <p>獨立時間切分驗證球季 {opening.validationYear}；跨季誤差 {opening.distributionSamples} 筆。各市場分別核對比分誤差與參考門檻機率；未通過者保留原盤口，不產生 W／R／S。這不是實際歷史盤口下注勝率。</p>}{opening.limitations.map(text=><p key={text}>{text}</p>)}</>}
       {regular ? <><p>全場大小保留節奏與休息校正；全場讓分採主客比分差。上半場由已核對前兩節比分另行擬合，排除延長賽。</p><p>資料截止 {regular.through}；全場誤差 {regular.fullSamples} 筆，上半場 {regular.halfSamples} 筆。只使用同球季、同賽制且日期較早的結果。</p><p>W 使用最近資料權重（半衰期 30 天）；R 取前三個互不重疊的 30 天區塊與 W 的最低值，每區需 30 筆，不足不產生 R／S。</p>{regular.limitations.map(text => <p key={text}>{text}</p>)}</> : preseason ? <><p>以上一季兩隊得分與失分作為輸入，用較早季前賽擬合總分和分差；全場及上半場分開校正。固定 ridge 縮減係數，沒有直接將大分改選小分。</p><p>訓練球季 {preseason.sourceSeasonYears.join('、')}，資料截止 {preseason.through}。誤差按逐場較早日期產生，同日與未來結果不納入。</p><p>各盤口依當前讓分方、信用盤部分輸贏與雙邊水位，計算勝／負／走水及每 100 元淨額。估計不代表實際歷史下注勝率。</p>{preseason.validation?.map(record => <p key={record.seasonYear}>歷史時間切分 {record.seasonYear} 球季 {record.samples} 場：全場總分平均誤差 {num(record.metrics.fullTotal.modelMAE)}（上季基準 {num(record.metrics.fullTotal.previousRegularBaselineMAE)}）；全場分差 {num(record.metrics.fullMargin.modelMAE)}（基準 {num(record.metrics.fullMargin.previousRegularBaselineMAE)}）。</p>)}{preseason.limitations.map(text => <p key={text}>{text}</p>)}</> : reference ? <><p>主隊預估＝（主隊上季平均得分 {num(reference.home.pointsFor)}＋客隊上季平均失分 {num(reference.away.pointsAgainst)}）÷2；客隊同樣計算。</p><p>主隊 {reference.home.games} 場、客隊 {reference.away.games} 場；資料截止 {reference.through}，全部早於本場。</p>{reference.limitations.map(text => <p key={text}>{text}</p>)}</> : assessment && !opening ? <><p>歷史節奏 {num(assessment.paceProxy?.estimatedPace)}；以兩隊賽前最近五場節奏與前場日期間隔修正總分，不是直接將大分改選小分。</p>
         {['away', 'home'].map(side => <p key={side}>{name(row.game[side])}：節奏樣本 {assessment.paceProxy?.[side]?.count ?? 0} 場；前場 {assessment.restProxy?.[side]?.priorDate || '—'}，日期間隔 {assessment.restProxy?.[side]?.gapDays ?? '—'} 天。</p>)}
@@ -435,6 +452,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
       {readerStatus === 'stale' && readerFailure && <div className="errorBox" role="alert"><strong>最近 NBA 同步失敗｜{localTime(readerFailure.at)}</strong><p>{readerFailure.message}</p><p>這是已保存的同步紀錄；目前盤口仍未取得更新確認。</p><a href="/reader-diagnostics">查看同步診斷紀錄</a></div>}
       {progress && <div className="progressBox" role="status">{progress.summary}</div>}
       {view === 'ranking' && <NbaShadowRanking rows={rows} date={date} now={now} onAnalyze={start} busy={busy} readOnly={readOnlyBoard}/>}
+      {view === 'ranking' && <NbaPointsComparison date={date} />}
       {(view === 'ranking' || view === 'records' ? [] : view === 'results' ? rows.filter(row => row.result || row.jobState) : rows).map(row => <NbaGameCard key={row.game.id} row={row} now={now} onAnalyze={start} busy={busy}/>)}
       {!rows.length && <section className="emptyBoard"><div>🏀</div><h2>{loading ? '讀取 NBA 賽程與盤口中…' : error ? 'NBA 賽程核對失敗，請更新盤口重試' : '此日期沒有 NBA 賽事'}</h2></section>}
     </>}
