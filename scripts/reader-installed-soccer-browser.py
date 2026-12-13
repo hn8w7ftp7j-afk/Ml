@@ -1,5 +1,6 @@
 """Test the downloadable Reader ZIP as a real unpacked extension in full Chromium."""
 import argparse
+import faulthandler
 import hashlib
 import json
 from pathlib import Path
@@ -17,10 +18,18 @@ CAPTURE = """async url => {
   const [tab] = await chrome.tabs.query({url});
   if (!tab) throw Error('Reader could not see the fixture tab');
   const options = {frameId: 0};
+  function message(type) {
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error(type + ' reply timed out')), 10000);
+    });
+    return Promise.race([chrome.tabs.sendMessage(tab.id, {type}, options), deadline])
+      .finally(() => clearTimeout(timer));
+  }
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
-      const ping = await chrome.tabs.sendMessage(tab.id, {type:'TAI888_READER_PING'}, options);
-      const reply = await chrome.tabs.sendMessage(tab.id, {type:'TAI888_CAPTURE_BASEBALL_TABLE'}, options);
+      const ping = await message('TAI888_READER_PING');
+      const reply = await message('TAI888_CAPTURE_BASEBALL_TABLE');
       return {ping, reply};
     } catch (error) {
       if (!String(error).includes('Receiving end does not exist') || attempt === 49) throw error;
@@ -29,6 +38,13 @@ CAPTURE = """async url => {
   }
 }"""
 
+
+
+def stage(name):
+    print(f"Checking installed Reader ZIP - {name}", flush=True)
+    # Worker.evaluate and browser teardown have no Playwright timeout option.
+    # Report the Python call site if Chromium stops responding.
+    faulthandler.dump_traceback_later(60, exit=True)
 
 
 def check_nba_price_updates(context, worker):
@@ -43,25 +59,27 @@ def check_nba_price_updates(context, worker):
              '<tr><td colspan="8">聯盟：NBA 美國職籃(1)</td></tr><tr>'
              + ''.join('<td>' + ''.join(f'<div>{value}</div>' for value in cell) + '</td>' for cell in rows)
              + '</tr></table>')
+    stage("open NBA board")
     with context.new_page() as page:
         page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=board))
         page.goto(URL)
 
-        def captured_pairs():
+        def captured_pairs(label):
+            stage(label)
             reply = worker.evaluate(CAPTURE, URL)["reply"]
             [live] = [item for item in reply["capture"]["captures"] if item["league"] == "NBA"]
             [table] = live["tables"]
             [game] = table["rows"]
             return game["cells"]
 
-        assert captured_pairs()[2]["pair"] == ["0.950", "1-25 0.950"]
+        assert captured_pairs("initial NBA quote")[2]["pair"] == ["0.950", "1-25 0.950"]
         # A repaint leaves the old, transparent subtree vertically aligned with
         # the team. The new visible quote is nine pixels lower during transition.
         page.eval_on_selector("#old", """old => {
             old.style.cssText = 'position:absolute;inset:0;opacity:0';
             old.insertAdjacentHTML('afterend', '<span id="current" style="position:relative;top:9px">1-50 0.950</span>');
         }""")
-        after = captured_pairs()
+        after = captured_pairs("visible NBA price update")
         assert after[2]["pair"] == ["0.950", "1-50 0.950"], after[2]
         assert after[6]["pair"] == ["0.950", "1平 0.950"], after[6]
         # Leave a hidden price as the only text in the full spread cell. Other
@@ -69,7 +87,7 @@ def check_nba_price_updates(context, worker):
         page.eval_on_selector("#current", """node => {
             for (const row of node.closest('td').children) row.style.opacity = '0';
         }""")
-        after = captured_pairs()
+        after = captured_pairs("hidden NBA price exclusion")
         assert all(not s for s in after[2]["pair"]), after[2]
         assert after[6]["pair"] == ["0.950", "1平 0.950"], after[6]
 
@@ -82,6 +100,7 @@ def main():
     archive = ROOT / f"public/downloads/Tai888-Reader-v{version}-EPL-UCL.zip"
     digest = Path(str(archive) + ".sha256").read_text().split()[0]
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest, archive
+    stage("launch Chromium with unpacked ZIP")
     with TemporaryDirectory() as temp, sync_playwright() as playwright:
         extension = Path(temp) / "Tai888-Reader"
         with ZipFile(archive) as package:
@@ -96,8 +115,11 @@ def main():
                   "--host-resolver-rules=MAP * ~NOTFOUND"],
         )
         try:
+            context.set_default_timeout(15000)
+            stage("wait for extension service worker")
             worker = (context.service_workers or [None])[0] or context.wait_for_event("serviceworker", timeout=15000)
             assert worker.url.startswith("chrome-extension://") and worker.url.endswith("/background.js"), worker.url
+            stage("read installed manifest")
             assert worker.evaluate("chrome.runtime.getManifest().version") == version
             context.route("**/*", lambda route: route.abort())
             label = FIXTURE["LABEL"]
@@ -106,10 +128,12 @@ def main():
                 ("<b>聯盟：英格蘭超級聯賽</b><br>角球(2)", False),
             ]
             for heading, expected_game in cases:
+                stage("open EPL fixture" if expected_game else "open corners fixture")
                 with context.new_page() as page:
                     page.route(URL, lambda route: route.fulfill(
                         content_type="text/html; charset=utf-8", body=FIXTURE["market_board"](heading)))
                     page.goto(URL)
+                    stage("capture EPL fixture" if expected_game else "capture corners fixture")
                     result = worker.evaluate(CAPTURE, URL)
                     assert result["ping"]["ok"] and result["ping"]["readerVersion"] == version, result["ping"]
                     assert result["reply"]["ok"], result["reply"]
@@ -124,7 +148,9 @@ def main():
                         assert not live, live
             check_nba_price_updates(context, worker)
         finally:
+            stage("close Chromium")
             context.close()
+    faulthandler.cancel_dump_traceback_later()
     print(f"PASS installed ZIP {version}: manifest, service worker, content script, EPL prices, corner exclusion and NBA visible price updates")
 
 
