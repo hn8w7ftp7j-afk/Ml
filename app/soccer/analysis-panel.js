@@ -205,7 +205,7 @@ export function SoccerRunHistory({runs=[]}){
   const messages={SOCCER_SOURCE_UNAVAILABLE:'資料來源暫時無法讀取',SOCCER_SOURCE_TIMEOUT:'資料來源讀取逾時',SOCCER_SCHEDULE_UNAVAILABLE:'賽程資料暫時無法核對',SOCCER_GAME_NOT_FOUND:'無法核對同場賽事',NOT_A_PREMATCH_SNAPSHOT:'並非賽前資料，不補算賽前機率'};
   return runs.length?<div className="soccerRunHistory"><h4>最近分析嘗試</h4>{runs.map(run=><div className="soccerSavedVersion" key={run.analysisRunId}><p>{clock(run.startedAt)}｜分析：{analysisLabels[run.analysisStatus]||'狀態待確認'}｜篩選：{run.analysisStatus==='COMPLETED'&&run.selectionResult==='RESEARCH_SHADOW'?'研究中':'尚無結果'}</p>{run.qaFlag&&<p className="soccerAvailability">{qaLabels[run.qaFlag]||'檢核狀態待確認'}</p>}{run.reasons?.length>0&&<p className="soccerAvailability">{[...new Set(run.reasons.map(code=>reasons[code]||messages[code]||(/[\u3400-\u9fff]/.test(code)?code:'來源或資料條件仍待核對')))].join('；')}</p>}</div>)}</div>:null;
 }
-export function SoccerAnalysisProvider({games,children,league=games[0]?.league,date=games[0]?.date||'',runId='',onHighScoreStatusChange,onBusyChange,onLeagueSettled,externalBusy=false,batchRequest=null,batchScope='',coverageComplete=true,reminderOnly=false,reminderReady=true,batchPending=false}){
+export function SoccerAnalysisProvider({games,children,league=games[0]?.league,date=games[0]?.date||'',runId='',runDate='',onHighScoreStatusChange,onBusyChange,onLeagueSettled,externalBusy=false,batchRequest=null,batchScope='',coverageComplete=true,reminderOnly=false,reminderReady=true,batchPending=false}){
   const [states,setStates]=useState({}),[batch,setBatch]=useState(false),[,setClockTick]=useState(0);
   const queue=useRef([]),active=useRef(0),pending=useRef(new Map()),controllers=useRef(new Set()),alive=useRef(true);
   const batchFlight=useRef(false),seenBatchRequests=useRef(new Set()),currentBatchScope=useRef(batchScope);currentBatchScope.current=batchScope;
@@ -235,7 +235,20 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   const recoveryScope=games.map(scopeKey).join('|');
   const currentScope=JSON.stringify(games.map(game=>[game.id,game.sourceId,game.league,game.date,game.startTime,game.status,game.home?.sourceId,game.away?.sourceId,Boolean(game.neutralSite)]));
   useEffect(()=>{
-    if(!games.length)return undefined;
+    // A markets refresh can remove the last fixture of the saved run.
+    // Drop its busy guard, without touching an in-flight manual analysis.
+    function detachJob(){
+      setStates(old=>{
+        if(!old.__soccerJob)return old;
+        const {__soccerJob,...next}=old;
+        for(const [id,row] of Object.entries(next)){
+          if(row.backgroundPending&&!pending.current.has(id)&&['queued','loading'].includes(row.status))
+            next[id]={...row,status:row.data?'done':'idle',backgroundPending:false};
+        }
+        return next;
+      });
+    }
+    if(!games.length){detachJob();return undefined;}
     let stopped=false,historyTimer,pollTimer,reading=false,polling=false,job=null,jobKey='',headQueue=[];
     const reads=new Set(),queuedHistory=new Map(),queuedParents=new Map(),retryHeads=new Set(),settled=new Map();let jobEpochs=new Map();
     let missedHiddenRead=false,progressRevision=null,leagueFinished=false;
@@ -264,7 +277,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         if(previous && Object.hasOwn(previous,'historicalPredictionReadFailed'))update.historicalPredictionReadFailed=previous.historicalPredictionReadFailed;
         needsCurrentCheck.current=true;
       }
-      return{...old,[id]:{...previous,...update}};
+      return{...old,[id]:{...previous,...update,backgroundPending:source==='background'&&['queued','loading'].includes(update.status)}};
     });};
     async function json(url,headers){
       const controller=new AbortController();reads.add(controller);const timer=setTimeout(()=>controller.abort(),20000);
@@ -375,7 +388,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
     }
     function discover(){
       let saved=null;try{if(typeof window!=='undefined')saved=JSON.parse(window.localStorage.getItem(SOCCER_ALL_LEAGUE_STORAGE)||'null');}catch{}
-      return findSoccerBackgroundJob(gamesRef.current,runId,saved,date);
+      return findSoccerBackgroundJob(gamesRef.current,runId,saved,date,runDate);
     }
     async function poll(){
       if(!current()||polling||!job)return;polling=true;const expected=job,changed=[];
@@ -383,7 +396,11 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         if(progressRevision!==null)params.set('afterRevision',String(progressRevision));
         const response=await json(`/api/analysis-jobs?${params}`,matchCardHeaders);
         if(!current()||job?.runId!==expected.runId)return;
-        const updates=soccerBackgroundStates(response,expected,gamesRef.current);
+        // A response that fails identity checks is not a network interruption.
+        // Reject it atomically instead of retrying the same result forever.
+        let updates;
+        try{updates=soccerBackgroundStates(response,expected,gamesRef.current);}
+        catch(error){throw Object.assign(error,{terminal:true});}
         if(Number.isSafeInteger(response.progress?.revision)&&response.progress.revision>=0)progressRevision=response.progress.revision;
         for(const [id,value]of Object.entries(updates)){
           if(['done','error','saved'].includes(value.status)){
@@ -416,6 +433,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
         const terminal=error.terminal||[401,404].includes(error.status);
         patch('__soccerJob',{status:terminal?'failed':'running',message:'',error:error.message});
         if(terminal){
+          leagueFinished=true;
           // A stopped workflow must release its queued rows before parent busy
           // guards can permit a deliberate retry. Never alter local POSTs.
           for(const game of gamesRef.current.filter(row=>row.date===expected.date))patch(game.id,{status:'error',analysisStatus:'FAILED',qaFlag:'BLOCKED',error:'背景工作已停止，可重新核對'},previous=>!pending.current.has(game.id)&&['queued','loading'].includes(previous?.status)&&(epochs.current.get(game.id)||0)===(jobEpochs.get(game.id)||0));
@@ -426,7 +444,12 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
     }
     function reconnect(onlyIdle=false){if(!current())return;clearTimeout(pollTimer);const next=discover();if(next){
       const key=`${next.runId}:${next.league}:${next.date}`;if(key!==jobKey){jobKey=key;progressRevision=null;leagueFinished=false;settled.clear();jobEpochs=new Map(epochs.current);}
-      if(!leagueFinished){job=next;void poll();}}if(!onlyIdle||!reading)void loadSaved();}
+      if(!leagueFinished){job=next;void poll();}
+    }else{
+      job=null;jobKey='';leagueFinished=false;
+      detachJob();
+    }
+    if(!onlyIdle||!reading)void loadSaved();}
     const onFocus=()=>{missedHiddenRead=false;reconnect(true);};
     const onVisible=()=>{if(document.visibilityState==='visible'&&missedHiddenRead)onFocus();};
     const onStorage=event=>{if(event?.key==null||event.key===SOCCER_ALL_LEAGUE_STORAGE)reconnect();};
@@ -434,7 +457,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
     if(typeof window!=='undefined'){window.addEventListener('focus',onFocus);window.addEventListener('storage',onStorage);}
     if(typeof document!=='undefined')document.addEventListener('visibilitychange',onVisible);
     return()=>{stopped=true;refreshSaved.current=null;refreshSavedGames.current=null;clearTimeout(historyTimer);clearTimeout(pollTimer);for(const controller of reads)controller.abort();if(typeof window!=='undefined'){window.removeEventListener('focus',onFocus);window.removeEventListener('storage',onStorage);}if(typeof document!=='undefined')document.removeEventListener('visibilitychange',onVisible);};
-  },[recoveryScope,runId,date]);
+  },[recoveryScope,runId,runDate,date]);
   useEffect(()=>{
     let polling=false,cancelled=false,recheckNeeded=false;const mountedAt=Date.now(),lastAttempts=new Map(),fastWindows=new Map(),statusReads=new Set(),forcedIds=new Set();
     const refreshClockBoundary=()=>{if(Object.entries(latestStates.current).some(([id,state])=>soccerResearchIsCurrent(state)!==Boolean(displayedCurrent.current[id]))||gamesRef.current.some(game=>soccerAnalysisPresentation(latestStates.current[game.id],Date.now(),game).analysisStatus!==displayedLifecycle.current[game.id]))setClockTick(value=>value+1);};
@@ -594,7 +617,8 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   const readIncomplete=readProgress.loaded<readProgress.total;
   const retryReads=()=>{if(failedReads.length)void refreshSavedGames.current?.(failedReads.map(game=>game.id));};
   const background=states.__soccerJob;
-  const busy=Boolean(batch||Object.values(states).some(state=>['queued','loading'].includes(state?.status))||background?.status==='running');
+  const busy=Boolean(batch||pending.current.size||games.some(game=>['queued','loading'].includes(states[game.id]?.status)
+    &&(!savedScope(states[game.id])||savedScope(states[game.id])===scopeKey(game)))||background?.status==='running');
   useEffect(()=>{
     if(background?.status==='completed'&&background.settledScope)onLeagueSettled?.({...background.settledScope,busy});
   },[background?.status,background?.settledScope,busy,onLeagueSettled]);

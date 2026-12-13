@@ -578,7 +578,33 @@ await test('foreign background workflow cannot attach results or launch a fresh 
     h.polls[0].respond(response); await flush();
     assert.equal(h.state[0][row.id].status, 'idle'); assert.equal(h.state[0][row.id].data, undefined); assert.equal(h.counts().completed, 0);
     assert.match(h.state[0].__soccerJob.error, /聯盟或日期/); assert.equal(h.posts.length, 0);
+    assert.equal(h.state[0].__soccerJob.status,'failed');
+    assert.ok(![...h.timers.values()].some(timer=>timer.delay===2500));
+    h.fire('focus'); await flush();
+    assert.equal(h.polls.length,1,'the same completed response cannot be retried on focus');
   } finally { h.unmount(); await flush(); }
+});
+
+await test('a combined board crossing kickoff never rebinds a saved job or holds a stale busy guard', async () => {
+  const a=game('101'), b=game('102','2026-10-21'), runId='wrun_soccer_cross_date';
+  const saved={runId,leagues:{EPL:{boardDate:a.date}}};
+  assert.equal(recovery.findSoccerBackgroundJob([b],runId,null,b.date,a.date),null);
+  for(const explicit of [runId,''])for(const next of [[b],[]]){
+    const h=harness({games:[a,b],runId:explicit,saved});
+    try {
+      h.mount();assert.equal(h.polls.length,1);
+      h.polls[0].respond(workflow(a,runId,undefined,'running'));await flush();
+      assert.equal(h.state[0].__soccerJob.status,'running');
+      assert.equal(h.state[0][a.id].status,'loading');
+      h.render({games:next});await flush();
+      assert.equal(h.polls.length,1);
+      assert.equal(h.state[0].__soccerJob,undefined);
+      assert.notEqual(h.state[0][a.id].status,'loading');
+      assert.ok(![...h.timers.values()].some(timer=>timer.delay===2500));
+      assert.equal(h.posts.length,0);
+      if(next.length)assert.doesNotMatch(renderToStaticMarkup(h.render()),/英超分析中/);
+    }finally{h.unmount();await flush();}
+  }
 });
 
 await test('one failed and one data-shortage workflow row preserve an independent successful result', async () => {
