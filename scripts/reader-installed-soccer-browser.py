@@ -56,7 +56,11 @@ def check_embedded_source(context, worker):
         page.route(wrapper, lambda route: route.fulfill(content_type="text/html", body=markup))
         page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=board))
         page.goto(wrapper)
-        popup.goto(worker.evaluate("chrome.runtime.getURL('popup.html')"))
+        # The offline test blocks every request, including popup.js and CSS.
+        extension_root = worker.evaluate("chrome.runtime.getURL('')")
+        popup.route(extension_root + "**", lambda route: route.continue_())
+        popup.goto(extension_root + "popup.html")
+        assert popup.evaluate("typeof send") == "function", "Packaged popup.js failed to load"
         page.bring_to_front()
         # Use the packaged popup's message function and Chromium's own sender.
         result = popup.evaluate("() => send({type:'GET_READER_DIAGNOSTICS'})")
