@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.73';
+const VERSION = '2.1.75';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -148,6 +148,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if(message?.type==='TAI888_SEEN_CAPTURE') {
     if(!seenSenderAllowed(sender)) {reply({queued:false,durable:false,code:'SEEN_SOURCE_INVALID'});return;}
+    rememberSoccerChild(sender, message.evidence?.league);
     getSeenOutbox().enqueue(message.evidence).then(result=>{reply(result);if(result.durable)getSeenOutbox().flush().catch(()=>{});})
       .catch(()=>reply({queued:false,durable:false,code:'SEEN_LOCAL_SAVE_FAILED'}));return true;
   }
@@ -156,9 +157,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     getSeenOutbox().failure(message.code,'capture',message.evidence).then(()=>reply({ok:true})).catch(()=>reply({ok:false}));return true;
   }
   if (message?.type === 'PAIR_READER') { pair(message.password, message.deviceName).then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
-  if (message?.type === 'SYNC_NOW') { syncFromPopup().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
+  if (message?.type === 'SYNC_NOW') { syncFromPopup(popupTarget(message, sender)).then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'GET_READER_STATUS') { readerStatus().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
-  if (message?.type === 'GET_READER_DIAGNOSTICS') { readerDiagnostics().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
+  if (message?.type === 'GET_READER_DIAGNOSTICS') { readerDiagnostics(popupTarget(message, sender)).then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'REPAIR_READER') { repairReader().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'SET_AUTO_ENABLED') {
     setAutoEnabled(Boolean(message.enabled)).then(reply).catch(error => reply({ ok: false, error: error.message }));
@@ -405,6 +406,118 @@ function frameSourceKind(value) {
   } catch { return 'unknown'; }
 }
 
+// Use the window that actually opened the popup. Ignore tab hints from
+// content scripts, and never send browser identifiers to the server.
+function popupTarget(message, sender) {
+  const target = message.target;
+  if (!target || sender?.id !== chrome.runtime.id
+    || sender.url !== chrome.runtime.getURL('popup.html')) return null;
+  if (!Number.isInteger(target.id) || target.id < 0 || !Number.isInteger(target.windowId) || target.windowId < 0) return null;
+  return { id: target.id, windowId: target.windowId };
+}
+
+async function activeInWindow(target) {
+  if (!target) return focusedReaderTabId();
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, windowId: target.windowId });
+    return tab?.id;
+  } catch { return undefined; }
+}
+
+// An external wrapper never becomes a trusted source. Only remember a tab
+// explicitly selected via R, and only for the lifetime of its top document.
+const embeddedKey = id => 'readerEmbeddedDocument:' + id;
+chrome.tabs.onRemoved?.addListener(id => {
+  chrome.storage.session?.remove(embeddedKey(id)).catch(() => {});
+});
+
+// An already authorised child can observe a football table before the popup
+// is opened. Keep a session-only pointer, never its DOM, price, or outer URL.
+// Every scan must still re-read that exact live document and parse its quotes.
+const soccerChildPrefix = 'readerSoccerChild:';
+function rememberSoccerChild(sender, league) {
+  if (!chrome.storage.session?.getKeys || !['EPL', 'UCL'].includes(league)
+    || sender?.id !== chrome.runtime.id || !Number.isInteger(sender.tab?.id) || sender.tab.id < 0
+    || !Number.isInteger(sender.frameId) || sender.frameId <= 0 || !sender.documentId
+    || frameSourceKind(sender.tab.url) === 'tai888' || frameSourceKind(sender.url) !== 'tai888'
+    || sender.origin !== new URL(sender.url).origin) return;
+  const { frameId, documentId } = sender;
+  chrome.storage.session.set({ [soccerChildPrefix + documentId]: {
+    tabId: sender.tab.id, frameId, documentId,
+  } }).catch(() => {});
+}
+
+async function appendSoccerChildren(tabs, session, names) {
+  if (!names.length) return;
+  const stored = await session.get(names).catch(() => ({}));
+  for (const key of names) {
+    const doc = stored[key];
+    if (!doc || key !== soccerChildPrefix + doc.documentId) continue;
+    const { tabId, frameId, documentId } = doc;
+    const current = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
+    if (!current || current.documentId !== documentId || current.documentLifecycle !== 'active'
+      || frameSourceKind(current.url) !== 'tai888') {
+      await session.remove(key).catch(() => {});
+      continue;
+    }
+    if (!tabs.has(tabId)) {
+      const active = await chrome.tabs.get(tabId).catch(() => null);
+      if (!active) continue;
+      tabs.set(tabId, { id: tabId, active: active.active, lastAccessed: active.lastAccessed,
+        soccerDocuments: new Set() });
+    }
+    tabs.get(tabId).soccerDocuments?.add(documentId);
+  }
+}
+
+async function readerSources(target) {
+  const tabs = new Map((await chrome.tabs.query({ url: PATTERNS })).map(tab => [tab.id, tab]));
+  const session = chrome.storage.session;
+  const selected = new Map();
+  let soccerKeys = [];
+  if (session?.getKeys) {
+    const keys = await session.getKeys().catch(() => []);
+    soccerKeys = keys.filter(key => key.startsWith(soccerChildPrefix));
+    const names = keys.filter(key => key.startsWith(embeddedKey('')));
+    if (names.length) {
+      const entries = await session.get(names).catch(() => ({}));
+      for (const key of names) {
+        const id = Number(key.slice(embeddedKey('').length));
+        if (Number.isInteger(id) && entries[key]) selected.set(id, entries[key]);
+      }
+    }
+  }
+  if (target) selected.set(target.id, null);
+  let reason;
+  for (const [id, documentId] of selected) {
+    if (tabs.has(id)) continue;
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (!documentId && (!tab?.active || tab.windowId !== target?.windowId)) continue;
+    const frames = tab && await chrome.webNavigation.getAllFrames({ tabId: id }).catch(() => null);
+    const top = frames?.find(frame => frame.frameId === 0);
+    if (documentId && top?.documentId !== documentId) {
+      if (frames || !tab) await session.remove(embeddedKey(id)).catch(() => {});
+      continue;
+    }
+    if (!top?.documentId) continue;
+    const children = frames.filter(frame => frame.frameId > 0 && frame.documentId && frameSourceKind(frame.url) === 'tai888');
+    if (!children.length) {
+      if (target?.id === id) {
+        reason = 'NO_SOURCE';
+        if (frameSourceKind(top.url) === 'tai888') reason = 'ACCESS';
+        else if (top.url?.startsWith('http://') && safeHost(top.url)) reason = 'HTTP';
+      }
+      continue;
+    }
+    tabs.set(id, { id, active: tab.active, lastAccessed: tab.lastAccessed, embeddedDocument: top.documentId });
+    if (!documentId && session?.getKeys) {
+      await session.set({ [embeddedKey(id)]: top.documentId }).catch(() => {});
+    }
+  }
+  await appendSoccerChildren(tabs, session, soccerKeys);
+  return { tabs: [...tabs.values()], reason };
+}
+
 // Match only an already permitted top-level page. The foreground observation
 // is independent of authority selection, freshness, and upload receipts.
 async function focusedReaderTabId() {
@@ -417,9 +530,10 @@ async function focusedReaderTabId() {
   return undefined;
 }
 
-function describeForegroundScan(before, after, tabs, scan) {
+function describeForegroundScan(before, after, tabs, scan, reason) {
   if (before === undefined || after === undefined) return { state: 'UNKNOWN' };
   if (before !== after) return { state: 'CHANGED' };
+  if (reason) return { state: 'OUTSIDE', reason };
   if (before === null) return { state: 'OUTSIDE' };
   const index = tabs.findIndex(tab => tab.id === before);
   if (index < 0 || !scan) return { state: 'UNKNOWN' };
@@ -454,10 +568,18 @@ async function collectCandidates(tabs) {
     let topDocumentId;
     const candidateStart = candidates.length;
     const missingChildren = [];
-    const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => {
+    let frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => {
       frameScan.enumerationFailures++;
       return [{ frameId: 0 }];
     });
+    if (tab.soccerDocuments) {
+      frames = (frames || []).filter(frame => frame.frameId > 0 && frame.documentLifecycle === 'active'
+        && tab.soccerDocuments.has(frame.documentId) && frameSourceKind(frame.url) === 'tai888');
+    } else if (tab.embeddedDocument) {
+      const samePage = frames?.some(frame => frame.frameId === 0 && frame.documentId === tab.embeddedDocument);
+      frames = samePage ? frames.filter(frame => frame.frameId > 0 && frame.documentId
+        && frameSourceKind(frame.url) === 'tai888') : [];
+    }
     if (!frames?.length) frameScan.enumerationFailures++;
     for (const [frameIndex, frame] of (frames || []).entries()) {
       const level = frame.frameId === 0 ? 'top' : 'child';
@@ -517,6 +639,7 @@ async function collectCandidates(tabs) {
         }
         const rawCaptures = Array.isArray(answer?.capture?.captures) ? answer.capture.captures : answer?.capture ? [answer.capture] : [];
         for (const rawCapture of rawCaptures) {
+          if (tab.soccerDocuments && !['EPL', 'UCL'].includes(rawCapture?.league)) continue;
           const capture = sanitizeCapture(rawCapture);
           if (answer?.ok && capture.league && !capture.tables.length) emptyCaptures.push({ tabId: tab.id, frameId: frame.frameId, league: capture.league, diagnostics: capture.diagnostics });
           if (answer?.ok && capture.league && capture.tables.length) candidates.push({ tabId: tab.id, frameId: frame.frameId, active: Boolean(tab.active), lastAccessed: Number(tab.lastAccessed || 0), capture, parsed: parseTai888Capture(capture, new Date()) });
@@ -625,11 +748,11 @@ function diagnosticAuthority(candidates, now) {
   }
   return authority;
 }
-async function readerDiagnostics() {
-  const focusedBefore = await focusedReaderTabId();
-  const tabs = await chrome.tabs.query({ url: PATTERNS });
+async function readerDiagnostics(target) {
+  const focusedBefore = await activeInWindow(target);
+  const { tabs, reason } = await readerSources(target);
   const scan = await collectCandidates(tabs);
-  const foreground = describeForegroundScan(focusedBefore, await focusedReaderTabId(), tabs, scan);
+  const foreground = describeForegroundScan(focusedBefore, await activeInWindow(target), tabs, scan, reason);
   const now = Date.now();
   const boards = scan.candidates.map(candidate => {
     const selection = selectAuthoritativeBoard([candidate], { now, league: candidate.parsed.league });
@@ -656,6 +779,7 @@ async function recoverTabs(tabs, tabIds, { force = false, partialTabs = [] } = {
   const targets = new Set(tabIds);
   let requested = false;
   for (const tab of tabs) {
+    if (tab.embeddedDocument || tab.soccerDocuments) continue;
     const partial = partialTabs.find(item => item.tabId === tab.id);
     if (!targets.has(tab.id) && !partial) continue;
     const last = Number(recoveryCooldownByTab.get(tab.id) || 0);
@@ -757,10 +881,10 @@ async function pair(password, deviceName) {
   await ensureAlarm();
   try { return { ok: true, paired: true, syncOk: true, message: data.message, sync: await syncNow('paired') }; } catch (error) { return { ok: true, paired: true, syncOk: false, message: `配對完成，但首次讀盤未成功：${error.message}` }; }
 }
-async function syncFromPopup() {
+async function syncFromPopup(target) {
   // A manual request may wait behind a heartbeat. Bind the eventual scan to
   // the page that opened the popup without changing market-source priority.
-  return syncNow('manual', null, { id: await focusedReaderTabId() });
+  return syncNow('manual', null, { id: target ? target.id : await focusedReaderTabId(), target });
 }
 
 async function syncNow(reason, preferredTabId = null, foregroundRequest) {
@@ -833,13 +957,14 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
   const stored = await chrome.storage.local.get(['readerToken', 'deviceId', 'autoEnabled', 'readerStatuses', 'lastSuccessfulPayloadHashes', 'lastSuccessfulSyncAts']);
   if (!stored.readerToken) throw new Error('尚未配對，請先輸入一次 Reader 配對密碼。');
   if (reason !== 'manual' && stored.autoEnabled === false) { context.skipped = true; return { ok: true, skipped: true, message: '自動同步已關閉' }; }
-  const tabs = [...new Map((await chrome.tabs.query({ url: PATTERNS })).map(tab => [tab.id, tab])).values()];
   const manual = reason === 'manual';
-  const focusedBefore = manual ? await focusedReaderTabId() : undefined;
+  const target = foregroundRequest?.target;
+  const focusedBefore = manual ? await activeInWindow(target) : undefined;
+  const { tabs, reason: outsideReason } = await readerSources(target);
   const focusChanged = foregroundRequest && (foregroundRequest.changed || foregroundRequest.id !== focusedBefore);
   context.tabCount = tabs.length;
   if (!tabs.length) {
-    if (manual) context.foreground = focusChanged ? { state: 'CHANGED' } : describeForegroundScan(focusedBefore, focusedBefore, tabs, null);
+    if (manual) context.foreground = focusChanged ? { state: 'CHANGED' } : describeForegroundScan(focusedBefore, await activeInWindow(target), tabs, null, outsideReason);
     const message = '找不到 Tai888 分頁，請確認網站存取權限，並開啟 tai888.in 的「讓分＆大小」頁。';
     await chrome.storage.local.set({ readerStatuses: Object.fromEntries(LEAGUES.map(league => [league, { ok: false, state: 'missing', league, message, readerVersion: VERSION }])) });
     return { ok: false, message };
@@ -848,12 +973,13 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
   if ((scan.silentTabIds.length || scan.partialTabs?.length) && await recoverTabs(tabs, scan.silentTabIds,
     { force: reason === 'manual', partialTabs: scan.partialTabs })) scan = await collectCandidates(tabs);
   if (!manual) await repairSilentNbaDocument(tabs, scan).catch(() => {});
-  if (manual) context.foreground = focusChanged ? { state: 'CHANGED' } : describeForegroundScan(focusedBefore, await focusedReaderTabId(), tabs, scan);
+  if (manual) context.foreground = focusChanged ? { state: 'CHANGED' } : describeForegroundScan(focusedBefore, await activeInWindow(target), tabs, scan, outsideReason);
   context.silentTabCount = scan.silentTabIds.length;
   context.frameScan = scan.frameScan;
   if (reason === 'manual' && scan.silentTabIds.length) {
     let reloaded = 0;
     for (const tabId of scan.silentTabIds) {
+      if (tabs.some(tab => tab.id === tabId && (tab.embeddedDocument || tab.soccerDocuments))) continue;
       if (preferredTabId != null && tabId !== preferredTabId) continue;
       try { await chrome.tabs.reload(tabId); reloaded += 1; } catch {}
     }

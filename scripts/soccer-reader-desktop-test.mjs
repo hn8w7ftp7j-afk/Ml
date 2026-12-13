@@ -321,6 +321,25 @@ await import('../reader/soccer-table-normalizer.js');
   assert.equal(selectAuthoritativeSoccerBoards([board], { league: 'EPL', now: clock + 180001 }).ok, false);
   assert.ok(validateSoccerCapture(wire, { headerVersion: manifest.version, now: clock + 180001 }).errors.includes('SOCCER_READER_STALE'));
 
+  const pad = value => ' \t' + value + '\u00a0\n';
+  const padded = {
+    sectionTitle: pad(sectionTitle), headers: headers.map(pad),
+    rows: [primary, ...alternatives, prop, row([['聯盟: 西班牙甲級聯賽']]), other]
+      .map(source => row(source.cells.map(cell => cell.pair.map(pad)))),
+  };
+  const untouched = structuredClone(padded);
+  const trimmed = candidate([padded]);
+  assert.deepEqual(padded, untouched, 'credit parsing must not change archived fragments');
+  assert.deepEqual(trimmed.parsed, board.parsed, 'padded primary and alternate prices must retain all 13 contracts and league boundaries');
+  assert.equal(selectAuthoritativeSoccerBoards([trimmed], { league: 'EPL', now: clock }).ok, true);
+  const splitPrice = structuredClone(padded);
+  splitPrice.rows[0].cells[3].pair[0] = pad('1.0 40');
+  assert.equal(selectAuthoritativeSoccerBoards([candidate([splitPrice])], { league: 'EPL', now: clock }).ok, false,
+    'interior whitespace cannot join separate price tokens');
+  const splitHeader = structuredClone(padded);
+  splitHeader.headers[3] = pad('讓 球');
+  assert.equal(candidate([splitHeader]).parsed.games.length, 0, 'keep the exact credit header requirement');
+
   const conflict = structuredClone(primary);
   conflict.cells[3].pair[2] = '0.950';
   assert.equal(selectAuthoritativeSoccerBoards([candidate([table([primary, conflict])])],
