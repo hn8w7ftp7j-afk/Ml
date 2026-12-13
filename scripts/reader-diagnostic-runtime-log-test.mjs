@@ -32,9 +32,38 @@ for (const invalid of [null, { ...receipt, ok: false }, { ...receipt, durable: f
   assert.equal(logReaderDiagnosticReceipt(report, invalid, emit), false);
 }
 assert.equal(logReaderDiagnosticReceipt({ ...report, reportId: 'bad' }, receipt, emit), false);
-assert.equal(logReaderDiagnosticReceipt({ ...report, leagues: { EPL: report.leagues.NBA } }, receipt, emit), false,
-  'football reports cannot be labeled as NBA');
-assert.equal(emitted.length, 1, 'invalid receipts and other leagues must not produce a success event');
+assert.equal(emitted.length, 1, 'invalid receipts must not produce a success event');
+const soccer = { ...report, leagues: {
+  EPL: { state: 'missing', message: poison },
+  UCL: { state: 'error', errorCode: 'no-complete-tab', boards: [{ issues: ['no-parsed-games'] }] },
+}, frameScan: { attempted: 2, replied: 1, noReply: 1, details: [], soccer: {
+  EPL: { acceptedHeadings: 0, physical: { issues: [poison] } },
+  UCL: { acceptedHeadings: 1, geometry: { markers: 2, issues: ['SOCCER_TABLE_IDENTITY_INVALID'] } },
+} } };
+const original = structuredClone(soccer);
+assert.equal(logReaderDiagnosticReceipt(soccer, { ...receipt, durable: false }, emit), false);
+assert.equal(logReaderDiagnosticReceipt(soccer, receipt, emit), true);
+assert.equal(emitted.length, 2);
+assert.equal(emitted[1][0], '[SOCCER_READER_DIAGNOSTIC_SAVED]');
+const observed = JSON.parse(emitted[1][1]);
+assert.equal(observed.frames.noReply, 1);
+assert.equal(observed.leagues.EPL.state, 'missing');
+assert.equal(observed.leagues.EPL.layout.acceptedHeadings, 0);
+assert.equal(observed.leagues.UCL.errorCode, 'no-complete-tab');
+assert.deepEqual(observed.leagues.UCL.boardIssues, ['no-parsed-games']);
+assert.deepEqual(observed.leagues.UCL.layout.geometry.issues, ['SOCCER_TABLE_IDENTITY_INVALID']);
+assert.doesNotMatch(emitted[1][1], /password=|deviceId|NBA|authority|executable/);
+assert.deepEqual(soccer, original);
+const mixed = { ...report, leagues: { ...report.leagues, EPL: { state: 'synced', marketCount: 13 } } };
+assert.equal(logReaderDiagnosticReceipt(mixed, receipt, emit), true);
+assert.equal(emitted.length, 4);
+assert.equal(emitted[2][1], emitted[0][1]);
+const older = JSON.parse(emitted[3][1]);
+assert.equal(older.frames, null);
+assert.equal(older.leagues.EPL.layout, null);
+assert.equal(older.leagues.EPL.marketCount, 13);
+assert.equal(older.leagues.UCL, undefined);
+assert.equal(logReaderDiagnosticReceipt({ ...report, leagues: {} }, receipt, emit), false);
 assert.equal(logReaderDiagnosticReceipt(report, receipt, () => { throw Error('logger unavailable'); }), false);
 assert.equal(logReaderDiagnosticReceipt({ ...report, leagues: { NBA: { state: 'synced', rawGameCount: 9, marketCount: 36 } } }, receipt, emit), true);
 assert.equal(JSON.parse(emitted.at(-1)[1]).diagnostic.state, 'synced', 'a later recovery remains distinguishable from a failure');
