@@ -252,6 +252,92 @@ try {
 // an invalid row after valid quotes. They cannot turn a rejected identity into
 // a market or copy names/DOM into the automatic numeric report.
 await import('../reader/soccer-table-normalizer.js');
+// Primary cells and headers observed on the December 13 credit board. Freeze
+// the replay clock so this verifies protocol compatibility without publishing
+// an archived quote as a present observation.
+{
+  const observedAt = '2026-12-13T02:13:59.895Z', clock = Date.parse(observedAt);
+  const sectionTitle = '聯盟: 英格蘭超級聯賽(25)';
+  const headers = ['時間', '主客隊伍', '獨贏', '讓球', '大小盤', '單雙', '上半讓球', '上半大小', '備註'];
+  const row = pairs => ({ marketLocked: false, cells: pairs.map(pair => ({ pair })) });
+  const primary = row([
+    ['12-13', '22:00', '滾球'], ['新特蘭[主]', '諾定咸森林', 'grade'], ['2.450', '1.040', '2.150'],
+    ['1.040', '0-50', '0.840'], ['2平', '大', '0.830', '小', '1.030'], ['單', '0.970', '雙', '0.910'],
+    ['0.660', '0-50', '1.280'], ['1+50', '大', '0.760', '小', '1.110'],
+  ]);
+  const alternatives = [
+    row([['12-13', '22:00'], ['新特蘭[主]', '諾定咸森林', 'grade'],
+      ['0.540', '1+50', '1.520'], ['2+50', '大', '0.600', '小', '1.350'],
+      ['0.420', '0.5', '1.870'], ['0.5', '大', '0.520', '小', '1.520']]),
+    row([['12-13', '22:00'], ['新特蘭[主]', '諾定咸森林', 'grade'],
+      ['0.760', '0.5', '1.130'], ['2-50', '大', '1.150', '小', '0.730'],
+      ['0', '1.390', '0.600'], ['1平', '大', '1.300', '小', '0.630']]),
+  ];
+  const table = rows => ({ sectionTitle, headers, rows });
+  function candidate(tables) {
+    const result = globalThis.Tai888SoccerTableNormalizer.normalizeCreditTables(tables, 'EPL');
+    const capture = { league: 'EPL', sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/index.html',
+      observedAt, tables: result?.tables || [], diagnostics: result?.diagnostics || {},
+      pageLeagueLabel: result?.diagnostics?.pageLeagueLabel || '' };
+    return { tabId: 1, frameId: 0, capture, parsed: parseTai888Capture(capture, new Date(clock)) };
+  }
+  const prop = structuredClone(primary);
+  prop.cells[1].pair = ['新特蘭-角球數[主]', '諾定咸森林-角球數', 'grade'];
+  const other = structuredClone(primary);
+  other.cells[1].pair = ['皇家馬德里[主]', '巴塞隆納', 'grade'];
+  const board = candidate([table([primary, ...alternatives, prop, row([['聯盟: 西班牙甲級聯賽']]), other]),
+    { ...table([other]), sectionTitle: '聯盟: 歐洲冠軍聯賽' }]);
+  assert.deepEqual(board.parsed.parseIssues, []);
+  assert.equal(board.parsed.games.length, 1, 'foreign competition and corner prices must stay out of EPL');
+  const [game] = board.parsed.games;
+  assert.deepEqual([game.homeRaw, game.awayRaw, game.boardDate, game.boardTime],
+    ['新特蘭[主]', '諾定咸森林', '2026-12-13', '22:00']);
+  assert.equal(game.markets.length, 13);
+  const market = (period, kind, line) => game.markets.find(value => value.period === period && value.kind === kind && value.line === line);
+  const handicap = (period, line) => {
+    const value = market(period, 'HANDICAP', line);
+    return [value.line, value.lineSide, value.homeWater, value.awayWater];
+  };
+  const total = (period, line) => {
+    const value = market(period, 'TOTAL', line);
+    return [value.line, value.overWater, value.underWater];
+  };
+  assert.deepEqual(handicap('UNKNOWN', '0-50'), ['0-50', 'away', 1.040, .840]);
+  assert.deepEqual(handicap('HT', '0-50'), ['0-50', 'away', .660, 1.280]);
+  assert.deepEqual(handicap('UNKNOWN', '1+50'), ['1+50', 'away', .540, 1.520]);
+  assert.deepEqual(handicap('HT', '0'), ['0', 'home', 1.390, .600]);
+  assert.deepEqual(total('UNKNOWN', '2平'), ['2平', .830, 1.030]);
+  assert.deepEqual(total('HT', '1+50'), ['1+50', .760, 1.110]);
+  assert.deepEqual(total('UNKNOWN', '2-50'), ['2-50', 1.150, .730]);
+  const moneyline = market('UNKNOWN', 'MONEYLINE');
+  assert.deepEqual([moneyline.homeWater, moneyline.drawWater, moneyline.awayWater], [2.450, 2.150, 1.040]);
+  assert.ok(game.markets.every(value => value.periodEvidence.status === (value.period === 'HT' ? 'EXPLICIT' : 'UNKNOWN')));
+  const authority = selectAuthoritativeSoccerBoards([board], { league: 'EPL', now: clock });
+  assert.equal(authority.ok, true, JSON.stringify(authority.assessed));
+  const wire = { ...board.parsed, readerVersion: manifest.version, pageActivityAt: observedAt };
+  const checked = validateSoccerCapture(wire, { headerVersion: manifest.version, now: clock });
+  assert.equal(checked.ok, true, JSON.stringify(checked.errors));
+  assert.deepEqual(checked.payload.games, board.parsed.games);
+  assert.equal(selectAuthoritativeSoccerBoards([board], { league: 'EPL', now: clock + 180001 }).ok, false);
+  assert.ok(validateSoccerCapture(wire, { headerVersion: manifest.version, now: clock + 180001 }).errors.includes('SOCCER_READER_STALE'));
+
+  const conflict = structuredClone(primary);
+  conflict.cells[3].pair[2] = '0.950';
+  assert.equal(selectAuthoritativeSoccerBoards([candidate([table([primary, conflict])])],
+    { league: 'EPL', now: clock }).ok, false, 'two current prices for one contract cannot be selected');
+  const bad = structuredClone(primary);
+  bad.cells[3].pair = ['0-50', 'bad', '0.900'];
+  const malformed = candidate([table([bad])]);
+  assert.ok(!malformed.parsed.games.some(item => item.markets.some(value => value.kind === 'HANDICAP' && value.period === 'UNKNOWN')),
+    'a malformed side cannot borrow the other side or an adjacent price');
+  assert.ok(!candidate([{ ...table([primary]), headers: [...headers.slice(0, 3), '單雙', ...headers.slice(4)] }]).parsed.games.length,
+    'a displaced market column cannot satisfy the observed credit profile');
+  for (const boundary of ['歐洲冠軍聯賽', '西班牙甲級聯賽']) {
+    const mixed = candidate([table([primary, row([[boundary]]), other])]);
+    assert.equal(mixed.parsed.games.length, 1, 'a bare competition divider closes the preceding credit-table section');
+    assert.equal(mixed.parsed.games[0].homeRaw, '新特蘭[主]');
+  }
+}
 {
   const keys = ['identityDateFailures', 'identityTimeFailures', 'identityTeamCountFailures',
     'identityUnresolvedTeamFailures', 'identityDuplicateTeamFailures', 'identityHomeMarkerFailures'];

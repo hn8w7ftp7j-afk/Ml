@@ -41,9 +41,12 @@ def market_board(heading, physical=False, next_heading=None, headers=HEADER):
 
 
 def capture(browser, heading, scripts, physical=False, **board_options):
+    return capture_html(browser, market_board(heading, physical, **board_options), scripts)
+
+
+def capture_html(browser, html, scripts):
     with browser.new_page(viewport={"width": 1100, "height": 800}) as page:
-        page.route(URL, lambda route: route.fulfill(
-            content_type="text/html; charset=utf-8", body=market_board(heading, physical, **board_options)))
+        page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=html))
         page.goto(URL)
         page.evaluate("""() => {
           window.seen = [];
@@ -105,6 +108,46 @@ def check_mixed_sections(result, next_raw_label):
     assert titles_by_time == {'03:30': {LABEL}, '05:45': {next_raw_label} if next_raw_label else set()}, titles_by_time
 
 
+# The foreign competition's heading is a sibling. An archive collector may omit
+# that heading from its price-cell records even though the browser displays it.
+def check_credit_competition_boundary(browser, scripts):
+    headers = ['時間', '主客隊伍', '獨贏', '讓球', '大小盤', '單雙', '上半讓球', '上半大小', '備註']
+    header = '<div class="hdr">' + ''.join(f'<div>{name}</div>' for name in headers) + '</div>'
+    prices = [['2.450', '1.040', '2.150'], ['1.040', '0-50', '0.840'],
+              ['2平', '大', '0.830', '小', '1.030'], ['單', '0.970', '雙', '0.910'],
+              ['0.660', '0-50', '1.280'], ['1+50', '大', '0.760', '小', '1.110']]
+
+    def row(clock, teams):
+        cells = [['12-13', clock, '滾球'], [*teams, 'grade'], *prices]
+        return '<div class="row">' + ''.join(
+            '<div class="cell">' + ''.join(f'<span>{value}</span>' for value in cell) + '</div>'
+            for cell in cells) + '</div>'
+
+    foreign_titles = [
+        '聯盟: 馬來西亞超級聯賽(1)',
+        '<span>聯盟：</span>馬來西亞超級聯賽(1)',
+        '<span>聯盟：英格蘭超級聯賽</span><b>U21</b>(1)',
+    ]
+    for title in foreign_titles:
+        html = ('<style>main{width:980px}.row,.hdr{display:flex}.cell,.hdr div{width:80px}'
+                '.cell:nth-child(2){width:146px}.cell span{display:block;line-height:18px}</style><main>'
+                + header + '<div>聯盟: 英格蘭超級聯賽(1)</div><section>'
+                + row('22:00', ['新特蘭[主]', '諾定咸森林']) + '</section>'
+                + header + f'<div>{title}</div>' + row('20:15', ['汶萊DPMM[主]', '馬六甲']) + '</main>')
+        frame = capture_html(browser, html, scripts)['response']['capture']
+        live = [capture for capture in frame['captures'] if capture['tables']]
+        assert len(live) == 1 and live[0]['league'] == 'EPL', title
+        tables = live[0]['tables']
+        teams = {tuple(r['cells'][1]['pair']) for table in tables for r in table['rows']}
+        assert teams == {('諾定咸森林', '新特蘭[主]')}, (title, teams)
+        assert live[0]['diagnostics']['gameCount'] == 1
+        markets = {t['headers'][2]: [c['pair'] for c in t['rows'][0]['cells'][2:5]] for t in tables}
+        assert markets == {
+            '讓球': [['0-50 0.840', '1.040'], ['大2平 0.830', '小 1.030'], ['主勝 2.450', '和 2.150', '客勝 1.040']],
+            '上半讓球': [['0-50 1.280', '0.660'], ['大1+50 0.760', '小 1.110'], ['', '']],
+        }, (title, markets)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", help="Use an installed Chromium binary")
@@ -151,8 +194,9 @@ def main():
             check_mixed_sections(mixed, '聯盟：英格蘭超級聯賽角球(2)')
             youth = capture(browser, LABEL, scripts, physical, next_heading=scoped + '<br>U21(2)')
             check_mixed_sections(youth, None)
+        check_credit_competition_boundary(browser, scripts)
         browser.close()
-    print(f"PASS {2 * (len(cases) + 4)} Chromium soccer divider cases across grid and table DOM")
+    print(f"PASS {2 * (len(cases) + 4) + 3} Chromium soccer divider cases across grid and table DOM")
 
 
 if __name__ == "__main__":
