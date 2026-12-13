@@ -27,7 +27,7 @@ const worker = vm.createContext({ chrome, URL, setTimeout, clearTimeout, crypto:
 const source = name => readFileSync(new URL('../reader/' + name, import.meta.url), 'utf8');
 const run = code => vm.runInContext(code, worker);
 run(source('background.js').replace(/^import .*?;\n/gm, ''));
-run(`collectCandidates = getScan; recoverTabs = async () => false;
+run(`const realCollect = collectCandidates; collectCandidates = getScan; recoverTabs = async () => false;
   getMarketOutbox = () => ({flush: async () => {}});
   getSeenOutbox = () => ({flush: async () => {}, status: async () => ({})});
   getDiagnosticOutbox = () => ({enqueue: observe, flush: async () => {}})`);
@@ -89,3 +89,63 @@ vm.runInContext('showSyncResult(result)', popup);
 assert.match(output.message, /目前分頁：英超未辨識到，歐冠未辨識到。全部分頁共同步 1 個聯盟/);
 assert.equal(output.tone, '');
 console.log('Reader focused-tab capture, queued sync, popup feedback and durable diagnostics passed');
+
+// A permitted board may be a child of an unlisted outer document. The
+// popup window, not the worker's last focused window, selected this tab.
+const target = { id: 56199, windowId: 12 };
+const foreign = { frameId: 0, url: 'https://private.invalid/?secret', documentId: 'wrapper' };
+const child = { frameId: 9, url: 'https://www.tai888.in/newapp/', documentId: 'child' };
+const unrelated = { frameId: 2, url: 'https://unrelated.invalid/', documentId: 'other' };
+const sender = { id: 'extension', url: 'chrome-extension://extension/popup.html' };
+const memory = new Map();
+const sent = [];
+let frames = [foreign, unrelated, child];
+chrome.runtime.id = sender.id;
+chrome.runtime.getURL = path => 'chrome-extension://extension/' + path;
+chrome.storage.session = {
+  async getKeys() { return [...memory.keys()]; },
+  async set(values) { for (const [key, value] of Object.entries(values)) memory.set(key, value); },
+  async get(keys) { return Object.fromEntries(keys.map(key => [key, memory.get(key)])); },
+  async remove(key) { memory.delete(key); },
+};
+chrome.tabs.query = async options => options.windowId === target.windowId ? [target] : [];
+chrome.tabs.get = async id => ({ ...target, id, active: true });
+chrome.webNavigation = { async getAllFrames() { return frames; } };
+chrome.tabs.sendMessage = async (id, message, options) => {
+  sent.push([id, options.documentId]);
+  return { ok: true, capture: { readerVersion: run('VERSION'), captures: [],
+    seenCaptureVersion: 'READER-SEEN-CAPTURE-v1',
+    sectionDiagnostics: [{ league: 'EPL', label: '聯盟: 英格蘭超級聯賽(25)', accepted: true }] } };
+};
+worker.target = target;
+worker.sender = sender;
+worker.childURL = child.url;
+assert.equal(run('popupTarget({ target }, { ...sender, tab: target, url: childURL })'), null);
+assert.equal(run('popupTarget({ target }, { ...sender, url: "https://private.invalid/" })'), null);
+assert.deepEqual(plain(run('popupTarget({ target }, sender)')), target);
+assert.equal((await run('readerSources()')).tabs.length, 0);
+const manualScan = () => new Promise(resolve => listen({ type: 'SYNC_NOW', target }, sender, resolve));
+run('collectCandidates = realCollect');
+const embedded = await manualScan();
+assert.deepEqual(plain(embedded.foreground), { state: 'SCANNED', tab: 1,
+  soccer: { EPL: 'HEADING', UCL: 'NOT_DETECTED' } });
+assert.deepEqual(sent, [[target.id, child.documentId]]);
+assert.equal(reports.at(-1).frameScan.details[0].level, 'child');
+assert.doesNotMatch(JSON.stringify(reports.at(-1)), /56199|private.invalid|unrelated.invalid|wrapper/);
+assert.deepEqual([...memory.values()], ['wrapper']);
+const saved = await run('readerSources()');
+assert.equal(saved.tabs.length, 1);
+frames = [{ ...foreign, documentId: 'navigated' }, child];
+worker.oldTabs = saved.tabs;
+await run('collectCandidates(oldTabs)');
+assert.equal(sent.length, 1, 'do not send to a replaced document');
+assert.equal((await run('readerSources()')).tabs.length, 0);
+assert.equal(memory.size, 0);
+for (const [url, reason] of [['https://private.invalid/', 'NO_SOURCE'], ['http://www.tai888.in/', 'HTTP'],
+  ['https://www.tai888.in/', 'ACCESS']]) {
+  frames = [{ ...foreign, url }, unrelated];
+  await manualScan();
+  assert.deepEqual(reports.at(-1).foreground, { state: 'OUTSIDE', reason });
+}
+assert.equal(sent.length, 1);
+console.log('Reader popup window binding, permitted embedded source, navigation and scoped diagnostics passed');

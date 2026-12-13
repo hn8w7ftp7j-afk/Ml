@@ -47,6 +47,29 @@ def stage(name):
     faulthandler.dump_traceback_later(60, exit=True)
 
 
+def check_embedded_source(context, worker):
+    stage("popup window with a Tai888 child inside an unrelated page")
+    wrapper = "https://wrapper.invalid/board"
+    markup = f'<iframe src="{URL}" width="1050" height="600"></iframe>'
+    board = FIXTURE["market_board"]("聯盟：英格蘭超級聯賽(25)")
+    with context.new_page() as page, context.new_page() as popup:
+        page.route(wrapper, lambda route: route.fulfill(content_type="text/html", body=markup))
+        page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=board))
+        page.goto(wrapper)
+        popup.goto(worker.evaluate("chrome.runtime.getURL('popup.html')"))
+        page.bring_to_front()
+        # Use the packaged popup's message function and Chromium's own sender.
+        result = popup.evaluate("() => send({type:'GET_READER_DIAGNOSTICS'})")
+        assert result["ok"], result.get("error")
+        report = result["report"]
+        assert report["foreground"]["state"] == "SCANNED", report["foreground"]
+        assert report["foreground"]["soccer"]["EPL"] == "QUOTES", report["foreground"]
+        assert [item["league"] for item in report["boards"]] == ["EPL"]
+        assert report["frameScan"]["attempted"] == 1
+        assert report["frameScan"]["details"][0]["level"] == "child"
+        assert "wrapper.invalid" not in json.dumps(report)
+
+
 def check_nba_price_updates(context, worker):
     headers = ["時間", "主客隊伍", "讓分", "大小盤", "獨贏", "一輸二贏", "上半讓分", "上半大小"]
     rows = [["12-11", "09:00"], ["POR-拓荒者", "DAL-獨行俠[主]"],
@@ -146,6 +169,7 @@ def main():
                         assert quote[2]["pair"] == ["1.020", "1+50 0.840"] and quote[3]["pair"] == ["大3平 1.040", "小 0.800"], quote
                     else:
                         assert not live, live
+            check_embedded_source(context, worker)
             check_nba_price_updates(context, worker)
         finally:
             stage("close Chromium")

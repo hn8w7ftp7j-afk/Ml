@@ -178,6 +178,9 @@ function sanitizeFrameScan(scan) {
     details, soccer };
 }
 function sanitizeForeground(input, tabCount) {
+  if (input?.state === 'OUTSIDE' && ['NO_SOURCE', 'ACCESS', 'HTTP'].includes(input.reason)) {
+    return { state: 'OUTSIDE', reason: input.reason };
+  }
   if (['OUTSIDE', 'UNKNOWN', 'CHANGED'].includes(input?.state)) return { state: input.state };
   if (!Number.isSafeInteger(input?.tab) || input.tab < 1 || input.tab > tabCount) return null;
   if (input.state === 'NO_REPLY') return { state: input.state, tab: input.tab };

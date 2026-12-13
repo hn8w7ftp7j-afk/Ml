@@ -7,6 +7,12 @@ const STALE_MS = 180000;
 async function send(payload) {
   let timer;
   try {
+    // The worker's last focused window can differ from the window owning R.
+    // Only send numeric identifiers to this extension, never a tab URL/title.
+    if (['SYNC_NOW', 'GET_READER_DIAGNOSTICS'].includes(payload.type) && chrome.tabs?.query) {
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+      if (active) payload.target = { id: active.id, windowId: active.windowId };
+    }
     const result = await Promise.race([
       chrome.runtime.sendMessage(payload),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Reader 背景程式未回應，請到擴充功能頁重新載入 Reader。')), payload.type === 'GET_READER_STATUS' ? 8000 : 240000); }),
@@ -134,13 +140,23 @@ function showSyncResult(result) {
   const summary = result?.message || result?.error || '偵測未完成';
   const foreground = result?.foreground;
   if (!foreground) return show(summary, result?.ok ? 'ok' : 'error');
+  if (typeof byId === 'function') {
+    byId('sourceLink')?.classList.toggle('hidden', foreground.state !== 'OUTSIDE');
+  }
+  if (foreground.state === 'OUTSIDE') {
+    const reasons = {
+      HTTP: '目前泰 8 頁面使用 HTTP，請從下方 HTTPS 入口開啟足球盤。',
+      ACCESS: '目前泰 8 頁面未連上 R，請檢查此網站的擴充功能存取權限。',
+      NO_SOURCE: '本頁找不到可讀的泰 8 盤面，請從下方入口開啟足球盤。'
+    };
+    return show(reasons[foreground.reason] || '本頁不在 R 可讀取的範圍。', 'error');
+  }
   let detail;
   if (foreground.state === 'SCANNED') {
     const labels = { QUOTES: '讀到盤口', GAMES: '讀到賽事，無價格', HEADING: '只讀到標題', NOT_DETECTED: '未辨識到' };
     detail = `目前分頁：英超${labels[foreground.soccer.EPL]}，歐冠${labels[foreground.soccer.UCL]}`;
   } else {
-    detail = { OUTSIDE: '目前分頁不在 Reader 可讀的 Tai888 分頁內',
-      NO_REPLY: '目前 Tai888 分頁沒有回應，頁內盤口未確認',
+    detail = { NO_REPLY: '目前 Tai888 分頁沒有回應，頁內盤口未確認',
       CHANGED: '掃描期間已切換分頁，目前頁面的盤口未確認',
       UNKNOWN: '無法確認目前分頁的讀取結果' }[foreground.state];
   }
