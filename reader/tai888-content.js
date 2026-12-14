@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.76';
+  const READER_VERSION = '2.1.77';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -196,7 +196,7 @@
     return result;
   }
 
-  function textRows(element, { fragmentsOnly = false, limit = 24, preserveText = false, includeNode } = {}) {
+  function textRows(element, { fragmentsOnly = false, limit = 24, preserveText = false, includeNode, checkRect } = {}) {
     const fragments = [];
     const owner = element.ownerDocument || document;
     const walker = owner.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
@@ -216,6 +216,7 @@
       const range = owner.createRange();
       range.selectNodeContents(node);
       const rectangles = [...range.getClientRects()].filter(rectangle => rectangle.width > 0 && rectangle.height > 0);
+      if (checkRect && rectangles.some(rectangle => !checkRect(rectangle, node.parentElement))) return [];
       if (!rectangles.length) continue;
       for (const rectangle of rectangles.slice(0, 4)) {
         fragments.push({ text: value, top: rectangle.top, left: rectangle.left });
@@ -265,8 +266,7 @@
     return cells;
   }
 
-  function cellRecord(cell) {
-    const rectangle = cell.getBoundingClientRect();
+  function cellRecord(cell, rectangle = cell.getBoundingClientRect()) {
     const rows = textRows(cell);
     return {
       text: clean(rows.map(row => row.text).join(' ')),
@@ -277,6 +277,86 @@
       top: rectangle.top,
       bottom: rectangle.bottom,
     };
+  }
+
+  // A display:contents cell has no box, even when its children paint the
+  // entire price. Do not generally relax visible(): hidden measurement rows
+  // and zero-height/clipped controls are not evidence of an available market.
+  function nbaPaintedHalf(row, cells) {
+    const count = row.children?.length;
+    if (count !== 8 && count !== 9) return null;
+    const boxed = cells.length === count;
+    if (!boxed && cells.length !== count - 2) return null;
+    const all = [...row.children], half = all.slice(-3, -1);
+    if (!boxed && (!half.every(cell => cell.tagName === cells[4].tagName && getComputedStyle(cell).display === 'contents')
+      || all.filter(cell => !half.includes(cell)).some((cell, i) => cell !== cells[i]))) return null;
+    if (row.closest?.('form,[contenteditable="true"]') || row.querySelector?.('form,input,textarea,select,[contenteditable="true"]')
+      || (!boxed && hasExplicitMarketLock(row))) return null;
+    const label = cell => textRows(cell).map(line => line.text).join(' ');
+    const oddEven = /^(?:單 \d\.\d{3} 雙|雙 \d\.\d{3} 單) \d\.\d{3}$/;
+    if (!/^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(cells[0])) || !oddEven.test(label(cells[4])) || !oddEven.test(label(cells.at(-1)))
+      || cells.length === 7 && !/^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))
+      || cells.length === 8 && /^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))) return null;
+
+    // Require the actual heading and header in this physical table. Stop at
+    // any intervening non-event row, including a new period or league.
+    const siblings = [...(row.closest?.('table')?.rows || row.parentElement?.children || [])];
+    let header = null, nba = false;
+    for (let i = siblings.indexOf(row) - 1; i >= 0 && (!header || !nba); i--) {
+      const prior = siblings[i];
+      if (!visible(prior)) return null;
+      const columns = rowCellElements(prior);
+      if (columns.length >= 6 && /^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(columns[0]))) continue;
+      if (!header && columns.length === 9 && normalizer?.isNbaCreditHeader?.(columns.map(cell => ({ text: label(cell) })))) {
+        header = columns;
+      } else if (!nba && columns.length <= 1 && globalThis.Tai888LeagueRegistry?.standardMarker(label(prior), 'NBA')) {
+        nba = true;
+      } else return null;
+    }
+    if (!header || !nba) return null;
+    const rowBox = row.getBoundingClientRect(), boxes = new Map();
+    const teamRows = normalizer?.nbaTeamRows?.(textRows(cells[1]));
+    if (teamRows?.length !== 2 || teamRows.filter(team => team.homeMarked).length !== 1) return null;
+    // A Range still has coordinates when its ink is transparent or a parent
+    // clips the text. Check the actual text color and each clipping box.
+    const transparent = /^(?:transparent|rgba\([^)]+,\s*0(?:\.0+)?\)|[^()]+\([^)]*\/\s*0(?:\.0+)?%?\))$/i;
+    const painted = (rect, parent) => {
+      const ink = getComputedStyle(parent);
+      if (transparent.test(ink.color) || transparent.test(ink.webkitTextFillColor)) return false;
+      for (let node = parent; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0
+          || style.contentVisibility === 'hidden' || (style.clipPath && style.clipPath !== 'none')) return false;
+        if (style.display === 'contents' || style.display === 'inline') continue;
+        const clipX = /^(hidden|clip)$/.test(style.overflowX);
+        const clipY = /^(hidden|clip)$/.test(style.overflowY);
+        if (!clipX && !clipY) continue;
+        const box = node.getBoundingClientRect();
+        const left = box.left + (node.clientLeft || 0), top = box.top + (node.clientTop || 0);
+        if (clipX && (rect.left < left || rect.left + rect.width > left + (node.clientWidth ?? box.width))) return false;
+        if (clipY && (rect.top < top || rect.top + rect.height > top + (node.clientHeight ?? box.height))) return false;
+      }
+      return true;
+    };
+    if (boxed) {
+      // The ordinary cells already have column positions. Blank only a
+      // non-painted half quote, retaining its slot and the other prices.
+      const blank = new Set(half.filter(cell => !textRows(cell, { checkRect: painted }).length));
+      return blank.size ? { all, boxes, blank } : null;
+    }
+    for (const [i, cell] of half.entries()) {
+      const span = header[6 + i].getBoundingClientRect();
+      const rows = textRows(cell, { checkRect: (rect, parent) => rect.left >= span.left && rect.left + rect.width <= span.right
+        && rect.top >= rowBox.top && rect.top + rect.height <= rowBox.bottom && painted(rect, parent) });
+      if (rows.length !== 2 || rows.some((line, index) => Math.abs(line.top - teamRows[index].top) > 6)) return null;
+      // Exclude the two adjacent non-markets. The existing parser alone
+      // decides quote grammar, direction, waters and line validity.
+      const value = rows.map(line => line.text).join(' ');
+      if (oddEven.test(value) || /^\d\.\d{3} \d\.\d{3}$/.test(value)
+        || (i === 1 && !(value.includes('大') && value.includes('小')))) return null;
+      boxes.set(cell, { left: span.left, right: span.right, top: rowBox.top, bottom: rowBox.bottom });
+    }
+    return { all, boxes };
   }
 
   // A divider is one rendered label even when the SPA mixes inline elements
@@ -420,11 +500,19 @@
       const cell = { text: divider, lines: [divider], rows: [{ text: divider, top, left }], top, bottom, left, right };
       return { order, text: divider, cells: [cell], top, bottom, left, right, tag: element.tagName };
     }
-    let cells = rowCellElements(element).map(cellRecord)
-      .filter(cell => cell.text && cell.right > cell.left);
+    const source = rowCellElements(element), half = nbaPaintedHalf(element, source);
+    let cells = (half?.all || source).flatMap(cell => {
+      if (half?.blank?.has(cell)) {
+        const { left, right, top, bottom } = cell.getBoundingClientRect();
+        return [{ left, right, top, bottom, text: '', lines: [], rows: [] }];
+      }
+      const value = cellRecord(cell, half?.boxes.get(cell));
+      return value.text && value.right > value.left ? [value] : [];
+    });
     let text = clean(cells.map(cell => cell.text).join(' '));
     if (!text) text = clean(element.innerText || element.textContent || '');
-    if (!policy.shouldKeepRecord(cells.length, text) && !(preserveSoccerCells && cells.length && text)) return null;
+    if (!policy.shouldKeepRecord(cells.length, text) && !(preserveSoccerCells && cells.length && text)
+      && !normalizer?.isNbaCreditHeader?.(cells)) return null;
 
     // League markers and some SPA headers are rendered as one colspan cell or a text-only div.
     // Preserve them because they delimit standard MLB markets from team-total/special sections.
@@ -461,7 +549,9 @@
       const text = clean(element.innerText || element.textContent || '');
       if (!text || text.length > 3000) continue;
       const childCount = [...element.children].filter(child => visible(child) && clean(child.innerText || child.textContent || '')).length;
-      if (!policy.shouldInspectFallback({ text, childCount, hasRowDescendant })) continue;
+      if (!policy.shouldInspectFallback({ text, childCount, hasRowDescendant })
+        && (hasRowDescendant || childCount !== 9
+          || !normalizer?.isNbaCreditHeader?.(rowCellElements(element).map(cell => cellRecord(cell))))) continue;
       candidates.add(element);
     }
 
@@ -551,6 +641,8 @@
       let cells = [...element.children].filter(cell => visible(cell) && (/^(TD|TH)$/i.test(cell.tagName)
         || /^(cell|columnheader|rowheader)$/i.test(cell.getAttribute?.('role') || '')));
       if (!cells.length) cells = rowCellElements(element);
+      const half = nbaPaintedHalf(element, cells);
+      if (half) cells = half.all;
       const box = element.getBoundingClientRect();
       if (!cells.length) {
         const text = clean(paintedDividerText(element));
@@ -558,8 +650,8 @@
         return { text, cells: [{ pair: [text], left: box.left, right: box.right }], top: box.top, left: box.left, right: box.right };
       }
       const values = cells.map(cell => {
-        const cellBox = cell.getBoundingClientRect();
-        const excluded = /^(FORM|INPUT|TEXTAREA|SELECT)$/i.test(cell.tagName)
+        const cellBox = half?.boxes.get(cell) || cell.getBoundingClientRect();
+        const excluded = half?.blank?.has(cell) || /^(FORM|INPUT|TEXTAREA|SELECT)$/i.test(cell.tagName)
           || Boolean(cell.querySelector?.('form,input,textarea,select,[contenteditable="true"]'));
         const fragments = excluded ? [] : textRows(cell, { fragmentsOnly: true, limit: Number.POSITIVE_INFINITY, preserveText: true });
         return { pair: fragments.map(fragment => fragment.text), left: cellBox.left, right: cellBox.right };

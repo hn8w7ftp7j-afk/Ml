@@ -122,3 +122,19 @@ for (const last of [[], [[]]]) {
   withHalf[5] = ['1.420','0.530'];
   assert.deepEqual(collapsedReplay([withHalf]).games[0].markets.map(m => m.line), ['1-25','239平','115平']);
 }
+
+const splitLabels = deriveNbaRawSeenHistory(synthetic(e => {
+  e.tables[0].headers[6] = '上 半 場 讓 分';
+  e.tables[0].headers[7] = '上半 大小';
+}));
+assert.equal(splitLabels.games[0].markets.length, 4);
+assert.equal(splitLabels.games[0].markets[2].source.originalHeader, '上 半 場 讓 分');
+assert.equal(splitLabels.games[0].markets[3].source.originalHeader, '上半 大小');
+assert.equal(splitLabels.derivationVersion, 'NBA-RAW-CREDIT-TABLE-HISTORY-v3');
+assert.equal(result.derivationVersion, 'NBA-RAW-CREDIT-TABLE-HISTORY-v2');
+assert.throws(() => deriveNbaRawSeenHistory(synthetic(e => {
+  const headers = [...e.tables[0].headers];
+  headers[0] = '時 間';
+  headers[6] = '下半 讓球';
+  e.tables[0].rows.unshift({ cells: headers.map(text => ({ pair: [text] })) });
+})), e => e.code === 'RAW_SEEN_RECOVERY_NO_MARKETS');

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { canonicalReaderPayload } from '../reader/parser.js';
 import { createReaderToken } from '../lib/reader-auth-v2.js';
@@ -11,6 +12,7 @@ const origin = process.env.NBA_READER_TEST_ORIGIN;
 assert.match(origin || '', /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/);
 assert.equal(process.env.READER_STORE_MEMORY_ONLY, 'true');
 assert.ok(process.env.SESSION_SECRET && process.env.READER_PAIR_SECRET);
+const version = JSON.parse(readFileSync(new URL('../reader/manifest.json', import.meta.url), 'utf8')).version;
 const date = '2026-10-05';
 const deviceId = 'nba-local-http-test';
 const token = await createReaderToken({ deviceId });
@@ -18,11 +20,11 @@ const cookie = `mlb_session=${await createSessionToken()}`;
 const request = (path, options = {}) => fetch(`${origin}${path}`, { ...options, signal: AbortSignal.timeout(20_000) });
 const post = body => request('/api/nba/reader', {
   method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-Device-Id': deviceId,
-    'X-Reader-Version': '2.1.28', Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, body: JSON.stringify(body),
+    'X-Reader-Version': version, Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, body: JSON.stringify(body),
 });
 const now = Date.now();
 function payload(overrides = {}) {
-  const result = { league: 'NBA', version: 'TAI888-READER-DOM-v2.2.0', readerVersion: '2.1.28', deviceId,
+  const result = { league: 'NBA', version: 'TAI888-READER-DOM-v2.2.0', readerVersion: version, deviceId,
     sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/', boardDate: date,
     observedAt: new Date(now).toISOString(), pageActivityAt: new Date(now).toISOString(),
     expectedGameCount: 1, detectedGameCount: 1, parseIssues: [], games: [{
@@ -38,6 +40,14 @@ function payload(overrides = {}) {
 assert.equal((await request(`/api/nba/reader?date=${date}`)).status, 401, 'private GET must remain authenticated');
 assert.equal((await request('/api/nba/reader', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401, 'unpaired POST must fail');
 const body = payload();
+const earlier = new Date(now - 5000).toISOString();
+const onlyFull = payload({ observedAt: earlier, pageActivityAt: earlier,
+  games: [{ ...body.games[0], firstHalfRunline: null, firstHalfTotal: null }] });
+const partial = await post(onlyFull);
+assert.equal(partial.status, 200, await partial.text());
+const before = await (await request(`/api/nba/reader?date=${date}`, { headers: { Cookie: cookie } })).json();
+assert.equal(before.marketCount, 2);
+assert.deepEqual(before.coverage.missingMarkets[0].markets, ['firstHalfRunline', 'firstHalfTotal']);
 let response = await post(body); let result = await response.json();
 assert.equal(response.status, 200, JSON.stringify(result));
 assert.equal(result.gameCount, 1); assert.equal(result.marketCount, 4); assert.equal(result.durable, false);
@@ -48,7 +58,13 @@ assert.equal(result.league, 'NBA'); assert.equal(result.games[0].fullTotal.line,
 assert.equal(result.games[0].firstHalfTotal.line, '110-20');
 assert.equal(Object.hasOwn(result.games[0], 'first5Total'), false);
 assert.equal(result.status, 'fresh');
-assert.equal((await post(body)).status, 409, 'replay must not overwrite');
+assert.equal(result.coverage.missingMarketCount, 0);
+const repeat = await post(body);
+assert.equal(repeat.status, 200, 'an identical capture acknowledges the previous receipt');
+const duplicate = await repeat.json();
+assert.equal(duplicate.duplicateCapture, true);
+assert.equal(duplicate.observedAt, body.observedAt);
+assert.equal((await post(onlyFull)).status, 409, 'older partial data must not overwrite a new full snapshot');
 assert.equal((await post(payload({ league: 'MLB' }))).status, 400, 'NBA endpoint must reject baseball');
 response = await request(`/api/nba/reader?date=${date}`, { headers: { Cookie: cookie } }); result = await response.json();
 assert.equal(result.games[0].firstHalfTotal.line, '110-20');

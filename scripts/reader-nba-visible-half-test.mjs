@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { parseTai888Capture } from '../reader/parser.js';
+import { desktopDocument, RenderedElement, manifest } from './helpers/soccer-reader-dom-fixture.mjs';
+
+const at = Date.parse('2026-12-14T19:39:26Z');
+class Clock extends Date {
+  constructor(...args) { super(...(args.length ? args : [at])); }
+  static now() { return at; }
+}
+const headers = ['時間', '主客隊伍', '讓球', '大小盤', '單雙', '獨贏', '上半讓球', '上半大小', '上半單雙'];
+const wideHeaders = ['時 間', '主客 隊伍', '全場 讓分', '全場 大小', '單 雙', '獨 贏', '上 半 場 讓 分', '上半 場 大小', '上半 場 單雙'];
+const columns = [
+  ['12-15', '08:05'], ['BKN 籃網', '滾球', 'DET 活塞[主]', 'grade'], ['0.950', '5.5 0.950'],
+  ['222.5 大 0.940', '小 0.940'], ['單 0.930', '雙 0.950'], ['1.420', '0.530'],
+  ['0.940', '2-50 0.940'], ['113平 大 0.930', '小 0.950'], ['單 0.930', '雙 0.950'],
+];
+const modules = manifest.content_scripts[0].js.map(name => new vm.Script(fs.readFileSync('reader/' + name, 'utf8'), { filename: name }));
+
+function capture(mode, moneyline = true, { boxed = false, plain = false } = {}) {
+  // Reuse the DOM/Range harness only. Every original row is replaced.
+  const { document } = desktopDocument('EPL');
+  document.location.hash = '#/BS';
+  const root = document.documentElement, table = document.body.children[0];
+  table.children = [];
+  function addRow(top, values, event = false) {
+    const row = table.append(new RenderedElement(plain ? 'DIV' : 'TR', { left: 0, top, height: 52, width: 1440 }));
+    for (const [i, lines] of values.entries()) {
+      const half = event && (i === 6 || i === 7);
+      if ((event && i === 5 && !moneyline) || (half && mode === 'absent')) continue;
+      const left = i * 160;
+      const cell = row.append(new RenderedElement(plain ? 'DIV' : top === 100 ? 'TH' : 'TD', { left, top, height: 52, width: 160 }));
+      if (half && !boxed && mode !== 'ordinary') {
+        cell.display = mode === 'hidden' ? 'none' : mode === 'zero' ? 'block' : 'contents';
+        cell.width = cell.height = 0;
+        if (mode === 'transparent') cell.opacity = '0';
+        if (mode === 'empty') continue;
+      }
+      for (const [j, line] of lines.entries()) {
+        const parts = event && i >= 2 ? line.split(' ') : [line];
+        for (const [k, text] of parts.entries()) {
+          const x = left + 2 + k * 48 + (half && mode === 'wrong-column' ? 160 : 0);
+          const y = top + j * (event && i === 1 ? 10 : 20) + (half && mode === 'wrong-team' ? 10 : 0);
+          const child = cell.append(new RenderedElement('SPAN', { left: x, top: y, width: 40, height: 10, fragments: [{ text, left: x, top: y }] }));
+          if (half && mode === 'hidden-child') child.visibility = 'hidden';
+          if (half && mode === 'transparent-child') child.opacity = '0';
+          if (half && mode === 'clipped') child.clipPath = 'inset(100%)';
+          if (half && mode === 'transparent-color') child.color = 'rgba(0, 0, 0, 0)';
+          if (event && (i === 6 && mode === 'spread-hidden' || i === 7 && mode === 'total-hidden')) child.color = 'transparent';
+          if (half && mode === 'transparent-fill') child.webkitTextFillColor = 'color(srgb 0 0 0 / 0)';
+          if (half && mode.startsWith('overflow-')) {
+            child.overflowX = 'hidden'; child.overflowY = 'clip';
+            if (mode === 'overflow-zero') child.width = 0;
+            if (mode === 'overflow-cropped') child.height = 5;
+          }
+        }
+      }
+    }
+  }
+  addRow(100, (mode === 'wide-header' ? wideHeaders : headers).map((h, i) => [mode === 'wrong-header' && i === 6 ? '第一節讓球'
+    : mode === 'split-header' ? h.replace('上半', '上半 場 ') : h]));
+  addRow(160, [[mode === 'baseball' ? '聯盟：MLB 美國職棒(1)' : '聯盟：NBA 美國職業籃球(1)']]);
+  if (mode === 'period') addRow(220, [['第一節']]);
+  const values = structuredClone(columns);
+  if (mode === 'prices') values[6] = columns[5];
+  if (mode === 'parity') values[7] = columns[8];
+  if (mode === 'away') values[6] = ['2-50 0.940', '0.940'];
+  addRow(280, values, true);
+  for (const node of [root, ...root.descendants()]) node.ownerDocument = document;
+
+  const messages = [];
+  let handler, response;
+  const context = vm.createContext({
+    document, location: document.location, Element: RenderedElement, Date: Clock, URL,
+    NodeFilter: { SHOW_TEXT: 4, FILTER_REJECT: 2, FILTER_ACCEPT: 1 },
+    Node: { ELEMENT_NODE: 1, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
+    getComputedStyle: el => ({ display: el.display || 'block', visibility: el.visibility || 'visible', opacity: el.opacity || '1',
+      color: el.color || 'rgb(0, 0, 0)', webkitTextFillColor: el.webkitTextFillColor, clipPath: el.clipPath, overflowX: el.overflowX, overflowY: el.overflowY }),
+    performance: { timeOrigin: at, now: () => 0, getEntriesByType: () => [] },
+    MutationObserver: class { observe() {} disconnect() {} },
+    chrome: { runtime: { id: 'fixture', sendMessage: async message => { messages.push(message); return {}; },
+      onMessage: { addListener(fn) { handler = fn; } } } },
+    addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {},
+  });
+  for (const script of modules) script.runInContext(context);
+  handler({ type: 'TAI888_CAPTURE_BASEBALL_TABLE' }, {}, result => { response = result; });
+  assert.equal(response.ok, true);
+  const league = mode === 'baseball' ? 'MLB' : 'NBA';
+  const raw = messages.find(m => m.evidence?.league === league)?.evidence;
+  const cells = raw.tables.flatMap(t => t.rows).find(row => row.cells[0]?.pair[0] === '12-15').cells;
+  const live = response.capture.captures.find(item => item.league === league);
+  const game = live && parseTai888Capture(live, new Date(at)).games[0];
+  return { cells, game };
+}
+
+for (const moneyline of [true, false]) {
+  for (const boxed of [true, false]) {
+    const { game, cells } = capture('wide-header', moneyline, { boxed, plain: true });
+    assert.equal(cells.length, moneyline ? 9 : 8);
+    assert.equal(game.firstHalfRunline.line, '2-50');
+    assert.equal(game.firstHalfTotal.line, '113平');
+  }
+  for (const mode of ['clipped', 'transparent-color', 'transparent-fill', 'overflow-zero', 'overflow-cropped',
+    'overflow-fit', 'spread-hidden', 'total-hidden']) {
+    const { game, cells } = capture(mode, moneyline, { boxed: true });
+    const spread = mode === 'total-hidden' || mode === 'overflow-fit';
+    const total = mode === 'spread-hidden' || mode === 'overflow-fit';
+    assert.equal(cells.length, moneyline ? 9 : 8);
+    assert.equal(cells.at(-3).pair.length, spread ? 3 : 0, mode);
+    assert.equal(cells.at(-2).pair.length, total ? 5 : 0, mode);
+    assert.equal(game.firstHalfRunline?.line, spread ? '2-50' : undefined, mode);
+    assert.equal(game.firstHalfTotal?.line, total ? '113平' : undefined, mode);
+    assert.equal(game.fullRunline.line, '5.5');
+    assert.equal(game.fullTotal.line, '222.5');
+  }
+  for (const mode of ['ordinary', 'contents', 'away', 'split-header', 'wide-header', 'overflow-fit']) {
+    const { game, cells } = capture(mode, moneyline);
+    assert.equal(cells.length, moneyline ? 9 : 8);
+    assert.equal(cells[1].pair.join('\n'), 'BKN 籃網\n滾球\nDET 活塞[主]\ngrade');
+    assert.equal(game.awayCode, 'BKN');
+    assert.equal(game.homeCode, 'DET');
+    assert.equal(cells.at(-3).pair.join(' '), mode === 'away' ? '2-50 0.940 0.940' : '0.940 2-50 0.940');
+    assert.equal(cells.at(-2).pair.join(' '), '113平 大 0.930 小 0.950');
+    assert.equal(game.fullRunline.line, '5.5');
+    assert.equal(game.fullTotal.line, '222.5');
+    assert.equal(game.firstHalfRunline.line, '2-50');
+    assert.equal(game.firstHalfRunline.lineSide, mode === 'away' ? 'away' : 'home');
+    assert.equal(game.firstHalfTotal.line, '113平');
+    assert.equal(game.firstHalfTotal.underWater, 0.95);
+  }
+  for (const mode of ['absent', 'empty', 'hidden', 'zero', 'transparent', 'transparent-child', 'hidden-child',
+    'clipped', 'transparent-color', 'transparent-fill', 'overflow-zero', 'overflow-cropped',
+    'wrong-column', 'wrong-team', 'wrong-header', 'period', 'prices', 'parity', 'baseball']) {
+    const { game, cells } = capture(mode, moneyline);
+    assert.equal(cells.length, moneyline ? 7 : 6, mode);
+    assert.equal(game?.firstHalfRunline ?? null, null, mode);
+    assert.equal(game?.firstHalfTotal ?? null, null, mode);
+    if (mode !== 'baseball' && mode !== 'period') {
+      assert.equal(game.fullRunline.line, '5.5', mode);
+      assert.equal(game.fullTotal.line, '222.5', mode);
+    }
+  }
+}
+console.log('NBA painted half-market DOM capture and archive regression passed');
