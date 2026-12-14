@@ -247,8 +247,19 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   // Keep the outer league summary current when NBA is hidden, including expiry/start time.
   useEffect(() => { setNow(Date.now()); const timer = setInterval(() => setNow(Date.now()), active ? 1000 : 15000); return () => clearInterval(timer); }, [active]);
 
-  async function load(target = dateRef.current, { followLatest = true, signal } = {}) {
+  async function load(target = dateRef.current, { followLatest = true, signal, recheck = false } = {}) {
     const revision = ++requestRevision.current; setLoading(true); setError('');
+    // A saved model result is still useful, but cannot vouch for a live price.
+    // Drop only the unconfirmed Reader fields, never the accepted analysis or ledger.
+    function holdQuotes(reason, scheduleUnavailable = false) {
+      setReaderStatus('unverified');
+      setReaderCoverage(null);
+      if (scheduleUnavailable) setReadOnlyBoard(true);
+      setRows(current => current.map(row => ({ ...row, reason,
+        ...(scheduleUnavailable ? { readOnly: true, scheduleVerified: false } : {}),
+        canAnalyze: false, quote: null, observedAt: null, pageActivityAt: null })));
+    }
+    if (recheck) holdQuotes('正在重新核對 Reader 盤口');
     try {
       const board = await loadNbaUpcomingBoard({
         selectedDate: target,
@@ -273,12 +284,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
     } catch (cause) {
       if (!signal?.aborted && revision === requestRevision.current && target === dateRef.current) {
         setError(cause.message);
-        setReaderCoverage(null);
-        if (cause.code === 'NBA_SCHEDULE_UNAVAILABLE') {
-          setReadOnlyBoard(true); setReaderStatus('unverified');
-          setRows(current => current.map(row => ({ ...row, readOnly: true, scheduleVerified: false,
-            canAnalyze: false, quote: null, observedAt: null, pageActivityAt: null })));
-        }
+        holdQuotes('盤口更新失敗，已保留上次分析。請重新讀取最新盤口。', cause.code === 'NBA_SCHEDULE_UNAVAILABLE');
       }
       return null;
     }
@@ -302,10 +308,27 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
     return () => { cancelled = true; clearInterval(timer); };
   }, [active, readerStatus, date]);
   useEffect(() => {
-    const resume = () => { if (document.visibilityState !== 'hidden' && validNbaJob(jobRef.current)) setReconnectRevision(value => value + 1); };
+    // Mobile browsers pause timers and can restore an old page from the back/forward cache.
+    // Coalesce focus + visibility events without suppressing a second real return.
+    let pending = null;
+    const resume = () => {
+      if (document.visibilityState === 'hidden') { pending = null; return; }
+      if (pending) return;
+      if (validNbaJob(jobRef.current)) setReconnectRevision(value => value + 1);
+      if (!active || operation.current) return;
+      setNow(Date.now());
+      const request = load(dateRef.current, { recheck: true });
+      pending = request;
+      void request.finally(() => { if (pending === request) pending = null; });
+    };
+    const restored = event => { if (event.persisted) resume(); };
     window.addEventListener('focus', resume); document.addEventListener('visibilitychange', resume);
-    return () => { window.removeEventListener('focus', resume); document.removeEventListener('visibilitychange', resume); };
-  }, []);
+    window.addEventListener('pageshow', restored); window.addEventListener('online', resume);
+    return () => {
+      window.removeEventListener('focus', resume); document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pageshow', restored); window.removeEventListener('online', resume);
+    };
+  }, [active]);
   useEffect(() => {
     if (!validNbaJob(job) || job.status === 'failed' && !reconnectRevision) return;
     let activePoll = true; let timer;
