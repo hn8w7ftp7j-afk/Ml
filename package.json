@@ -66,7 +66,7 @@
     "test:soccer-performance": "node scripts/soccer-performance-client-test.mjs && node scripts/soccer-performance-stats-test.mjs && node scripts/soccer-performance-ledger-test.mjs && node --experimental-loader=./scripts/next-route-test-loader.mjs scripts/soccer-performance-api-test.mjs"
   },
   "dependencies": {
-    "@neondatabase/serverless": "1.0.2",
+    "@neondatabase/serverless": "1.2.0",
     "@vercel/functions": "3.9.3",
     "cheerio": "1.2.0",
     "decimal.js": "10.6.0",
