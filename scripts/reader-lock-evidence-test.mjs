@@ -157,3 +157,17 @@ assert.match(grid.children[0].children[1].textContent, /後端有價— 來源�
   'old saved statuses with no evidence counters must not imply zero missing games');
 
 console.log('PASS source lock evidence: clock/block/unlocked negative profiles, explicit row/icon/known-font locks, unchanged zero-market nonexec partition with hashed NBA evidence, valid siblings/partial/duplicate conflict isolation, legacy/other-league wire compatibility and honest local/server popup lock counts; NOT Production');
+
+const onlyFull = { ...emptyClone.parsed.games[0], firstHalfTotal: null, firstHalfRunline: null,
+  marketStates: { firstHalfTotal: 'UNAVAILABLE', firstHalfRunline: 'UNAVAILABLE' } };
+const halfStatus = games => ({ NBA: { ok: true, state: 'synced', lastSyncAt: Date.now(),
+  localDiagnostic: localDiagnostic({ league: 'NBA', games }, {}) } });
+renderPopup(halfStatus(Array(11).fill(onlyFull)));
+assert.equal(grid.children[0].className, 'league waiting');
+assert.match(grid.children[0].children[1].textContent, /部分同步.*上半讓分 0\/11、上半大小 0\/11.*修復讀取/);
+renderPopup(halfStatus([{ ...onlyFull, marketStates: { firstHalfTotal: 'BLOCKED' } }]));
+assert.match(grid.children[0].children[1].textContent, /上半欄位未通過解析/);
+assert.doesNotMatch(grid.children[0].children[1].textContent, /修復讀取/);
+renderPopup(halfStatus([emptyClone.parsed.games[0]]));
+assert.equal(grid.children[0].className, 'league good');
+assert.match(grid.children[0].children[1].textContent, /上半讓分 1\/1、上半大小 1\/1/);

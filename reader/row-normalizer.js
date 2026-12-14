@@ -16,7 +16,19 @@
   ]);
 
   const TEAM_CODE = /(?:^|\s)([A-Z][A-Z0-9]{0,11})\s*-/g;
-  const NBA_CREDIT_HEADERS = ['時間', '主客隊伍', '讓球', '大小盤', '單雙', '獨贏', '上半讓球', '上半大小', '上半單雙'];
+  // textRows joins separately painted fragments with spaces. Only complete,
+  // known NBA labels can establish column identity or the nine-column layout.
+  const NBA_CREDIT_HEADERS = [
+    ['時間', /^[時时][間间]$/],
+    ['主客隊伍', /^主客[隊队]伍$/],
+    ['讓球', /^(?:全[場场])?[讓让][球分]$/],
+    ['大小盤', /^(?:大小[盤盘]|全[場场]大小)$/],
+    ['單雙', /^[單单][雙双]$/],
+    ['獨贏', /^[獨独][贏赢]$/],
+    ['上半讓球', /^上半[場场]?[讓让][球分]$/],
+    ['上半大小', /^上半[場场]?大小[盤盘分]?$/],
+    ['上半單雙', /^上半[場场]?[單单][雙双]$/],
+  ];
   const TEAM_NAME_ALIASES = Object.freeze({
     NBA: Object.freeze([
       ['ATL', ['亞特蘭大老鷹', '亚特兰大老鹰', '老鷹', '老鹰']],
@@ -98,11 +110,24 @@
     return DEFINITIONS.find(definition => definition.patterns.some(pattern => pattern.test(value))) || null;
   }
 
+  function headerLabel(cell, league) {
+    const label = clean(cell?.text || (cell?.lines || []).join(' '));
+    if (league !== 'NBA') return label;
+    const compact = label.replace(/\s/g, '');
+    return NBA_CREDIT_HEADERS.find(([, pattern]) => pattern.test(compact))?.[0] || label;
+  }
+
+  function isNbaCreditHeader(cells) {
+    return cells.length === NBA_CREDIT_HEADERS.length
+      && cells.every((cell, index) => headerLabel(cell, 'NBA') === NBA_CREDIT_HEADERS[index][0]);
+  }
+
   function buildHeaderProfile(record, expectedLeague = '', includeUnsupported = false) {
     const columns = {};
     const extraColumns = [];
     for (const cell of Array.isArray(record?.cells) ? record.cells : []) {
-      const definition = headerDefinition(cell?.text || (cell?.lines || []).join(' '));
+      const label = headerLabel(cell, expectedLeague);
+      const definition = headerDefinition(label);
       if (!definition) {
         const left = number(cell?.left, NaN); const right = number(cell?.right, NaN);
         if (Number.isFinite(left) && Number.isFinite(right) && right > left && clean(cell.text)) extraColumns.push({ left, right, label: clean(cell.text) });
@@ -110,7 +135,7 @@
       }
       if (columns[definition.key]) continue;
       if (expectedLeague === 'NBA' && definition.key.startsWith('first5')
-        && !/^上半/.test(clean(cell?.text || (cell?.lines || []).join(' ')))) continue;
+        && !/^上半/.test(label)) continue;
       const left = number(cell?.left, NaN);
       const right = number(cell?.right, NaN);
       if (!Number.isFinite(left) || !Number.isFinite(right) || right <= left) continue;
@@ -127,8 +152,7 @@
       columns,
       extraColumns,
       headers: DEFINITIONS.map(definition => definition.label),
-      nbaCreditLayout: expectedLeague === 'NBA' && record.cells.length === NBA_CREDIT_HEADERS.length
-        && record.cells.every((cell, index) => clean(cell.text) === NBA_CREDIT_HEADERS[index]),
+      nbaCreditLayout: expectedLeague === 'NBA' && isNbaCreditHeader(record.cells),
     };
   }
 
@@ -423,7 +447,7 @@
     return record.cells.some(cell => /前\s*(?:5|五)|\bF5\b/i.test(clean(cell?.text || (cell?.lines || []).join(' '))));
   }
 
-  function partitionLeagueSections(sorted) {
+  function partitionLeagueSections(sorted, expectedLeague = '') {
     const sections = [];
     let current = null;
     let latestHeader = null;
@@ -432,7 +456,7 @@
     let appliedNbaHeader = null;
     let sawMarker = false;
     for (const record of sorted) {
-      const profile = buildHeaderProfile(record, '', true);
+      const profile = buildHeaderProfile(record, expectedLeague, true);
       if (profile) {
         if (profile.hasMarkets) latestHeader = record;
         nbaHeader = record;
@@ -622,8 +646,8 @@
         pageLeagueLabel: expectedLeague === 'NHL' ? clean(sorted.find(record => isStandardLeagueRow(record.text, expectedLeague))?.text) : '',
         expectedGameCount,
         conflictingGameKeys,
-        wrongPeriodHeader: expectedLeague === 'NBA' && sorted.some(record => buildHeaderProfile(record)
-          && hasFirstFiveHeader(record)),
+        wrongPeriodHeader: expectedLeague === 'NBA' && sorted.some(record => hasFirstFiveHeader(record)
+          && buildHeaderProfile(record, 'NBA', true)),
       },
     };
   }
@@ -633,7 +657,7 @@
       .filter(record => record && Array.isArray(record.cells))
       .sort((left, right) => number(left.order) - number(right.order));
     const expectedLeague = leagueRegistry.ids.includes(options.expectedLeague) ? options.expectedLeague : '';
-    const sections = partitionLeagueSections(sorted).filter(section => !expectedLeague || section.league === expectedLeague);
+    const sections = partitionLeagueSections(sorted, expectedLeague).filter(section => !expectedLeague || section.league === expectedLeague);
     if (!sections.length) {
       return { tables: [], diagnostics: { recordCount: sorted.length, headerCount: 0, candidateRows: 0, gameCount: 0, pairedRows: 0, singleRows: 0, sawLeagueMarker: false, league: expectedLeague, expectedGameCount: null, conflictingGameKeys: [], sectionCount: 0 } };
     }
@@ -663,6 +687,8 @@
 
   globalThis.Tai888RowNormalizer = Object.freeze({
     normalizeRowRecords,
+    isNbaCreditHeader,
+    nbaTeamRows: rows => teamRows({ mapped: { teams: { rows } } }, 'NBA'),
     isStandardLeagueRow,
     partitionLeagueSections,
     version: 'TAI888-SPLIT-ROW-NORMALIZER-v2.2.0',

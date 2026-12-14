@@ -101,14 +101,17 @@ function renderMarketArchiveDelivery(delivery) {
 }
 
 function render(statuses) {
-  leagueGrid.replaceChildren(); let healthy = 0;
+  leagueGrid.replaceChildren(); let healthy = 0, partial = 0;
   for (const [id, label] of LEAGUES) {
     const item = statuses[id] || {}, last = Number(item.lastSyncAt || 0), stale = last && Date.now() - last > STALE_MS;
     const ok = item.ok === true && item.state === 'synced' && !stale; if (ok) healthy += 1;
-    const waiting = ['missing', 'idle'].includes(item.state);
-    const card = document.createElement('div'); card.className = `league ${ok ? 'good' : waiting ? 'waiting' : 'bad'}`;
-    const title = document.createElement('b'); title.textContent = `${label} ${id}`;
     const local = item.localDiagnostic || {};
+    const hasHalfCounts = id === 'NBA' && Number.isInteger(local.firstHalfRunlineCount) && Number.isInteger(local.firstHalfTotalCount);
+    const halfGap = ok && hasHalfCounts && (local.firstHalfRunlineCount < local.openCount || local.firstHalfTotalCount < local.openCount);
+    if (halfGap) partial += 1;
+    const waiting = halfGap || ['missing', 'idle'].includes(item.state);
+    const card = document.createElement('div'); card.className = `league ${ok && !halfGap ? 'good' : waiting ? 'waiting' : 'bad'}`;
+    const title = document.createElement('b'); title.textContent = `${label} ${id}`;
     const serverOpen = Number(item.matchedGameCount || 0), serverLocked = Number(item.unopenedGameCount || 0);
     const localDetail = id === 'NBA'
       ? `本機有價${local.openCount ?? '—'} 來源鎖盤${local.unconfirmedCount === undefined ? '—' : local.lockedCount ?? '—'} 未確認${local.unconfirmedCount ?? local.lockedCount ?? '—'} 市場${local.marketCount ?? '—'}`
@@ -118,11 +121,17 @@ function render(statuses) {
       : `後端${['NHL', 'EPL', 'UCL'].includes(id) ? '配對' : '開'}${serverOpen} 未開${serverLocked} 市場${item.marketCount ?? 0}`;
     const detail = document.createElement('span');
     detail.textContent = ok
-      ? `${['NHL','EPL','UCL'].includes(id) ? '原盤已保存，規則待驗證' : id === 'NBA' ? '盤口已同步' : serverOpen > 0 ? '可分析' : '尚無可分析盤'}｜${localDetail}｜${serverDetail}${item.partialGameCount ? ` 部分開${item.partialGameCount}場` : ''}｜${age(last)}${serverOpen === 0 && local.sample ? `｜樣本：${local.sample}` : ''}`
+      ? `${['NHL','EPL','UCL'].includes(id) ? '原盤已保存，規則待驗證' : id === 'NBA' ? (halfGap ? '部分同步' : '盤口已同步') : serverOpen > 0 ? '可分析' : '尚無可分析盤'}｜${localDetail}｜${serverDetail}${item.partialGameCount ? ` 部分開${item.partialGameCount}場` : ''}｜${age(last)}${serverOpen === 0 && local.sample ? `｜樣本：${local.sample}` : ''}`
       : (item.message || '尚未偵測');
+    if (ok && hasHalfCounts && local.openCount > 0) {
+      detail.textContent += `｜有價場次中，上半讓分 ${local.firstHalfRunlineCount}/${local.openCount}、上半大小 ${local.firstHalfTotalCount}/${local.openCount}`;
+      if (local.halfBlockedCount) detail.textContent += `｜${local.halfBlockedCount} 場上半欄位未通過解析`;
+      else if (halfGap && !local.firstHalfRunlineCount && !local.firstHalfTotalCount)
+        detail.textContent += '｜若原盤有價，請在 NBA 分頁按「修復讀取」';
+    }
     card.append(title, detail); leagueGrid.append(card);
   }
-  state.textContent = `${healthy}/${LEAGUES.length} 個聯盟已同步`; dot.className = healthy === LEAGUES.length ? 'ok' : healthy ? '' : 'error';
+  state.textContent = `${healthy}/${LEAGUES.length} 個聯盟已同步${partial ? '（NBA 上半盤有缺漏）' : ''}`; dot.className = healthy === LEAGUES.length && !partial ? 'ok' : healthy ? '' : 'error';
 }
 async function refresh() {
   const result = await send({ type: 'GET_READER_STATUS' });

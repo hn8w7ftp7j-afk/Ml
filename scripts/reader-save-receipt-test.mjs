@@ -248,3 +248,47 @@ for (const variant of ['mixed', 'failed', 'active', 'loading', 'navigating', 'di
   assert.deepEqual(flow.env.reloaded, [], variant);
 }
 console.log('PASS background NBA source recovery, persisted one-shot, receipt/document/URL/tab/age/active/mixed-league guards');
+
+// Reproduces an active source with a healthy listener and no first-half
+// prices. An ordinary sync must never trigger a refresh of such a tab.
+function fullOnlyWorker(variant) {
+  const flow = nbaDocumentWorker({ mixed: variant === 'mixed', confirmed: variant !== 'failed' });
+  flow.env.tab.active = true;
+  flow.worker.parseTai888Capture = capture => {
+    const result = board(capture.league);
+    if (capture.league !== 'NBA') return result;
+    const game = result.games[0];
+    game.fullRunline = { line: '1.5', favorite: 'home', homeWater: 0.95, awayWater: 0.95 };
+    game.marketStates = { fullRunline: 'AVAILABLE', fullTotal: 'AVAILABLE',
+      firstHalfRunline: 'UNAVAILABLE', firstHalfTotal: 'UNAVAILABLE' };
+    if (variant === 'blocked') game.marketStates.firstHalfTotal = 'BLOCKED';
+    if (variant === 'quoted') { game.firstHalfTotal = game.fullTotal; game.marketStates.firstHalfTotal = 'AVAILABLE'; }
+    return result;
+  };
+  return flow;
+}
+for (const variant of ['manual', 'quoted', 'blocked', 'mixed', 'failed', 'newDocument', 'inactive', 'changedWhileReading', 'expired']) {
+  const flow = fullOnlyWorker(variant);
+  await tick(flow);
+  await tick(flow);
+  assert.deepEqual(flow.env.reloaded, [], variant);
+  if (variant === 'manual') {
+    const local = flow.state.readerStatuses.NBA.localDiagnostic;
+    assert.deepEqual([local.firstHalfRunlineCount, local.firstHalfTotalCount, local.halfBlockedCount], [0, 0, 0]);
+  }
+  if (variant === 'newDocument') flow.env.frames[1].documentId = 'replaced';
+  if (variant === 'inactive') flow.env.tab.active = false;
+  if (variant === 'expired') clock += 31 * 60_000;
+  if (variant === 'changedWhileReading') {
+    let calls = 0;
+    flow.worker.chrome.webNavigation.getAllFrames = async () => ++calls === 1 ? flow.env.frames : [];
+  }
+  vm.runInContext("syncNow = async () => ({ ok: true, simulatedRescan: true })", flow.worker);
+  const result = await vm.runInContext('repairReader()', flow.worker);
+  if (variant === 'manual') {
+    assert.equal(result.ok, true);
+    await vm.runInContext('repairReader()', flow.worker);
+  }
+  assert.deepEqual(flow.env.reloaded, variant === 'manual' ? [sourceTab.id] : [], variant);
+}
+console.log('PASS explicit half-market repair on one verified NBA document and all negative controls');

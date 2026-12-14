@@ -418,6 +418,10 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   const missingQuoteRows = rows.filter(row => !row.quote && row.game.status === 'scheduled' && !row.game.completed
     && row.game.timeConfirmed === true && Date.parse(row.game.startTime) > now);
   const partialReader = coverage?.status === 'PARTIAL' || missingQuoteRows.length > 0;
+  const fullOnly = coverage?.status === 'PARTIAL' && coverage.gameCount > 0
+    && coverage.missingMarkets?.length === coverage.gameCount
+    && coverage.missingMarkets.every(({ markets }) => markets.length === 2
+      && markets.includes('firstHalfRunline') && markets.includes('firstHalfTotal'));
   useEffect(() => {
     onBoardStateChange?.({ date, readerStatus, analysisGameCount: betReminder.analysisGameCount, openingMarketCoverage });
   }, [date, readerStatus, betReminder.analysisGameCount, openingMarketCoverage, onBoardStateChange]);
@@ -438,12 +442,15 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         <button className="primary" disabled={busy || readOnlyBoard || !selected} onClick={() => start(selected)}>只分析這一場</button>
         <button className="secondary" disabled={busy || loading} onClick={() => { explicitDate.current = false; onDateChange(dateRef.current, false); void load(); }}>跟隨最新盤日</button>
         <button className="secondary" disabled={starting || !job} onClick={() => { setDate(job.date); setReconnectRevision(value => value + 1); }}>載入先前分析</button>
-        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.76-EPL-UCL.zip" download>下載 Reader v2.1.76</a>
+        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.77-EPL-UCL.zip" download>下載 Reader v2.1.77</a>
         </div></details>
         <details className="nbaMoreControls"><summary>完成通知設定</summary><AnalysisNotificationControl ref={notification}/></details>
       </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div><AllLeagueProgress run={allRun} betStatuses={allLeagueBetStatuses} onSelectSoccer={onSelectSoccer}/></section>
-      {readerStatus === 'fresh' && partialReader && <div className="noticeBox" role="status" aria-label="NBA 盤口缺漏">
-        <strong>已收到的盤口可查看與分析，以下缺漏仍待查</strong>
+      {readerStatus === 'fresh' && partialReader && <div className="noticeBox" role="status" aria-label="NBA 盤口缺漏" style={{ color: '#ffe5ac', background: '#30281a', borderColor: '#856729' }}>
+        {fullOnly ? <>
+          <strong>已收到 {coverage.gameCount} 場全場盤｜上半讓分 0/{coverage.gameCount}、上半大小 0/{coverage.gameCount}</strong>
+          <p>若台盤已顯示上半報價，請在讀盤電腦重新整理 NBA 標準盤，按 Reader「立即同步一次」，再回來按「讀取最新盤口」。</p>
+        </> : <strong>已收到的盤口可查看與分析，以下缺漏仍待查</strong>}
         {missingQuoteRows.length > 0 && <p>{missingQuoteRows.map(row => `${name(row.game.away)}／${name(row.game.home)}`).join('、')}：未配對到目前盤口。</p>}
         {coverage?.missingMarkets?.map(gap => <p key={`${gap.awayCode}:${gap.homeCode}:${gap.boardTime}`}>{NBA_TEAM_LABELS[gap.awayCode] || gap.awayCode}／{NBA_TEAM_LABELS[gap.homeCode] || gap.homeCode}：未收到{gap.markets.map(key => openingMarketLabels[key]).join('、')}。</p>)}
         <p>缺資料不代表莊家未開盤。Reader 診斷與原始盤面會自動回傳。</p><a href="/reader-diagnostics">查看自動診斷</a>
