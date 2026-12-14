@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { NbaBetRecordButton, useNbaBetLedger } from './bet-records.js';
 import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder, isNbaObservationOnly, NBA_RANK_MARKETS } from '../../lib/nba/shadow-ranking.js';
 import { NBA_TEAM_LABELS, nbaCupFinalLabel } from '../../lib/nba/labels.js';
+import { resolveNbaReaderTeam } from '../../lib/nba/reader-teams.js';
 import { isNbaOpeningModelVersion } from '../../lib/nba/analysis-job-display.js';
 const name = team => NBA_TEAM_LABELS[team?.abbreviation] || team?.name || '球隊待核對';
 const num = (value, digits = 2) => Number.isFinite(value) ? value.toFixed(digits) : '—';
@@ -10,6 +11,18 @@ const pct = value => Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '
 const time = value => new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value));
 
 const captureClock = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+// History is indexed by the time printed on the Reader board, which can
+// differ from the scheduled tip-off time. Never substitute the game time.
+function quoteHistory(row, date) {
+  const board = row?.quote;
+  if (board?.league !== 'NBA' || board.boardDate !== date || row.game.taipeiDate !== date
+    || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(board.boardTime)
+    || !board.away?.id || board.away.id !== row.game.away?.id || !board.home?.id || board.home.id !== row.game.home?.id
+    || resolveNbaReaderTeam(board.awayCode)?.id !== board.away.id
+    || resolveNbaReaderTeam(board.homeCode)?.id !== board.home.id) return null;
+  const key = encodeURIComponent([board.boardTime, board.awayCode, board.homeCode].join('|'));
+  return `/market-line-history?league=NBA&from=${date}&through=${date}&gameKey=${key}`;
+}
 function readerMarketText(row, entry, now) {
   const game = row?.game, board = row?.quote;
   if (row?.readOnly || row?.scheduleVerified === false || game?.status !== 'scheduled' || game.completed
@@ -60,6 +73,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     const locked = entryReadOnly(entry);
     const row = displayRows.find(item => item.game.id === entry.game.id);
     const cup = nbaCupFinalLabel(entry.game);
+    const history = !locked && quoteHistory(row, date);
     return <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
       <b>{view === 'order' ? entry.betOrderIndex : entry.score == null ? null : index + 1}</b><strong className={`rankScore nbaRankScore ${entry.observationOnly ? 'researchOnlyScore' : entry.score >= 8.5 ? 'strongest' : ''}`} title="固定 S 分數">{entry.score == null ? '—' : entry.score.toFixed(1)}<small>S 分數</small></strong>
       <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
@@ -69,7 +83,10 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water, 3)}</div>
         {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(row, entry, now)}</div>}
         {!entry.previousAnalysis && <div className="scoreMeta">Reader 讀盤 {captureClock.format(new Date(row.observedAt))}（台灣）</div>}
-        <small>{time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {time(row.result.observedAt)}｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p></details>
+        <small>{time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {time(row.result.observedAt)}｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
+          <p>讀盤時間是 Reader 看到盤面的時間。實際盤口或水位不同時，這筆評分不適用。</p>
+          {history && <a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a>}
+        </details>
         {locked && <NbaBetRecordButton readOnly entry={entry}/>}
       </div>{!locked && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
     </div>;

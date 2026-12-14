@@ -80,6 +80,7 @@ const { default: vm } = await import('node:vm');
 const { transform } = await import('next/dist/build/swc/index.js');
 const rankingModule = await import('../lib/nba/shadow-ranking.js');
 const labelsModule = await import('../lib/nba/labels.js');
+const readerTeams = await import('../lib/nba/reader-teams.js');
 const displayModule = await import('../lib/nba/analysis-job-display.js');
 const compiled = await transform(readFileSync(new URL('../app/nba/shadow-ranking.js', import.meta.url),'utf8'), {
  filename:'app/nba/shadow-ranking.js', module:{type:'commonjs'},
@@ -93,6 +94,7 @@ const sandbox={exports:{},Intl,Date,require(id){
  if(id.endsWith('/shadow-ranking.js'))return rankingModule;
  if(id.endsWith('/analysis-job-display.js'))return displayModule;
  if(id.endsWith('/labels.js'))return {...labelsModule,NBA_TEAM_LABELS:{}};
+ if(id.endsWith('/reader-teams.js'))return readerTeams;
  if(id.endsWith('/bet-records.js'))return {NbaBetRecordButton:'BetRecordButton', useNbaBetLedger: () => uiLedger};
  throw Error(id);
 }};
@@ -125,6 +127,30 @@ const laterRead = new Date(now + 19000).toISOString();
 const unchangedPrice = render([{...row, observedAt:laterRead, pageActivityAt:laterRead}], now + 19000);
 assert.ok(unchangedPrice.includes('Reader 讀盤 ') && unchangedPrice.includes('03:50:19'),
   'even an unchanged quote shows the latest verified Reader capture in Taiwan time');
+{
+  const old = make(401999008, { ...quotes, firstHalfTotal: { line: '120.5', overWater: .93, underWater: .93 } });
+  const game = { ...old.game, status: 'scheduled', timeConfirmed: true, away: { ...old.game.away, abbreviation: 'MEM' },
+    home: { ...old.game.home, abbreviation: 'ATL' } };
+  const board = { ...old.quote, league: 'NBA', boardDate: date, boardTime: '07:05', marketStatus: 'open',
+    home: game.home, away: game.away, awayCode: 'MEM', homeCode: 'ATL' };
+  const show = quote => render([{ ...old, game, quote }], now);
+  const link = input => show(input).find(node => node?.type === 'a')?.props.href;
+  assert.equal(link(board), '/market-line-history?league=NBA&from=2026-10-06&through=2026-10-06&gameKey=07%3A05%7CMEM%7CATL');
+  const away = readerTeams.resolveNbaReaderTeam('GSW');
+  const aliasRow = { ...old, game: { ...game, away }, quote: { ...board, away, awayCode: 'GSW' } };
+  assert.ok(render([aliasRow], now).some(el => el?.props?.href?.endsWith('07%3A05%7CGSW%7CATL')));
+  for (const invalid of [{ league: 'MLB' }, { boardTime: null }, { boardDate: '2026-10-07' },
+    { homeCode: 'CHI' }, { away: game.home }]) assert.equal(link({ ...board, ...invalid }), undefined);
+  const moved = { ...board, firstHalfTotal: { ...board.firstHalfTotal, line: '120平' } };
+  const ui = show(moved);
+  assert.ok(ui.includes('目前 Reader｜小分 120平｜水位 0.930'));
+  assert.ok(ui.includes('上次分析｜') && ui.includes('120.5') && !ui.includes('分析盤口｜'));
+  assert.ok(ui.filter(n => n?.type === 'BetRecordButton').every(b => !b.props.allowNew));
+  assert.equal(old.result.marketAnalyses.firstHalfTotal.sides.under.pushProbability, 0);
+  const next = make(401999008, { ...quotes, firstHalfTotal: moved.firstHalfTotal });
+  assert.ok(next.result.marketAnalyses.firstHalfTotal.sides.under.pushProbability > 0);
+  assert.ok(render([{ ...next, game, quote: moved }], now).includes('分析盤口｜'));
+}
 // The archived CHI/CHA observation moved from home 1.5 to home 2+50,
 // both at 0.94. Keep the saved score bound to its original quote.
 const savedPrices={...quotes,firstHalfRunline:{line:'1.5',lineSide:'home',homeWater:.94,awayWater:.94}};

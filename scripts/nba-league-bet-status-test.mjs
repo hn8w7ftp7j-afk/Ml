@@ -492,3 +492,75 @@ assert.equal(typeof disposeRefresh, 'function');
 disposeRefresh();
 assert.equal(disposed, true);
 console.log('NBA busy quote refresh PASS: delayed all-league completion, advancing Reader timestamps, unchanged model/eligibility and operation/date race guards');
+
+// An app restore must recheck the board even with no background analysis job.
+// The Reader may already have a new quote while the paired board GET fails.
+{
+  const begin = workspace.indexOf('  useEffect(() => {\n    // Mobile browsers');
+  const end = workspace.indexOf('\n  }, [active]);', begin);
+  assert.ok(begin > 0 && end > begin);
+  const events = new Map(), surface = {
+    visibilityState: 'visible',
+    addEventListener: (name, fn) => events.set(name, fn),
+    removeEventListener: (name, fn) => { if (events.get(name) === fn) events.delete(name); },
+  };
+  const makePrice = line => ({ ...quotes, firstHalfTotal: { line, overWater: .93, underWater: .93 } });
+  const previous = makePrice('120.5'), moved = makePrice('120平');
+  const result = { ...analyzeNbaPreseason(boardGame, previous), league: 'NBA', gameId: boardGame.id, date: boardDate, observedAt: initialObservedAt };
+  clock = initialNow + 30000;
+  boardRows = [{ ...initialRow, quote: previous, result }];
+  assert.equal(buildNbaShadowRanking(boardRows, boardDate, clock).entries.length, 8);
+  let calls = 0, readerStatus = 'fresh', lastError, coverage = {}, next;
+  const context = {
+    ...boardScope, window: surface, document: surface, active: true, validNbaJob: () => false,
+    jobRef: { current: null }, dateRef: { current: boardDate }, setNow() {},
+    setReaderStatus: value => { readerStatus = value; }, setReaderCoverage: value => { coverage = value; },
+    setError: value => { lastError = value; },
+    api: async url => {
+      if (url === '/api/nba/reader') return { status: 'fresh', boardDate, games: [moved] };
+      assert.equal(url, '/api/nba/analysis-board?date=' + boardDate);
+      calls++;
+      return new Promise((resolve, reject) => { next = { resolve, reject }; });
+    },
+  };
+  const dispose = vm.runInNewContext(workspace.slice(loadStart, loadEnd) + '\n' + workspace.slice(begin, end + '\n  }, [active]);'.length), context);
+  const trigger = async (name, event = {}) => { events.get(name)(event); await settleReads(); };
+  surface.visibilityState = 'hidden'; await trigger('visibilitychange'); await trigger('focus');
+  assert.equal(calls, 0);
+  surface.visibilityState = 'visible'; await trigger('visibilitychange'); await trigger('focus');
+  assert.equal(calls, 1);
+  const checkHeld = () => {
+    assert.equal(boardRows[0].result, result);
+    assert.equal(boardRows[0].quote, null); assert.equal(boardRows[0].observedAt, null);
+    assert.equal(boardRows[0].canAnalyze, false); assert.equal(readerStatus, 'unverified');
+    assert.equal(coverage, null);
+    assert.equal(buildNbaShadowRanking(boardRows, boardDate, clock).entries.length, 0);
+    assert.equal(buildNbaBetReminder(boardRows, boardDate, clock).quotesCurrent, false);
+  };
+  checkHeld();
+  next.reject(Object.assign(new Error('read failed'), { code: 'NBA_BOARD_UNAVAILABLE', status: 503 }));
+  await settleReads(); checkHeld(); assert.equal(lastError, 'read failed');
+  await trigger('online');
+  const fresh = quote => ({ date: boardDate, readerStatus: 'fresh', rows: [{ game: boardGame, quote, canAnalyze: true,
+    observedAt: new Date(clock).toISOString(), pageActivityAt: new Date(clock).toISOString() }] });
+  next.resolve(fresh(moved)); await settleReads();
+  assert.equal(boardRows[0].quote.firstHalfTotal.line, '120平');
+  assert.equal(boardRows[0].result.quotes.firstHalfTotal.line, '120.5');
+  assert.equal(qualifying(boardRows).length, 0);
+  await trigger('pageshow', { persisted: true });
+  next.resolve(fresh(previous)); await settleReads();
+  assert.equal(buildNbaShadowRanking(boardRows, boardDate, clock).entries.length, 8);
+  context.operation.current = true; await trigger('focus'); context.operation.current = false;
+  assert.equal(calls, 3);
+  // Same protection on ordinary polling failure, without a visibility change.
+  vm.runInNewContext('void load()', context); await settleReads();
+  next.reject(new Error('timeout')); await settleReads(); checkHeld();
+  await trigger('focus'); const delayed = next;
+  surface.visibilityState = 'hidden'; await trigger('visibilitychange');
+  surface.visibilityState = 'visible'; await trigger('visibilitychange');
+  next.resolve(fresh(moved)); await settleReads();
+  delayed.resolve(fresh(previous)); await settleReads();
+  assert.equal(boardRows[0].quote.firstHalfTotal.line, '120平');
+  dispose(); assert.equal(events.size, 0);
+  console.log('NBA foreground refresh PASS: 120.5 vs 120平, delayed responses, failures, recovery, focus, bfcache and online');
+}
