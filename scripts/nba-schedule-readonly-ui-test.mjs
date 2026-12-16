@@ -352,12 +352,13 @@ const { waitForNbaReader } = await import('../lib/nba/reader-analysis-wait.js');
 const boardWith = (value, state) => ({ date, league: 'NBA', rows: [value], readerStatus: state, tasks: value.canAnalyze
   ? [{ game: value.game, nbaQuery: { id: value.game.sourceId, date, observedAt: value.observedAt } }] : [] });
 const staleBoard = boardWith(staleRow, 'stale');
-const freshRow = { ...staleRow, reason: '', canAnalyze: true, pageActivityAt: at };
+const newAt = new Date(now + 5000).toISOString();
+const freshRow = { ...staleRow, reason: '', canAnalyze: true, observedAt: newAt, pageActivityAt: newAt };
 const freshBoard = boardWith(freshRow, 'fresh');
-async function waitScenario(nextBoard, { cancel, id = game.sourceId } = {}) {
+async function waitScenario(nextBoard, { cancel, id = game.sourceId, initial = staleBoard } = {}) {
   let clock = now, reads = 0;
   const controller = new AbortController();
-  const answer = await waitForNbaReader(staleBoard, id, { signal: controller.signal, now: () => clock,
+  const answer = await waitForNbaReader(initial, id, { signal: controller.signal, now: () => clock,
     read: async (expectedDate, signal, remaining) => {
       assert.equal(expectedDate, date); assert.equal(signal, controller.signal); assert.ok(remaining > 0 && remaining < 75000);
       reads++;
@@ -389,12 +390,29 @@ for (const invalid of [
 assert.equal((await waitScenario(freshBoard, { cancel: 'during_wait' })).reads, 0);
 assert.equal((await waitScenario(freshBoard, { cancel: 'during_read' })).answer.tasks, undefined);
 assert.equal((await waitScenario(freshBoard, { id: '999' })).reads, 0);
-const afterReceipt = { ...direct.result, generatedAt: at };
+const afterReceipt = { ...direct.result, observedAt: newAt, generatedAt: newAt };
 const reused = await waitScenario(boardWith({ ...freshRow, result: afterReceipt }, 'fresh'));
 assert.match(reused.answer.reason, /已讀取這次新盤的分析結果/);
 assert.equal(reused.answer.tasks, undefined);
-console.log('PASS NBA stale screen and explicit pending analysis: exact fixture, source heartbeat, unchanged water, bounded refresh, deadline, cancellation, saved current prices and date guards');
-for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loading_stale', 'leave_loading_fresh']) {
+// Reproduce the 12/17 incident: same DB response remains 'fresh' but cannot
+// fulfill a manual request. A newer capture can have unchanged prices.
+const initialFresh = boardWith({ ...freshRow, observedAt: at, pageActivityAt: at, result: direct.result }, 'fresh');
+const repeatedFresh = await waitScenario(initialFresh, { initial: initialFresh });
+assert.equal(repeatedFresh.answer.tasks, undefined);
+assert.match(repeatedFresh.answer.reason, /未使用舊盤重算/);
+const activityOnly = boardWith({ ...freshRow, observedAt: at }, 'fresh');
+const observedOnly = boardWith({ ...freshRow, pageActivityAt: at }, 'fresh');
+const older = boardWith({ ...freshRow, observedAt: new Date(now - 1000).toISOString(), pageActivityAt: new Date(now - 1000).toISOString() }, 'fresh');
+const unchanged = await waitScenario(i => [initialFresh, activityOnly, observedOnly, older, freshBoard][Math.min(i - 1, 4)], { initial: initialFresh });
+assert.equal(unchanged.reads, 5);
+assert.deepEqual(unchanged.answer.tasks, freshBoard.tasks);
+const changed = boardWith({ ...freshRow, quote: { ...freshRow.quote, fullRunline: { ...freshRow.quote.fullRunline, line: '2-50' } } }, 'fresh');
+assert.deepEqual((await waitScenario(changed, { initial: initialFresh })).answer.tasks, changed.tasks);
+const priorAnalysis = boardWith({ ...freshRow, result: { ...direct.result, observedAt: at, generatedAt: newAt } }, 'fresh');
+assert.deepEqual((await waitScenario(priorAnalysis, { initial: initialFresh })).answer.tasks, priorAnalysis.tasks,
+  'a recently generated score on a prior capture does not fulfill the new capture request');
+console.log('PASS NBA stale and fresh-repeat requests: exact fixture, distinct observation and page time, unchanged/moved line, deadline, cancellation and prior analysis guard');
+for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loading_stale', 'leave_loading_fresh', 'fresh_single', 'fresh_repeat', 'fresh_repeat_timeout', 'initial_fresh']) {
   let reads = 0, submissions = 0, waiting = false;
   const posted = [], messages = [], readerWait = { current: null }, dateRef = { current: date };
   const action = {
@@ -406,11 +424,11 @@ for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loa
       if (reads === 1) {
         assert.equal(options.signal, readerWait.current.signal, 'scope cancellation must include the first pending board request');
         if (ending.startsWith('leave_loading_')) readerWait.current.abort();
-        return ending === 'leave_loading_fresh' ? freshBoard : staleBoard;
+        return ending === 'leave_loading_fresh' ? freshBoard : ending === 'fresh_single' || ending === 'initial_fresh' ? boardWith({ ...freshRow, observedAt: at, pageActivityAt: at }, 'fresh') : ending.startsWith('fresh_repeat') ? initialFresh : staleBoard;
       }
       assert.equal(waiting, true); assert.equal(options.followLatest, false);
       assert.ok(options.signal instanceof AbortSignal);
-      return ending === 'timeout' ? staleBoard : freshBoard;
+      return ending === 'timeout' ? staleBoard : ending === 'fresh_repeat_timeout' ? initialFresh : freshBoard;
     },
     Date: class extends Date { static now() { return now; } }, nbaRowCanWaitForReader, AbortSignal, AbortController,
     waitForNbaReader: (board, id, options) => {
@@ -428,13 +446,13 @@ for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loa
     },
   };
   vm.createContext(action); vm.runInContext(actionSource + '\nglobalThis.submit=start;', action);
-  await action.submit();
-  if (ending.startsWith('leave_loading_')) {
+  await action.submit(ending === 'fresh_single' ? game.sourceId : '');
+  if (ending.startsWith('leave_loading_') || ending === 'initial_fresh') {
     assert.equal(reads, 1);
     assert.doesNotMatch(messages.join(' '), /最多 75 秒/);
   } else assert.match(messages.join(' '), /最多 75 秒/);
-  assert.equal(submissions, ending === 'success' ? 1 : 0, ending);
-  if (submissions) assert.deepEqual(posted[0], { league: 'NBA', date, tasks: freshBoard.tasks });
+  assert.equal(submissions, ['success', 'fresh_single', 'fresh_repeat', 'initial_fresh'].includes(ending) ? 1 : 0, ending);
+  if (submissions) assert.deepEqual(posted[0], { league: 'NBA', date, tasks: ending === 'initial_fresh' ? boardWith({ ...freshRow, observedAt: at, pageActivityAt: at }, 'fresh').tasks : freshBoard.tasks });
   assert.equal(waiting, false); assert.equal(readerWait.current, null); assert.equal(action.operation.current, false);
 }
 console.log('PASS explicit NBA start consumes fresh server tasks exactly once, ends after expiry or cancellation and rejects changed scope');

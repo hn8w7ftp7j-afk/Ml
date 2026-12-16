@@ -83,7 +83,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water, 3)}</div>
         {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(row, entry, now)}</div>}
         {!entry.previousAnalysis && <div className="scoreMeta">Reader 讀盤 {captureClock.format(new Date(row.observedAt))}（台灣）</div>}
-        <small>{time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {time(row.result.observedAt)}｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
+        <small>{time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {captureClock.format(new Date(row.result.observedAt))}（台灣）｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
           <p>讀盤時間是 Reader 看到盤面的時間。實際盤口或水位不同時，這筆評分不適用。</p>
           {history && <a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a>}
         </details>
