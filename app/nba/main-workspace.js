@@ -395,10 +395,15 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         setMessage('NBA 賽程暫時無法核對，已保存分析僅供查閱。'); return;
       }
       let tasks = board.tasks.filter(task => !id || task.nbaQuery.id === id);
-      if (!tasks.length && board.readerStatus === 'stale'
+      // Manual single-game re-analysis (including from a ranking), or a repeat
+      // slate analysis, must wait for a new source observation. Merely requesting
+      // the latest DB row again can return exactly the same three-minute quote.
+      const needsNewCapture = tasks.length > 0 && (Boolean(id)
+        || board.rows.some(row => row.canAnalyze && row.result));
+      if (needsNewCapture || !tasks.length && board.readerStatus === 'stale'
         && board.rows.some(row => (!id || row.game.sourceId === id) && nbaRowCanWaitForReader(row, Date.now()))) {
         setWaitingForReader(true);
-        setMessage('正在等 Reader 更新 NBA 盤口，最多 75 秒。收到後會接續分析。');
+        setMessage('正在等 Reader 新一批 NBA 盤口，最多 75 秒。收到後才會重新計算，不使用舊盤。');
         let result;
         try {
           result = await waitForNbaReader(board, id, { signal: controller.signal,
