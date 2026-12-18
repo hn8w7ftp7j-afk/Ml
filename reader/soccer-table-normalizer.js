@@ -287,7 +287,11 @@
         const [when, team] = pairs;
         // Full physical rows establish identity. Nested per-cell fragments,
         // toolbar labels and one-cell card archives have no such authority.
-        if (pairs.length < 4 || !Array.isArray(when) || !date.test(when[0])) continue;
+        // Nested total tokens such as [3-50, 大, ..., 小, ...] can look
+        // like a date. They are not event rows. Only the four-column
+        // alternative with a team marker is new below the old six-cell floor.
+        if (pairs.length < 6 && !(pairs.length === 4 && team?.some(value => homeMarker.test(value)))) continue;
+        if (!Array.isArray(when) || !date.test(when[0])) continue;
         if (pairs.every(pair => pair.length > 3 && pair.some(item => date.test(item))
           && pair.some(item => time.test(item)) && pair.some(item => homeMarker.test(item)))) continue;
         if (team?.some(name => props.test(name) || youth.test(name))) { excludedProps++; continue; }
@@ -301,7 +305,6 @@
         const short = shortPrimary || pairs.length === 4;
         const primary = shortPrimary || pairs.length === 8 || pairs.length === 9;
         const alternative = !primary && [4, 6, 7].includes(pairs.length);
-        if (pairs.length === 4 && !team?.some(value => homeMarker.test(value))) continue;
         if (!primary && !alternative || !time.test(when[1]) || when.length !== 2 && !(when.length === 3 && when[2] === '滾球')
           || team?.length !== 3 || team[2] !== 'grade' || !homeMarker.test(team[0]) || homeMarker.test(team[1])) {
           issues.add('SOCCER_TABLE_IDENTITY_INVALID'); continue;

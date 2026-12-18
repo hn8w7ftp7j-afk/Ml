@@ -325,13 +325,15 @@ await import('../reader/soccer-table-normalizer.js');
   // no rendered cells. The two shorter rows do not prove the period.
   const short = row(primary.cells.slice(0,6).map(c => c.pair));
   const compact = alternatives.map(item => row(item.cells.slice(0,4).map(c => c.pair)));
-  const shortTable = table([short, ...compact, prop, row([['聯盟: 英格蘭超級聯賽U21(7)']]), other]);
+  const nestedTotal = row([['3-50'], ['大'], ['0.810'], ['小'], ['0.950']]);
+  const shortTable = table([short, ...compact, nestedTotal, prop, row([['聯盟: 英格蘭超級聯賽U21(7)']]), other]);
   const before = structuredClone(shortTable);
   const compactBoard = candidate([shortTable]);
   assert.deepEqual(shortTable, before);
   assert.deepEqual(compactBoard.parsed.games.map(g => g.markets),
     [game.markets.filter(m => m.period === 'UNKNOWN')], 'only observed main columns survive blank half-time columns');
   assert.equal(compactBoard.parsed.games[0].markets.length, 7);
+  assert.deepEqual(compactBoard.capture.diagnostics.tableIssues, []);
   const choose = rows => selectAuthoritativeSoccerBoards([candidate([table(rows)])], {league:'EPL',now:clock}).ok;
   assert.equal(choose([short, ...compact]),true);
   assert.equal(validateSoccerCapture({...compactBoard.parsed,readerVersion:manifest.version,pageActivityAt:observedAt},
