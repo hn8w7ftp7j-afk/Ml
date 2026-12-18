@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-const READER_VERSION='2.1.77';
-const DOWNLOAD='/downloads/Tai888-Reader-v2.1.77-EPL-UCL.zip';
+const READER_VERSION='2.1.78';
+const DOWNLOAD='/downloads/Tai888-Reader-v2.1.78-EPL-UCL.zip';
 const time=value=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'—';
 const name=value=>String(value||'').replace(/[\[［【(（]\s*主\s*[\]］】)）]/gu,'');
 const periodName={FT:'全場',HT:'上半場',UNKNOWN:'期間待確認'};
@@ -46,7 +46,7 @@ const periodBindingReasons={
   OBSERVATION_MISSING:'尚缺盤口保存收據。',SOURCE_DEVICE_MISMATCH:'來源裝置與既有期間設定不符，系統需重新綁定。',
   SOURCE_HOST_MISMATCH:'來源網站與既有期間設定不符。',SOURCE_PAGE_MISMATCH:'盤口來源頁面與已確認的讀盤入口不符。',CONFIRMATION_NOT_EFFECTIVE:'期間設定尚未生效。',
   OBSERVATION_BEFORE_CONFIRMATION:'此盤口早於期間設定生效時間，等待生效後的新盤口。',
-  OBSERVATION_TIME_INVALID:'盤口來源時間或保存收據未通過核對。',SAME_CAPTURE_HALF_MISSING:'尚缺同一次讀盤的明確上半場標頭。',
+  OBSERVATION_TIME_INVALID:'盤口來源時間或保存收據未通過核對。',SAME_CAPTURE_HALF_MISSING:'同次讀盤缺少可核對的同類上半場報價，主盤時段待確認，暫不評分。',
   RESOLUTION_NOT_APPLIED:'期間設定符合，但解析結果尚未套用。',
 };
 export function soccerReaderPeriodBindingMessages(diagnostics){

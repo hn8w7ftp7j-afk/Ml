@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.77';
+  const READER_VERSION = '2.1.78';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -531,9 +531,24 @@
     };
   }
 
-  function collectCandidateElements() {
-    const roots = openRoots();
-    const primary = queryAcrossRoots(roots, 'tr,[role="row"]').filter(visible);
+  // A synchronous read can visit the same document for six card paths and
+  // several grids. Keep this index local to that call. A new message, timer
+  // or mutation must see the new DOM, even if the page reused the same nodes.
+  // The raw evidence collector still walks its own unbounded set of roots.
+  function captureDom() {
+    let roots;
+    const matches = new Map();
+    return {
+      query(selector) {
+        if (!matches.has(selector)) matches.set(selector, queryAcrossRoots(roots ||= openRoots(), selector));
+        return matches.get(selector);
+      },
+      rootCount() { return (roots ||= openRoots()).length; },
+    };
+  }
+
+  function collectCandidateElements(dom = captureDom()) {
+    const primary = dom.query('tr,[role="row"]').filter(visible);
     const candidates = new Set(primary);
 
     // Always inspect div/li grids. The Tai888 SPA can contain unrelated table rows while
@@ -542,7 +557,7 @@
     // appear after thousands of unrelated nodes while the raw archive still
     // sees their headings. Apply the existing row/visibility policy to every
     // candidate instead of silently dropping the end of the page.
-    const fallback = queryAcrossRoots(roots, 'div,li');
+    const fallback = dom.query('div,li');
     for (const element of fallback) {
       if (!visible(element) || candidates.has(element)) continue;
       const hasRowDescendant = Boolean(element.querySelector?.('tr,[role="row"]'));
@@ -558,7 +573,7 @@
     // Some desktop boards put the entire divider in a bare heading or span
     // next to a table. Only read leaf labels that satisfy the standalone
     // league policy. A captured parent already owns the same nested label.
-    for (const element of queryAcrossRoots(roots, 'span,h1,h2,h3,h4,h5,h6,p,strong')) {
+    for (const element of dom.query('span,h1,h2,h3,h4,h5,h6,p,strong')) {
       if (element.children.length || !policy.shouldKeepRecord(0, element.textContent) || !visible(element)) continue;
       const label = clean(element.textContent);
       let parent = element.parentElement;
@@ -571,7 +586,7 @@
     // A board can render its competition divider as a collapsible button.
     // Require an explicit league label and a nearby sports table in the
     // same container so toolbar controls cannot introduce a competition.
-    for (const element of queryAcrossRoots(roots, 'button')) {
+    for (const element of dom.query('button')) {
       if (!visible(element) || element.closest?.('nav,header,form,[role="navigation"],[role="tablist"],[role="menu"]')) continue;
       const label = clean(element.innerText || element.textContent || '');
       if (!policy.shouldKeepRecord(0, label)) continue;
@@ -597,20 +612,29 @@
     });
   }
 
-  function collectRecords() {
-    const elements = collectCandidateElements();
+  function collectRecords(dom) {
+    const elements = collectCandidateElements(dom);
     const records = [];
     const seen = new Set();
+    // Reuse painted cells by node, never by text or position. A generic
+    // rejection is not a soccer rejection: continuation and partial rows
+    // still get the more permissive soccer read before either layout uses it.
+    const soccerRows = new WeakMap();
+    function soccerRow(element) {
+      if (!soccerRows.has(element)) soccerRows.set(element, rowRecord(element, 0, { preserveSoccerCells: true }));
+      return soccerRows.get(element);
+    }
     for (const element of elements) {
       const record = rowRecord(element, records.length);
       if (!record) continue;
+      soccerRows.set(element, { ...record, order: 0 });
       const signature = `${Math.round(record.top)}|${Math.round(record.left)}|${record.text}`;
       if (seen.has(signature)) continue;
       seen.add(signature);
       records.push({ ...record, order: records.length });
     }
 
-    return { elements, records };
+    return { elements, records, soccerRow };
   }
 
   // The archive source has its own unfiltered record pass. A malformed price,
@@ -693,24 +717,24 @@
     return records;
   }
 
-  function captureSeenMutation(reason = 'MUTATION') {
+  function captureSeenMutation(reason = 'MUTATION', dom = captureDom()) {
     dividerLabels = new WeakMap();
     cardBoundaries = new WeakMap();
     if (!globalThis.Tai888SeenEvidence) return;
     try {
       seenCaptureReason = reason;
       const observed = publishSeenRecords(collectSeenRecords(), reason);
-      for (const league of ['NHL', 'EPL', 'UCL']) publishSeenSections(collectSeenCardSections(league), league);
+      for (const league of ['NHL', 'EPL', 'UCL']) publishSeenSections(collectSeenCardSections(league, dom), league);
       return observed;
     }
     catch { notifyBackground({ type: 'SEEN_CAPTURE_FAILURE', code: 'SEEN_CAPTURE_FAILED', pendingCount: pendingSeenCaptures.size }); }
   }
 
-  function collectSeenCardSections(league) {
+  function collectSeenCardSections(league, dom) {
     const adapter = globalThis.Tai888SeenEvidence;
     if (!adapter) return [];
     const sections = [], owners = new Set();
-    for (const heading of queryAcrossRoots(openRoots(), 'div,span,h1,h2,h3,h4,p,strong,button')) {
+    for (const heading of dom.query('div,span,h1,h2,h3,h4,p,strong,button')) {
       if (!visible(heading) || heading.closest?.('form,input,textarea,select,[contenteditable="true"]')) continue;
       const label = league === 'EPL' || league === 'UCL' ? scopedSoccerDivider(heading)
         : clean(heading.innerText || heading.textContent || '');
@@ -737,9 +761,9 @@
     }));
   }
 
-  function captureNhlCards() {
+  function captureNhlCards(dom) {
     const sections = []; const seen = new Set();
-    const headings = queryAcrossRoots(openRoots(), 'div,span,h1,h2,h3,h4,p,strong,button').slice(0, 7000);
+    const headings = dom.query('div,span,h1,h2,h3,h4,p,strong,button').slice(0, 7000);
     for (const heading of headings) {
       if (!visible(heading)) continue;
       const label = clean(heading.innerText || heading.textContent || '');
@@ -776,9 +800,9 @@
     return latest;
   }
 
-  function captureSoccerCards(league) {
+  function captureSoccerCards(league, dom) {
     const sections=[], seen=new Set();
-    for (const heading of queryAcrossRoots(openRoots(), 'div,span,h1,h2,h3,h4,p,strong,button')) {
+    for (const heading of dom.query('div,span,h1,h2,h3,h4,p,strong,button')) {
       if (!visible(heading)) continue;
       const label=scopedSoccerDivider(heading);
       if(!label||label.length>140||!globalThis.Tai888LeagueRegistry.standardMarker(label,league))continue;
@@ -795,11 +819,11 @@
     return globalThis.Tai888SoccerCardNormalizer?.normalize(sections,league)||{tables:[],diagnostics:{}};
   }
 
-  function collectSoccerTableRecords(elements) {
+  function collectSoccerTableRecords(elements, soccerRow) {
     const groups = new Map();
     for (const element of elements) {
       if (element.tagName !== 'TR' && element.getAttribute?.('role') !== 'row') continue;
-      const record = rowRecord(element, 0, { preserveSoccerCells: true });
+      const record = soccerRow(element);
       if (!record) continue;
       const table = element.closest?.('table') || element.closest?.('[role="table"]') || element.parentElement;
       if (!groups.has(table)) groups.set(table, []);
@@ -808,12 +832,12 @@
     return [...groups.values()];
   }
 
-  function collectSoccerGeometryRecords(elements) {
+  function collectSoccerGeometryRecords(elements, soccerRow, dom) {
     const adapter = globalThis.Tai888SoccerTableNormalizer;
     if (!adapter?.columns || !adapter?.geometryGroups) return [];
     const records = [], seen = new Set(), owners = new Map();
     function add(element) {
-      const record = rowRecord(element, 0, { preserveSoccerCells: true });
+      const record = soccerRow(element);
       if (!record) return;
       const signature = `${record.top}|${record.left}|${record.right}|${JSON.stringify(record.cells.map(cell => [cell.left, cell.right, cell.lines]))}`;
       if (!seen.has(signature)) { seen.add(signature); records.push(record); owners.set(record, element); }
@@ -823,7 +847,7 @@
     if (!headers.length) return records;
     // Collect continuation/draw rows only inside an observed sports header's
     // horizontal span. Generic baseball record policy is deliberately unchanged.
-    for (const element of queryAcrossRoots(openRoots(), 'div,li')) {
+    for (const element of dom.query('div,li')) {
       if (!visible(element)) continue;
       const box = element.getBoundingClientRect();
       const cells = rowCellElements(element);
@@ -876,12 +900,13 @@
       cardModule: Boolean(globalThis.Tai888SoccerCardNormalizer),
     };
     seenCaptureReason = captureReason;
-    const currentObservations = captureSeenMutation(captureReason);
+    const dom = captureDom();
+    const currentObservations = captureSeenMutation(captureReason, dom);
     if (!liveNormalizerAvailable) return [];
-    const { elements, records } = collectRecords();
-    const nhlCards = captureNhlCards();
-    const soccerTableRecords = collectSoccerTableRecords(elements);
-    const soccerGeometryRecords = collectSoccerGeometryRecords(elements);
+    const { elements, records, soccerRow } = collectRecords(dom);
+    const nhlCards = captureNhlCards(dom);
+    const soccerTableRecords = collectSoccerTableRecords(elements, soccerRow);
+    const soccerGeometryRecords = collectSoccerGeometryRecords(elements, soccerRow, dom);
     const geometryGroups = globalThis.Tai888SoccerTableNormalizer?.geometryGroups(soccerGeometryRecords) || [];
     Object.assign(frameEvidence, {
       recordCount: records.length, physicalGroups: soccerTableRecords.length, geometryGroups: geometryGroups.length,
@@ -905,7 +930,7 @@
       if (['EPL', 'UCL'].includes(league)) {
         const desktop = globalThis.Tai888SoccerTableNormalizer?.normalize(soccerTableRecords, league) || { tables: [], diagnostics: {} };
         const geometry = globalThis.Tai888SoccerTableNormalizer?.normalize(geometryGroups, league) || { tables: [], diagnostics: {} };
-        const cards = captureSoccerCards(league);
+        const cards = captureSoccerCards(league, dom);
         normalized = geometry.tables.length || geometry.diagnostics.sawLeagueMarker && geometry.diagnostics.headerCount
           ? geometry : desktop.tables.length ? desktop : cards.tables.length ? cards : desktop.diagnostics.sawLeagueMarker ? desktop : cards;
         if (!normalized.tables.length) {
@@ -955,7 +980,7 @@
         tables: normalized.tables,
         diagnostics: {
           ...normalized.diagnostics,
-          rootCount: openRoots().length,
+          rootCount: dom.rootCount(),
           candidateElementCount: elements.length,
           acceptedRecordCount: records.length,
           league,

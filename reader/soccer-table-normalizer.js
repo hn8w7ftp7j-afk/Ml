@@ -271,7 +271,7 @@
         || !creditHeader.every((value, index) => trimCreditToken(source.headers[index]) === value)) continue;
       headerCount++;
       let sectionTitle = source.sectionTitle.trim();
-      const primaries = new Set();
+      const primaries = new Map();
       for (const row of source.rows || []) {
         const pairs = row.cells.map(cell => Array.isArray(cell.pair) ? cell.pair.map(trimCreditToken) : cell.pair);
         const markers = pairs.flat().filter(globalThis.Tai888LeagueRegistry.soccerBoundary);
@@ -287,12 +287,24 @@
         const [when, team] = pairs;
         // Full physical rows establish identity. Nested per-cell fragments,
         // toolbar labels and one-cell card archives have no such authority.
-        if (pairs.length < 6 || !Array.isArray(when) || !date.test(when[0])) continue;
+        // Nested total tokens such as [3-50, 大, ..., 小, ...] can look
+        // like a date. They are not event rows. Only the four-column
+        // alternative with a team marker is new below the old six-cell floor.
+        if (pairs.length < 6 && !(pairs.length === 4 && team?.some(value => homeMarker.test(value)))) continue;
+        if (!Array.isArray(when) || !date.test(when[0])) continue;
         if (pairs.every(pair => pair.length > 3 && pair.some(item => date.test(item))
           && pair.some(item => time.test(item)) && pair.some(item => homeMarker.test(item)))) continue;
         if (team?.some(name => props.test(name) || youth.test(name))) { excludedProps++; continue; }
-        const primary = pairs.length === 8 || pairs.length === 9;
-        const alternative = pairs.length === 6 || pairs.length === 7;
+        // The desktop board can leave both half-time cells unrendered.
+        // Six cells can also be an ordinary alternative with two periods.
+        // Prove the short primary by the moneyline AND the odd/even column,
+        // never by cell count, the league label or a guessed period.
+        const shortPrimary = pairs.length === 6 && pairs[2]?.length === 3 && pairs[2].every(x => creditWater.test(x))
+          && pairs[5]?.length === 4 && pairs[5][0] === '單' && pairs[5][2] === '雙'
+          && creditWater.test(pairs[5][1]) && creditWater.test(pairs[5][3]);
+        const short = shortPrimary || pairs.length === 4;
+        const primary = shortPrimary || pairs.length === 8 || pairs.length === 9;
+        const alternative = !primary && [4, 6, 7].includes(pairs.length);
         if (!primary && !alternative || !time.test(when[1]) || when.length !== 2 && !(when.length === 3 && when[2] === '滾球')
           || team?.length !== 3 || team[2] !== 'grade' || !homeMarker.test(team[0]) || homeMarker.test(team[1])) {
           issues.add('SOCCER_TABLE_IDENTITY_INVALID'); continue;
@@ -301,17 +313,18 @@
         if (!home || !away || home.key === away.key) { issues.add('SOCCER_TABLE_IDENTITY_INVALID'); continue; }
         const matchTime = [when[0], when[1].padStart(5, '0')];
         const identity = JSON.stringify([...matchTime, home.key, away.key]);
-        if (primary) primaries.add(identity);
-        if (!primaries.has(identity)) { issues.add('SOCCER_TABLE_HEADERS_AMBIGUOUS'); continue; }
-
-        const groups = primary ? [[3, 4, 2], [6, 7]] : [[2, 3], [4, 5]];
+        if (alternative && primaries.get(identity) !== short) { issues.add('SOCCER_TABLE_HEADERS_AMBIGUOUS'); continue; }
+        const groups = [primary ? [3, 4, 2] : [2, 3]];
+        if (!short) groups.push(primary ? [6, 7] : [4, 5]);
         const prices = groups.map(indexes => ['runline', 'total', 'moneyline'].map((key, index) =>
           indexes[index] === undefined ? ['', ''] : creditPair(key, pairs[indexes[index]])));
         if (prices.flat().some(pair => pair === null)
+          || short && !prices[0].slice(0, 2).every(pair => pair.every(value => value && !/^[-－—]$/.test(value)))
           || row.marketLocked && prices.flat(2).some(value => value && !/^[-－—]$/.test(value))) {
           issues.add('SOCCER_TABLE_QUOTES_AMBIGUOUS'); continue;
         }
         if (!prices.flat(2).some(Boolean)) { issues.add('SOCCER_TABLE_QUOTES_AMBIGUOUS'); continue; }
+        if (primary) primaries.set(identity, short);
         games.add(identity); label ||= sectionTitle; rawTableRowCount++;
         for (const [index, values] of prices.entries()) {
           if (!values.some(pair => pair.some(Boolean))) continue;
