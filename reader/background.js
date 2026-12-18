@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.77';
+const VERSION = '2.1.78';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -192,6 +192,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if(message?.type==='TAI888_SEEN_CAPTURE') {
     if(!seenSenderAllowed(sender)) {reply({queued:false,durable:false,code:'SEEN_SOURCE_INVALID'});return;}
+    noteSoccerScanProgress(sender, message.evidence);
     rememberSoccerChild(sender, message.evidence?.league);
     getSeenOutbox().enqueue(message.evidence).then(result=>{reply(result);if(result.durable)getSeenOutbox().flush().catch(()=>{});})
       .catch(()=>reply({queued:false,durable:false,code:'SEEN_LOCAL_SAVE_FAILED'}));return true;
@@ -431,16 +432,34 @@ async function request(url, options, timeout = 45000) {
 async function sha(value) { const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value))); return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join(''); }
 function wait(milliseconds) { return new Promise(resolve => setTimeout(resolve, milliseconds)); }
 
-// A frozen renderer can keep the message port open without ever replying.
-// Ignore a late reply once the frame is recorded as unresponsive for this scan.
+// A large football document can still be normalizing live rows after it
+// emitted the raw SCAN. Only an in-flight request in that same document
+// gets one extra wait window. Raw evidence is never a reply or a quote.
+const inFlightFrames = new Map();
+function noteSoccerScanProgress(sender, evidence) {
+  const pending = inFlightFrames.get(sender?.documentId);
+  if (pending && sender.tab?.id === pending.tabId && sender.frameId === pending.frameId
+    && evidence?.readerVersion === VERSION && ['EPL', 'UCL'].includes(evidence.league)
+    && Array.isArray(evidence.captureReasons) && evidence.captureReasons.includes('SCAN')) pending.progress = true;
+}
 async function messageFrame(tabId, frameId, type, documentId) {
   let timer;
+  const pending = { tabId, frameId, progress: false };
+  if (documentId) inFlightFrames.set(documentId, pending);
   try {
     return await Promise.race([
       chrome.tabs.sendMessage(tabId, { type }, documentId ? { documentId } : { frameId }),
-      new Promise(resolve => { timer = setTimeout(() => resolve(null), 8_000); }),
+      new Promise(resolve => {
+        timer = setTimeout(() => {
+          if (!pending.progress) return resolve(null);
+          timer = setTimeout(() => resolve(null), 8_000);
+        }, 8_000);
+      }),
     ]);
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (documentId && inFlightFrames.get(documentId) === pending) inFlightFrames.delete(documentId);
+  }
 }
 
 function frameSourceKind(value) {

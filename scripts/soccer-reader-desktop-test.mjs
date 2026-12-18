@@ -321,6 +321,36 @@ await import('../reader/soccer-table-normalizer.js');
   assert.equal(selectAuthoritativeSoccerBoards([board], { league: 'EPL', now: clock + 180001 }).ok, false);
   assert.ok(validateSoccerCapture(wire, { headerVersion: manifest.version, now: clock + 180001 }).errors.includes('SOCCER_READER_STALE'));
 
+  // The same header can remain on screen when half-time columns have
+  // no rendered cells. The two shorter rows do not prove the period.
+  const short = row(primary.cells.slice(0,6).map(c => c.pair));
+  const compact = alternatives.map(item => row(item.cells.slice(0,4).map(c => c.pair)));
+  const shortTable = table([short, ...compact, prop, row([['聯盟: 英格蘭超級聯賽U21(7)']]), other]);
+  const before = structuredClone(shortTable);
+  const compactBoard = candidate([shortTable]);
+  assert.deepEqual(shortTable, before);
+  assert.deepEqual(compactBoard.parsed.games.map(g => g.markets),
+    [game.markets.filter(m => m.period === 'UNKNOWN')], 'only observed main columns survive blank half-time columns');
+  assert.equal(compactBoard.parsed.games[0].markets.length, 7);
+  const choose = rows => selectAuthoritativeSoccerBoards([candidate([table(rows)])], {league:'EPL',now:clock}).ok;
+  assert.equal(choose([short, ...compact]),true);
+  assert.equal(validateSoccerCapture({...compactBoard.parsed,readerVersion:manifest.version,pageActivityAt:observedAt},
+    {headerVersion:manifest.version,now:clock}).ok,true);
+  assert.equal(choose(compact),false,'a four-column price cannot establish its own period');
+  assert.equal(choose([primary, ...compact]),false,'two-period layout cannot certify a short alternative');
+  assert.equal(choose([short, alternatives[0]]),false,'do not blend layouts for the same game');
+  assert.equal(choose([{...short,marketLocked:true}, ...compact]),false);
+  const shifted = structuredClone(short);
+  shifted.cells[5].pair = ['大','0.970','小','0.910'];
+  assert.equal(choose([shifted,...compact]),false,'no odd/even anchor');
+  const otherSide = structuredClone(compact[0]);
+  otherSide.cells[1].pair[1] = '曼城';
+  assert.equal(choose([short, otherSide]),false,'different opponent');
+  const anotherPrice = structuredClone(compact[0]);
+  anotherPrice.cells[2].pair[2] = '0.870';
+  assert.equal(choose([short, compact[0], anotherPrice]),false,'conflicting prices');
+  assert.equal(globalThis.Tai888SoccerTableNormalizer.normalizeCreditTables([shortTable], 'UCL'),null);
+
   const pad = value => ' \t' + value + '\u00a0\n';
   const padded = {
     sectionTitle: pad(sectionTitle), headers: headers.map(pad),
