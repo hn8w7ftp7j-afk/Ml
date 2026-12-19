@@ -13,7 +13,7 @@ async function captureReaderPass(scope,state){
   const result=await runSoccerReaderContinuationPass(scope,state);
   console.info('SOCCER_READER_CONTINUATION_PASS',JSON.stringify({runId:getWorkflowMetadata().workflowRunId,league:result.league,date:result.date,status:result.status,
     stopped:result.stopped,delayMs:result.delayMs,checked:result.summary?.checked??0,captured:result.summary?.captured??0,refreshed:result.summary?.refreshed??0,
-    duplicate:result.summary?.duplicate??0,refreshSkipped:result.summary?.refreshSkipped||{},
+    duplicate:result.summary?.duplicate??0,refreshSkipped:result.summary?.refreshSkipped||{},refreshReads:result.summary?.refreshReads,
     reason:result.summary?.continuation?.reason??null,nextDueAt:result.summary?.continuation?.nextDueAt??null}));
   return result;
 }
