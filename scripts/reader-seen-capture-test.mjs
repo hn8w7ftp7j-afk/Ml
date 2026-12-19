@@ -231,6 +231,8 @@ try {
   const routeReceipt = await routeSaved.json(); assert.equal(routeReceipt.captureId, source.captureId); assert.equal(routeReceipt.durable, true);
   assert.equal(routeSaved.headers.get('Cache-Control'), 'no-store');
   assert.equal(routeSaved.headers.get('Access-Control-Allow-Origin'), `chrome-extension://${'a'.repeat(32)}`);
+  const routeDetail = await route.GET(request('GET', undefined, {}, `?captureId=${source.captureId}`));
+  assert.equal(routeDetail.status, 200); assert.deepEqual((await routeDetail.json()).capture.evidence, source.evidence);
   const beforeReadAuth=calls;
   assert.equal((await route.GET(request('GET', undefined, { cookie: '' }))).status, 401, 'Reader bearer token never authorizes archive reads');
   assert.equal(calls,beforeReadAuth,'unauthenticated reads never initialize storage');
@@ -244,6 +246,47 @@ try {
     assert.equal(Object.hasOwn(body, 'captureId'), false); assert.equal(Object.hasOwn(body, 'leagues'), false);
     assert.equal(JSON.stringify(body).includes('private database'), false);
   }
+  // Measure serialized PostgreSQL result rows, not billed production bytes.
+  const large = wrap(fixture().evidence);
+  large.evidence.tables[0].rows = Array.from({ length: 9 }, () => ({ cells: [cell(['大 3+50 0.95 '.repeat(4500)])] }));
+  const results = [];
+  let transform = rows => rows;
+  const measuredSql = (parts, ...values) => {
+    const statement = sql(parts, ...values);
+    if (!statement.query.startsWith('SELECT capture_id,')) return statement;
+    return Promise.resolve(statement).then(rows => { results.push(rows); return transform(rows); });
+  };
+  measuredSql.transaction = sql.transaction;
+  const saveLarge = () => save(large, { sql: measuredSql });
+  const receipt = await saveLarge();
+  assert.deepEqual(await saveLarge(), receipt);
+  const fullRows = (await db.query('SELECT * FROM sports_reader_seen_captures_v1 WHERE capture_id=$1', [receipt.captureId])).rows;
+  const { evidence_json, ...metadata } = fullRows[0];
+  assert.equal(evidence_json, canonicalReaderSeenCapture(large.evidence));
+  assert.equal(results.length, 2);
+  for (const rows of results) assert.deepEqual(rows, [{ ...metadata, evidence_matches: true }], 'insert and retry return only verified metadata');
+  const bytes = rows => Buffer.byteLength(JSON.stringify(rows));
+  assert.ok(bytes(fullRows) > 550_000 && bytes(results[0]) < 1024);
+  console.log(`Raw receipt fixture, serialized result bytes: ${bytes(fullRows)} -> ${bytes(results[0])}`);
+  assert.deepEqual((await listReaderSeenCaptures({ captureId: receipt.captureId }, { sql })).capture.evidence, large.evidence);
+  for (const invalid of [[], [metadata], [{ ...metadata, evidence_matches: 'true' }],
+    [{ ...metadata, evidence_matches: true, row_count: 0 }], [{ ...metadata, evidence_matches: true, evidence_hash: '0'.repeat(64) }]]) {
+    transform = () => invalid;
+    await assert.rejects(saveLarge, /READBACK_FAILED/);
+  }
+  // Corrupt only the persisted text on its way into PostgreSQL, leaving the
+  // claimed hash, ID and metadata intact. Even JSON-equivalent bytes must fail.
+  const altered = wrap(fixture().evidence);
+  altered.evidence.pageLeagueLabel = 'NBA 存檔驗證';
+  const body = build(altered).evidenceJson;
+  const alteredSql = (parts, ...values) => sql(parts, ...values.map(value =>
+    parts[0].startsWith('INSERT') && value === body ? ` ${value}` : value));
+  alteredSql.transaction = sql.transaction;
+  await assert.rejects(() => save(altered, { sql: alteredSql }), /READBACK_FAILED/);
+  unavailable = false;
+  const retry = await post(altered);
+  assert.equal(retry.status, 503); assert.equal((await retry.json()).code, 'READER_SEEN_CAPTURE_READBACK_FAILED');
+  await assert.rejects(() => listReaderSeenCaptures({ captureId: build(altered).captureId }, { sql }), /READBACK_FAILED/);
   console.log('PASS raw seen-capture PostgreSQL+route tests: exact unparsed/conflicting/locked evidence, stable Chrome-key canonicalization, eight-league isolation, immutable idempotent readback, truthful chunk groups, privacy/size quarantine, paired-write/site-read auth, no live/model writes; Production NOT VERIFIED');
 } finally {
   for (const key of envNames) if (before[key] === undefined) delete process.env[key]; else process.env[key] = before[key];
