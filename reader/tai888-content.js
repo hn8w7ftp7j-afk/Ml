@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.78';
+  const READER_VERSION = '2.1.79';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -98,6 +98,13 @@
   // A capture request must not make a frozen page look newly active.
   const activityByLeague = Object.fromEntries((globalThis.Tai888LeagueRegistry?.ids || []).map(league => [league, 0]));
   const fingerprintByLeague = {};
+  // Use browser time for the original navigation, never the time this script
+  // was injected (e.g. recovery of a long-open suspended tab).
+  const loadedAt = Math.floor(Number(globalThis.performance?.timeOrigin) || 0);
+  const nbaPaintedChanges = new WeakMap();
+  let nbaSourceAt = loadedAt > 0 && loadedAt <= Date.now() ? loadedAt : 0;
+  let nbaSourceKind = nbaSourceAt ? 'DOCUMENT_LOAD' : null;
+  let nbaPreviousQuotes;
   let sectionDiagnostics = [];
   let soccerLayouts = [];
   let frameEvidence = null;
@@ -216,7 +223,7 @@
       const range = owner.createRange();
       range.selectNodeContents(node);
       const rectangles = [...range.getClientRects()].filter(rectangle => rectangle.width > 0 && rectangle.height > 0);
-      if (checkRect && rectangles.some(rectangle => !checkRect(rectangle, node.parentElement))) return [];
+      if (checkRect && rectangles.some(rectangle => !checkRect(rectangle, node.parentElement, node))) return [];
       if (!rectangles.length) continue;
       for (const rectangle of rectangles.slice(0, 4)) {
         fragments.push({ text: value, top: rectangle.top, left: rectangle.left });
@@ -282,16 +289,14 @@
   // A display:contents cell has no box, even when its children paint the
   // entire price. Do not generally relax visible(): hidden measurement rows
   // and zero-height/clipped controls are not evidence of an available market.
-  function nbaPaintedHalf(row, cells) {
+  function nbaPaintedMarkets(row, cells, nbaEvidence) {
     const count = row.children?.length;
-    if (count !== 8 && count !== 9) return null;
+    if (![6, 7, 8, 9].includes(count)) return null;
     const boxed = cells.length === count;
-    if (!boxed && cells.length !== count - 2) return null;
-    const all = [...row.children], half = all.slice(-3, -1);
-    if (!boxed && (!half.every(cell => cell.tagName === cells[4].tagName && getComputedStyle(cell).display === 'contents')
-      || all.filter(cell => !half.includes(cell)).some((cell, i) => cell !== cells[i]))) return null;
-    if (row.closest?.('form,[contenteditable="true"]') || row.querySelector?.('form,input,textarea,select,[contenteditable="true"]')
-      || (!boxed && hasExplicitMarketLock(row))) return null;
+    if (!boxed && (count < 8 || cells.length !== count - 2)) return null;
+    const all = [...row.children], half = count >= 8 ? all.slice(-3, -1) : [];
+    if (!boxed && all.filter(cell => !half.includes(cell)).some((cell, i) => cell !== cells[i])) return null;
+    if (row.closest?.('form,[contenteditable="true"]') || row.querySelector?.('form,input,textarea,select,[contenteditable="true"]')) return null;
     const label = cell => textRows(cell).map(line => line.text).join(' ');
     const oddEven = /^(?:單 \d\.\d{3} 雙|雙 \d\.\d{3} 單) \d\.\d{3}$/;
     if (!/^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(cells[0])) || !oddEven.test(label(cells[4])) || !oddEven.test(label(cells.at(-1)))
@@ -338,25 +343,57 @@
       }
       return true;
     };
-    if (boxed) {
-      // The ordinary cells already have column positions. Blank only a
-      // non-painted half quote, retaining its slot and the other prices.
-      const blank = new Set(half.filter(cell => !textRows(cell, { checkRect: painted }).length));
-      return blank.size ? { all, boxes, blank } : null;
+    // Only a visible quote text mutation or its newly inserted subtree is
+    // evidence. A timer elsewhere in the same row or a new sibling is not.
+    const changedNodes = [];
+    function quoteRows(cell, inColumn) {
+      const changed = [];
+      const rows = textRows(cell, { checkRect: (rect, parent, node) => {
+        if ((inColumn && !inColumn(rect)) || !painted(rect, parent)) return false;
+        if (nbaEvidence && /\d/.test(node.nodeValue)) {
+          if (nbaEvidence.targets) {
+            for (let current = node; current; current = current.parentElement) {
+              if (nbaEvidence.targets.has(current)) { changed.push(node); break; }
+            }
+          } else if (nbaPaintedChanges.has(node)) {
+            changed.push(node);
+          }
+        }
+        return true;
+      } });
+      if (rows.length) changedNodes.push(...changed);
+      return rows;
     }
+    function confirmChanges() {
+      // A node has to be painted both at mutation time and at the live read.
+      // An invisible backup price subsequently unhidden by CSS cannot renew it.
+      for (const node of changedNodes) {
+        if (nbaEvidence.targets) nbaPaintedChanges.set(node, nbaEvidence.at);
+        else nbaEvidence.at = Math.max(nbaEvidence.at, nbaPaintedChanges.get(node));
+      }
+      changedNodes.length = 0;
+    }
+    // Preserve each boxed slot so losing one quote cannot shift any other
+    // market. Even when boxless halves are rejected, check the full game.
+    const blank = new Set([...all.slice(2, 4), ...(boxed ? half : [])].filter(cell => !quoteRows(cell).length));
+    confirmChanges();
+    const ordinary = blank.size ? { all: cells, boxes: new Map(), blank } : null;
+    if (boxed || !half.every(cell => cell.tagName === cells[4].tagName && getComputedStyle(cell).display === 'contents')
+      || hasExplicitMarketLock(row)) return ordinary;
     for (const [i, cell] of half.entries()) {
       const span = header[6 + i].getBoundingClientRect();
-      const rows = textRows(cell, { checkRect: (rect, parent) => rect.left >= span.left && rect.left + rect.width <= span.right
-        && rect.top >= rowBox.top && rect.top + rect.height <= rowBox.bottom && painted(rect, parent) });
-      if (rows.length !== 2 || rows.some((line, index) => Math.abs(line.top - teamRows[index].top) > 6)) return null;
+      const rows = quoteRows(cell, rect => rect.left >= span.left && rect.left + rect.width <= span.right
+        && rect.top >= rowBox.top && rect.top + rect.height <= rowBox.bottom);
+      if (rows.length !== 2 || rows.some((line, index) => Math.abs(line.top - teamRows[index].top) > 6)) return ordinary;
       // Exclude the two adjacent non-markets. The existing parser alone
       // decides quote grammar, direction, waters and line validity.
       const value = rows.map(line => line.text).join(' ');
       if (oddEven.test(value) || /^\d\.\d{3} \d\.\d{3}$/.test(value)
-        || (i === 1 && !(value.includes('大') && value.includes('小')))) return null;
+        || (i === 1 && !(value.includes('大') && value.includes('小')))) return ordinary;
       boxes.set(cell, { left: span.left, right: span.right, top: rowBox.top, bottom: rowBox.bottom });
     }
-    return { all, boxes };
+    confirmChanges();
+    return { all, boxes, blank };
   }
 
   // A divider is one rendered label even when the SPA mixes inline elements
@@ -491,7 +528,7 @@
     }
   }
 
-  function rowRecord(element, order, { preserveSoccerCells = false } = {}) {
+  function rowRecord(element, order, { preserveSoccerCells = false, nbaEvidence } = {}) {
     if (!visible(element)) return null;
     const divider = scopedSoccerDivider(element);
     if (divider === null) return null;
@@ -500,13 +537,13 @@
       const cell = { text: divider, lines: [divider], rows: [{ text: divider, top, left }], top, bottom, left, right };
       return { order, text: divider, cells: [cell], top, bottom, left, right, tag: element.tagName };
     }
-    const source = rowCellElements(element), half = nbaPaintedHalf(element, source);
-    let cells = (half?.all || source).flatMap(cell => {
-      if (half?.blank?.has(cell)) {
+    const source = rowCellElements(element), markets = nbaPaintedMarkets(element, source, nbaEvidence);
+    let cells = (markets?.all || source).flatMap(cell => {
+      if (markets?.blank?.has(cell)) {
         const { left, right, top, bottom } = cell.getBoundingClientRect();
         return [{ left, right, top, bottom, text: '', lines: [], rows: [] }];
       }
-      const value = cellRecord(cell, half?.boxes.get(cell));
+      const value = cellRecord(cell, markets?.boxes.get(cell));
       return value.text && value.right > value.left ? [value] : [];
     });
     let text = clean(cells.map(cell => cell.text).join(' '));
@@ -614,6 +651,7 @@
 
   function collectRecords(dom) {
     const elements = collectCandidateElements(dom);
+    const nbaEvidence = { at: 0 };
     const records = [];
     const seen = new Set();
     // Reuse painted cells by node, never by text or position. A generic
@@ -625,7 +663,7 @@
       return soccerRows.get(element);
     }
     for (const element of elements) {
-      const record = rowRecord(element, records.length);
+      const record = rowRecord(element, records.length, { nbaEvidence });
       if (!record) continue;
       soccerRows.set(element, { ...record, order: 0 });
       const signature = `${Math.round(record.top)}|${Math.round(record.left)}|${record.text}`;
@@ -634,14 +672,14 @@
       records.push({ ...record, order: records.length });
     }
 
-    return { elements, records, soccerRow };
+    return { elements, records, soccerRow, nbaEvidence };
   }
 
   // The archive source has its own unfiltered record pass. A malformed price,
   // unknown team, duplicate row or missing date must survive the live parser's
   // row policy and normalization. Only explicitly observed sports column spans
   // and league headings admit DIV continuations; forms/body text are excluded.
-  function collectSeenRecords(elements = []) {
+  function collectSeenRecords(elements = [], nbaEvidence) {
     const adapter = globalThis.Tai888SeenEvidence;
     if (!adapter) return [];
     const roots = [document], queued = [document], seenRoots = new Set(roots);
@@ -665,8 +703,8 @@
       let cells = [...element.children].filter(cell => visible(cell) && (/^(TD|TH)$/i.test(cell.tagName)
         || /^(cell|columnheader|rowheader)$/i.test(cell.getAttribute?.('role') || '')));
       if (!cells.length) cells = rowCellElements(element);
-      const half = nbaPaintedHalf(element, cells);
-      if (half) cells = half.all;
+      const markets = nbaPaintedMarkets(element, cells, nbaEvidence);
+      if (markets) cells = markets.all;
       const box = element.getBoundingClientRect();
       if (!cells.length) {
         const text = clean(paintedDividerText(element));
@@ -674,8 +712,8 @@
         return { text, cells: [{ pair: [text], left: box.left, right: box.right }], top: box.top, left: box.left, right: box.right };
       }
       const values = cells.map(cell => {
-        const cellBox = half?.boxes.get(cell) || cell.getBoundingClientRect();
-        const excluded = half?.blank?.has(cell) || /^(FORM|INPUT|TEXTAREA|SELECT)$/i.test(cell.tagName)
+        const cellBox = markets?.boxes.get(cell) || cell.getBoundingClientRect();
+        const excluded = markets?.blank?.has(cell) || /^(FORM|INPUT|TEXTAREA|SELECT)$/i.test(cell.tagName)
           || Boolean(cell.querySelector?.('form,input,textarea,select,[contenteditable="true"]'));
         const fragments = excluded ? [] : textRows(cell, { fragmentsOnly: true, limit: Number.POSITIVE_INFINITY, preserveText: true });
         return { pair: fragments.map(fragment => fragment.text), left: cellBox.left, right: cellBox.right };
@@ -717,13 +755,13 @@
     return records;
   }
 
-  function captureSeenMutation(reason = 'MUTATION', dom = captureDom()) {
+  function captureSeenMutation(reason = 'MUTATION', dom = captureDom(), nbaEvidence) {
     dividerLabels = new WeakMap();
     cardBoundaries = new WeakMap();
     if (!globalThis.Tai888SeenEvidence) return;
     try {
       seenCaptureReason = reason;
-      const observed = publishSeenRecords(collectSeenRecords(), reason);
+      const observed = publishSeenRecords(collectSeenRecords([], nbaEvidence), reason);
       for (const league of ['NHL', 'EPL', 'UCL']) publishSeenSections(collectSeenCardSections(league, dom), league);
       return observed;
     }
@@ -759,6 +797,21 @@
       const rows=(table.rows || []).map(row => (row.cells || []).map(cell => Array.isArray(cell?.pair) ? cell.pair : cell?.lines || []));
       return soccer?{sectionTitle:table.sectionTitle||null,headers:table.headers||[],periodEvidenceTruncated:table.periodEvidenceTruncated===true,rows}:rows;
     }));
+  }
+
+  function nbaSourceEvidence(normalized, changedAt) {
+    if (normalized.tables.length) {
+      const quotes = JSON.stringify(normalized.tables.flatMap(table => table.rows.map(row =>
+        [row.awayCode, row.homeCode, ...[2, 3, 6, 7].map(i => row.cells[i]?.pair)])));
+      // A scan can expose a different quote by switching CSS visibility.
+      // Only a confirmed quote mutation can advance the document clock.
+      if (changedAt > nbaSourceAt) {
+        nbaSourceAt = changedAt;
+        nbaSourceKind = nbaPreviousQuotes && nbaPreviousQuotes !== quotes ? 'NBA_MARKET_CHANGE' : 'NBA_QUOTE_RENDER';
+      }
+      nbaPreviousQuotes = quotes;
+    }
+    return { nbaSourceUpdatedAt: nbaSourceAt ? new Date(nbaSourceAt).toISOString() : null, nbaSourceUpdateKind: nbaSourceKind };
   }
 
   function captureNhlCards(dom) {
@@ -903,7 +956,7 @@
     const dom = captureDom();
     const currentObservations = captureSeenMutation(captureReason, dom);
     if (!liveNormalizerAvailable) return [];
-    const { elements, records, soccerRow } = collectRecords(dom);
+    const { elements, records, soccerRow, nbaEvidence } = collectRecords(dom);
     const nhlCards = captureNhlCards(dom);
     const soccerTableRecords = collectSoccerTableRecords(elements, soccerRow);
     const soccerGeometryRecords = collectSoccerGeometryRecords(elements, soccerRow, dom);
@@ -958,15 +1011,21 @@
         : normalizer.normalizeRowRecords(records, { expectedLeague: league });
       if (!normalized.tables.length && !normalized.diagnostics?.sawLeagueMarker) continue;
       const fingerprint = stableMarketFingerprint(normalized, { soccer: ['EPL','UCL'].includes(league) });
-      if (updateActivity && fingerprint && fingerprint !== fingerprintByLeague[league]) {
-        fingerprintByLeague[league] = fingerprint;
-        activityByLeague[league] = Date.now();
+      const nbaSource = league === 'NBA' ? nbaSourceEvidence(normalized, nbaEvidence.at) : null;
+      if (nbaSource) {
+        if (updateActivity) fingerprintByLeague[league] = fingerprint;
+        activityByLeague[league] = nbaSourceAt;
+      } else {
+        if (updateActivity && fingerprint && fingerprint !== fingerprintByLeague[league]) {
+          fingerprintByLeague[league] = fingerprint;
+          activityByLeague[league] = Date.now();
+        }
+        if (fingerprint && verifiedRefreshAt > 0) {
+          activityByLeague[league] = Math.max(activityByLeague[league] || 0, verifiedRefreshAt);
+        }
+        if (!activityByLeague[league]) activityByLeague[league] = Date.now();
       }
-      if (fingerprint && verifiedRefreshAt > 0) {
-        activityByLeague[league] = Math.max(activityByLeague[league] || 0, verifiedRefreshAt);
-      }
-      const activityAt = activityByLeague[league] || Date.now();
-      if (!activityByLeague[league]) activityByLeague[league] = activityAt;
+      const activityAt = activityByLeague[league];
       captures.push({
         version: 'TAI888-DOM-CAPTURE-v2.2.0',
         league,
@@ -975,7 +1034,8 @@
         pageUrl: currentTai888PageUrl() || (['EPL','UCL'].includes(league) ? inheritedSoccerUrl() : ''),
         observedAt: new Date().toISOString(),
         frameUrl: currentTai888PageUrl(),
-        activityAt: new Date(activityAt).toISOString(),
+        ...nbaSource,
+        activityAt: activityAt ? new Date(activityAt).toISOString() : null,
         marketHash: fingerprint,
         tables: normalized.tables,
         diagnostics: {
@@ -986,9 +1046,12 @@
           league,
           frameHost: location.hostname,
           sourceHost: tai888SourceHost(),
-          lastMutationAt: new Date(activityAt).toISOString(),
-          activityAt: new Date(activityAt).toISOString(),
-          mutationAgeSeconds: Math.max(0, Math.floor((Date.now() - activityAt) / 1000)),
+          ...nbaSource,
+          ...(activityAt ? {
+            lastMutationAt: new Date(activityAt).toISOString(),
+            activityAt: new Date(activityAt).toISOString(),
+            mutationAgeSeconds: Math.max(0, Math.floor((Date.now() - activityAt) / 1000)),
+          } : { lastMutationAt: null, activityAt: null, mutationAgeSeconds: null }),
         },
       });
     }
@@ -1078,9 +1141,16 @@
   let mutationTimer = null;
   let pendingMutations = [];
   function handleMutations(mutations) {
+    // Record the real event time before persistence or debounce. Use weak
+    // keys so detached nodes and their text are never retained by this map.
+    const nbaEvidence = { at: Date.now(), targets: new WeakSet() };
+    for (const mutation of mutations) {
+      if (mutation.type === 'characterData') nbaEvidence.targets.add(mutation.target);
+      if (mutation.type === 'childList') for (const node of mutation.addedNodes || []) nbaEvidence.targets.add(node);
+    }
     // Persist this observed state now. The existing live-analysis debounce can
     // rescan later without erasing a transient/invalid/conflicting quote here.
-    captureSeenMutation();
+    captureSeenMutation('MUTATION', captureDom(), nbaEvidence);
     if (!liveNormalizerAvailable) return;
     pendingMutations.push(...mutations);
     clearTimeout(mutationTimer);
@@ -1093,10 +1163,13 @@
         ? Date.now()
         : 0;
       const before = { ...fingerprintByLeague };
+      const beforeNba = nbaSourceAt;
       const captures = captureAll({ verifiedBoardRefreshAt, captureReason: 'MUTATION' });
       const activeLeagues = captures
         .map(item => item.league)
-        .filter(league => verifiedBoardRefreshAt > 0 || before[league] !== fingerprintByLeague[league]);
+        .filter(league => league === 'NBA'
+          ? nbaSourceAt > beforeNba || before[league] !== fingerprintByLeague[league]
+          : verifiedBoardRefreshAt > 0 || before[league] !== fingerprintByLeague[league]);
       if (activeLeagues.length) notifyBackground({ type: 'TAI888_BOARD_MUTATED', leagues: activeLeagues });
     }, 2500);
   }

@@ -20,7 +20,7 @@ const complete={marketLocked:false,cells:[cell(['11-08','09:05']),cell(['WSH-巫
 const clone=x=>structuredClone(x);
 const subset=keep=>{const row=clone(complete);for(const index of marketIndexes)if(!keep.includes(index))row.cells[index]=cell([]);return row;};
 const capture=rows=>({version:'TAI888-DOM-CAPTURE-v2.2.0',league:'NBA',sourceHost:'tai888.in',
-  pageUrl:'https://tai888.in/newapp/#/BS',observedAt:now.toISOString(),tables:[{headers,rows}],
+  pageUrl:'https://tai888.in/newapp/#/BS',observedAt:now.toISOString(), nbaSourceUpdatedAt: now.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD',tables:[{headers,rows}],
   diagnostics:{gameCount:rows.length,expectedGameCount:1,lastMutationAt:now.toISOString()}});
 const candidate=c=>({tabId:1,frameId:0,capture:c,parsed:parseTai888Capture(c,now)});
 const expected=parseTai888Capture(capture([complete]),now).games[0];
@@ -99,7 +99,7 @@ sql.transaction=queries=>db.transaction(async tx=>{const output=[];for(const q o
 try{
   for(const c of sources){
     const parsed=parseTai888Capture(c,now), payload={...parsed,readerVersion:version,deviceId,
-      pageActivityAt:now.toISOString(),expectedGameCount:1,detectedGameCount:1};
+      pageActivityAt:now.toISOString(), nbaSourceUpdatedAt: now.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD',expectedGameCount:1,detectedGameCount:1};
     payload.payloadHash=createHash('sha256').update(canonicalReaderPayload(payload)).digest('hex');
     const snapshot=normalizeNbaReaderPayload(payload,{now:+now,deviceId,headerVersion:version});
     assert.equal(snapshot.marketCount,4,'all original four markets survive independent server reparse');

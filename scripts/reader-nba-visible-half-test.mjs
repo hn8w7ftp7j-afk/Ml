@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { parseTai888Capture } from '../reader/parser.js';
+import { assessBoardCandidate } from '../reader/board-selector.js';
 import { desktopDocument, RenderedElement, manifest } from './helpers/soccer-reader-dom-fixture.mjs';
 
 const at = Date.parse('2026-12-14T19:39:26Z');
+let clock = at;
 class Clock extends Date {
-  constructor(...args) { super(...(args.length ? args : [at])); }
-  static now() { return at; }
+  constructor(...args) { super(...(args.length ? args : [clock])); }
+  static now() { return clock; }
 }
 const headers = ['時間', '主客隊伍', '讓球', '大小盤', '單雙', '獨贏', '上半讓球', '上半大小', '上半單雙'];
 const wideHeaders = ['時 間', '主客 隊伍', '全場 讓分', '全場 大小', '單 雙', '獨 贏', '上 半 場 讓 分', '上半 場 大小', '上半 場 單雙'];
@@ -18,9 +20,25 @@ const columns = [
 ];
 const modules = manifest.content_scripts[0].js.map(name => new vm.Script(fs.readFileSync('reader/' + name, 'utf8'), { filename: name }));
 
-function capture(mode, moneyline = true, { boxed = false, plain = false } = {}) {
+function capture(mode, moneyline = true, { boxed = false, plain = false, full = false, timeOrigin = at } = {}) {
   // Reuse the DOM/Range harness only. Every original row is replaced.
+  clock = at;
   const { document } = desktopDocument('EPL');
+  // The shared fixture walks every fragment. Respect the actual filter here
+  // and keep text node identity stable for characterData mutations.
+  const originalWalker = document.createTreeWalker.bind(document), nodes = new WeakMap();
+  document.createTreeWalker = (element, mask, filter) => {
+    const walk = originalWalker(element);
+    return { currentNode: null, nextNode() {
+      while (walk.nextNode()) {
+        const node = walk.currentNode;
+        if (!nodes.has(node.fragment)) nodes.set(node.fragment, node);
+        const current = Object.assign(nodes.get(node.fragment), node);
+        if (filter.acceptNode(current) === 1) { this.currentNode = current; return true; }
+      }
+      return false;
+    } };
+  };
   document.location.hash = '#/BS';
   const root = document.documentElement, table = document.body.children[0];
   table.children = [];
@@ -28,6 +46,7 @@ function capture(mode, moneyline = true, { boxed = false, plain = false } = {}) 
     const row = table.append(new RenderedElement(plain ? 'DIV' : 'TR', { left: 0, top, height: 52, width: 1440 }));
     for (const [i, lines] of values.entries()) {
       const half = event && (i === 6 || i === 7);
+      const tested = full ? event && (i === 2 || i === 3) : half;
       if ((event && i === 5 && !moneyline) || (half && mode === 'absent')) continue;
       const left = i * 160;
       const cell = row.append(new RenderedElement(plain ? 'DIV' : top === 100 ? 'TH' : 'TD', { left, top, height: 52, width: 160 }));
@@ -43,13 +62,13 @@ function capture(mode, moneyline = true, { boxed = false, plain = false } = {}) 
           const x = left + 2 + k * 48 + (half && mode === 'wrong-column' ? 160 : 0);
           const y = top + j * (event && i === 1 ? 10 : 20) + (half && mode === 'wrong-team' ? 10 : 0);
           const child = cell.append(new RenderedElement('SPAN', { left: x, top: y, width: 40, height: 10, fragments: [{ text, left: x, top: y }] }));
-          if (half && mode === 'hidden-child') child.visibility = 'hidden';
-          if (half && mode === 'transparent-child') child.opacity = '0';
-          if (half && mode === 'clipped') child.clipPath = 'inset(100%)';
-          if (half && mode === 'transparent-color') child.color = 'rgba(0, 0, 0, 0)';
-          if (event && (i === 6 && mode === 'spread-hidden' || i === 7 && mode === 'total-hidden')) child.color = 'transparent';
-          if (half && mode === 'transparent-fill') child.webkitTextFillColor = 'color(srgb 0 0 0 / 0)';
-          if (half && mode.startsWith('overflow-')) {
+          if (tested && mode === 'hidden-child') child.visibility = 'hidden';
+          if (tested && mode === 'transparent-child') child.opacity = '0';
+          if (tested && mode === 'clipped') child.clipPath = 'inset(100%)';
+          if (tested && mode === 'transparent-color') child.color = 'rgba(0, 0, 0, 0)';
+          if (tested && (i % 2 === 0 && mode === 'spread-hidden' || i % 2 === 1 && mode === 'total-hidden')) child.color = 'transparent';
+          if (tested && mode === 'transparent-fill') child.webkitTextFillColor = 'color(srgb 0 0 0 / 0)';
+          if (tested && mode.startsWith('overflow-')) {
             child.overflowX = 'hidden'; child.overflowY = 'clip';
             if (mode === 'overflow-zero') child.width = 0;
             if (mode === 'overflow-cropped') child.height = 5;
@@ -63,6 +82,10 @@ function capture(mode, moneyline = true, { boxed = false, plain = false } = {}) 
   addRow(160, [[mode === 'baseball' ? '聯盟：MLB 美國職棒(1)' : '聯盟：NBA 美國職業籃球(1)']]);
   if (mode === 'period') addRow(220, [['第一節']]);
   const values = structuredClone(columns);
+  if (full) {
+    values[2] = ['7-75 0.950', '0.950'];
+    values[3] = ['235+50 大 0.940', '小 0.940'];
+  }
   if (mode === 'prices') values[6] = columns[5];
   if (mode === 'parity') values[7] = columns[8];
   if (mode === 'away') values[6] = ['2-50 0.940', '0.940'];
@@ -70,28 +93,38 @@ function capture(mode, moneyline = true, { boxed = false, plain = false } = {}) 
   for (const node of [root, ...root.descendants()]) node.ownerDocument = document;
 
   const messages = [];
-  let handler, response;
+  let handler, response, observer, debounce;
+  const resources = [];
   const context = vm.createContext({
     document, location: document.location, Element: RenderedElement, Date: Clock, URL,
     NodeFilter: { SHOW_TEXT: 4, FILTER_REJECT: 2, FILTER_ACCEPT: 1 },
     Node: { ELEMENT_NODE: 1, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
     getComputedStyle: el => ({ display: el.display || 'block', visibility: el.visibility || 'visible', opacity: el.opacity || '1',
       color: el.color || 'rgb(0, 0, 0)', webkitTextFillColor: el.webkitTextFillColor, clipPath: el.clipPath, overflowX: el.overflowX, overflowY: el.overflowY }),
-    performance: { timeOrigin: at, now: () => 0, getEntriesByType: () => [] },
-    MutationObserver: class { observe() {} disconnect() {} },
+    performance: { timeOrigin, now: () => clock - timeOrigin, getEntriesByType: () => resources },
+    MutationObserver: class { constructor(fn) { observer = fn; } observe() {} disconnect() {} },
     chrome: { runtime: { id: 'fixture', sendMessage: async message => { messages.push(message); return {}; },
       onMessage: { addListener(fn) { handler = fn; } } } },
-    addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {},
+    addEventListener() {}, setInterval() {}, setTimeout(fn) { debounce = fn; }, clearTimeout() { debounce = null; },
   });
   for (const script of modules) script.runInContext(context);
-  handler({ type: 'TAI888_CAPTURE_BASEBALL_TABLE' }, {}, result => { response = result; });
-  assert.equal(response.ok, true);
   const league = mode === 'baseball' ? 'MLB' : 'NBA';
+  function scan() {
+    handler({ type: 'TAI888_CAPTURE_BASEBALL_TABLE' }, {}, result => { response = result; });
+    assert.equal(response.ok, true);
+    return response.capture.captures.find(item => item.league === league);
+  }
+  function mutate(mutation) {
+    observer([mutation]);
+    clock += 2500;
+    debounce();
+    return scan();
+  }
+  const live = scan();
   const raw = messages.find(m => m.evidence?.league === league)?.evidence;
   const cells = raw.tables.flatMap(t => t.rows).find(row => row.cells[0]?.pair[0] === '12-15').cells;
-  const live = response.capture.captures.find(item => item.league === league);
   const game = live && parseTai888Capture(live, new Date(at)).games[0];
-  return { cells, game };
+  return { cells, game, scan, mutate, resources, live, nodes, table };
 }
 
 for (const moneyline of [true, false]) {
@@ -100,6 +133,19 @@ for (const moneyline of [true, false]) {
     assert.equal(cells.length, moneyline ? 9 : 8);
     assert.equal(game.firstHalfRunline.line, '2-50');
     assert.equal(game.firstHalfTotal.line, '113平');
+    for (const mode of ['clipped', 'transparent-color', 'transparent-fill', 'overflow-zero', 'overflow-cropped',
+      'hidden-child', 'transparent-child', 'overflow-fit', 'spread-hidden', 'total-hidden']) {
+      const { game, cells } = capture(mode, moneyline, { boxed, full: true });
+      const spread = mode === 'total-hidden' || mode === 'overflow-fit';
+      const total = mode === 'spread-hidden' || mode === 'overflow-fit';
+      assert.equal(cells.length, moneyline ? 9 : 8);
+      assert.equal(cells[2].pair.length, spread ? 3 : 0, mode);
+      assert.equal(cells[3].pair.length, total ? 5 : 0, mode);
+      assert.equal(game.fullRunline?.line, spread ? '7-75' : undefined, mode);
+      assert.equal(game.fullTotal?.line, total ? '235+50' : undefined, mode);
+      assert.equal(game.firstHalfRunline.line, '2-50', mode);
+      assert.equal(game.firstHalfTotal.line, '113平', mode);
+    }
   }
   for (const mode of ['clipped', 'transparent-color', 'transparent-fill', 'overflow-zero', 'overflow-cropped',
     'overflow-fit', 'spread-hidden', 'total-hidden']) {
@@ -142,4 +188,60 @@ for (const moneyline of [true, false]) {
     }
   }
 }
-console.log('NBA painted half-market DOM capture and archive regression passed');
+function assertSource(live, timestamp, kind) {
+  const iso = timestamp ? new Date(timestamp).toISOString() : null;
+  for (const record of [live, live.diagnostics]) {
+    assert.equal(record.nbaSourceUpdatedAt, iso);
+    assert.equal(record.nbaSourceUpdateKind, kind);
+    assert.equal(record.activityAt, iso);
+  }
+  assert.equal(live.diagnostics.lastMutationAt, iso);
+  assert.equal(live.observedAt, new Date(clock).toISOString());
+  const parsed = parseTai888Capture(live, new Date(clock));
+  const assessment = assessBoardCandidate({ capture: live, parsed, tabId: 1, frameId: 0 }, clock);
+  const reason = !timestamp ? 'missing-nba-source-update' : clock - timestamp > 180000 ? 'stale-nba-source-update' : null;
+  assert.deepEqual(assessment.issues, reason ? [reason] : []);
+  assert.equal(assessment.ok, !reason);
+}
+for (const boxed of [true, false]) {
+  const timeOrigin = at - 7200000;
+  const { scan, mutate, resources, table, live, nodes } = capture('contents', true, { full: true, boxed, timeOrigin });
+  assertSource(live, timeOrigin, 'DOCUMENT_LOAD');
+  clock += 20000;
+  resources.push({ name: 'https://tai888.in/account', initiatorType: 'xmlhttprequest', responseEnd: clock - timeOrigin });
+  assertSource(scan(), timeOrigin, 'DOCUMENT_LOAD');
+  const row = table.children.at(-1);
+  const timer = new RenderedElement('SPAN', { fragments: [{ text: '每60秒更新' }] });
+  assertSource(mutate({ type: 'childList', target: table, addedNodes: [timer] }), timeOrigin, 'DOCUMENT_LOAD');
+  // A scan after changing visibility can see a different group of prices.
+  // It cannot prove the source has refreshed.
+  const total = row.children[3].children[0];
+  total.color = 'transparent';
+  assertSource(mutate({ type: 'childList', target: row.children[3], addedNodes: [total] }), timeOrigin, 'DOCUMENT_LOAD');
+  total.color = '';
+  // A hidden change followed by CSS unhide is still not a painted refresh.
+  assertSource(scan(), timeOrigin, 'DOCUMENT_LOAD');
+  const newQuoteAt = clock;
+  const fragment = total.fragments[0];
+  fragment.text = '237平';
+  const changed = mutate({ type: 'characterData', target: nodes.get(fragment) });
+  assertSource(changed, newQuoteAt, 'NBA_MARKET_CHANGE');
+  assert.equal(parseTai888Capture(changed, new Date(clock)).games[0].fullTotal.line, '237平');
+  clock += 60000;
+  const sameQuoteAt = clock;
+  const half = row.children[7];
+  assertSource(mutate({ type: 'childList', target: half, addedNodes: [half.children[0]] }), sameQuoteAt, 'NBA_QUOTE_RENDER');
+  clock += 60000;
+  // Neither the moneyline nor a non-market subtree is NBA quote evidence.
+  assertSource(mutate({ type: 'childList', target: row, addedNodes: [row.children[5]] }), sameQuoteAt, 'NBA_QUOTE_RENDER');
+  total.color = 'transparent';
+  assertSource(scan(), sameQuoteAt, 'NBA_QUOTE_RENDER');
+  total.color = '';
+  assertSource(scan(), sameQuoteAt, 'NBA_QUOTE_RENDER');
+  const redrawAt = clock;
+  assertSource(mutate({ type: 'childList', target: table, addedNodes: [row] }), redrawAt, 'NBA_QUOTE_RENDER');
+}
+assertSource(capture('ordinary', true, { timeOrigin: 0 }).live, null, null);
+assertSource(capture('ordinary').live, at, 'DOCUMENT_LOAD');
+assert.equal(capture('baseball').live?.nbaSourceUpdatedAt, undefined);
+console.log('NBA full and half painted quotes, archive and independent source activity regression passed');

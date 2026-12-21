@@ -53,7 +53,7 @@ const row = ({ time = '08:00', away = 'BOS', home = 'LAL', empty = false, explic
     cell(empty ? ['', ''] : ['大110平 0.960', '小0.940'])],
 });
 const capture = rows => ({ league: 'NBA', version: 'TAI888-DOM-CAPTURE-v2.2.0',
-  sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/#/BS', observedAt: now.toISOString(),
+  sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/#/BS', observedAt: now.toISOString(), nbaSourceUpdatedAt: now.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD',
   tables: [{ headers: ['時間', '主客隊伍', '全場讓分', '全場大小', '上半場讓分', '上半場大小'], rows }],
   diagnostics: { gameCount: new Set(rows.map(r => r.cells[0].pair[1] + r.cells[1].pair.join('|'))).size,
     expectedGameCount: new Set(rows.map(r => r.cells[0].pair[1] + r.cells[1].pair.join('|'))).size,

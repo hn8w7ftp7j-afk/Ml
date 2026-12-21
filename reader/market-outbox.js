@@ -19,6 +19,13 @@ export function marketArchivePayload(input) {
   const payload = pick(input, ['version', 'interfaceVersion', 'provider', 'league', 'pageLeagueLabel', 'sourceHost',
     'observedAt', 'pageActivityAt', 'boardDate', 'periodsCovered', 'sourceScope', 'executable', 'readerVersion',
     'expectedGameCount', 'detectedGameCount', 'payloadHash', 'parseIssues']);
+  if (input.league === 'NBA' && input.nbaSourceUpdatedAt !== undefined) {
+    if (input.nbaSourceUpdatedAt !== input.pageActivityAt
+      || !['DOCUMENT_LOAD', 'NBA_MARKET_CHANGE', 'NBA_QUOTE_RENDER'].includes(input.nbaSourceUpdateKind))
+      throw Error('MARKET_ARCHIVE_NBA_ACTIVITY_INVALID');
+    payload.nbaSourceUpdatedAt = input.nbaSourceUpdatedAt;
+    payload.nbaSourceUpdateKind = input.nbaSourceUpdateKind;
+  }
   payload.pageUrl = sanitizeTai888PageUrl(input.pageUrl);
   if (!payload.pageUrl) throw Error('MARKET_ARCHIVE_SOURCE_INVALID');
   const marketKeys = ['kind', 'unit', 'line', 'lineSide', 'awayWater', 'homeWater', 'overWater', 'underWater', 'drawWater', 'rawRows', 'period'];

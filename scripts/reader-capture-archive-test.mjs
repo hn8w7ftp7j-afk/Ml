@@ -275,6 +275,14 @@ try {
   assert.equal(await count(), 11);
   assert.deepEqual((await db.query(`SELECT * FROM ${table} WHERE capture_id=$1`, [stored.capture_id])).rows[0], stored,
     'new availability evidence cannot rewrite an original archived payload');
+  const source = wrap({ ...standard('NBA'), readerVersion: '2.1.79', observedAt: '2026-10-24T22:00:03.000Z',
+    nbaSourceUpdatedAt: pageActivityAt, nbaSourceUpdateKind: 'NBA_QUOTE_RENDER' });
+  const archived = await save(source, { headerVersion: '2.1.79' });
+  const replay = await queryReaderCaptureArchives({ captureId: archived.captureId }, { sql });
+  assert.equal(replay.record.integrity.status, 'PASS');
+  assert.equal(replay.record.payload.nbaSourceUpdatedAt, pageActivityAt);
+  assert.equal(replay.record.payload.nbaSourceUpdateKind, 'NBA_QUOTE_RENDER');
+  assert.equal(archived.currentBoardUpdated, false);
   const corruptSql = (strings, ...values) => {
     const query = strings.join('');
     const original = sql(strings, ...values);

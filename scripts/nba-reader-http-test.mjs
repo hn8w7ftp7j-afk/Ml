@@ -27,6 +27,7 @@ function payload(overrides = {}) {
   const result = { league: 'NBA', version: 'TAI888-READER-DOM-v2.2.0', readerVersion: version, deviceId,
     sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/', boardDate: date,
     observedAt: new Date(now).toISOString(), pageActivityAt: new Date(now).toISOString(),
+    nbaSourceUpdatedAt: new Date(now).toISOString(), nbaSourceUpdateKind: 'NBA_MARKET_CHANGE',
     expectedGameCount: 1, detectedGameCount: 1, parseIssues: [], games: [{
       awayCode: 'BOS', homeCode: 'CLE', boardDate: date, boardTime: '07:00', marketStatus: 'open',
       fullRunline: { lineSide: 'home', line: '6+50', awayWater: .95, homeWater: .94 },
@@ -41,7 +42,10 @@ assert.equal((await request(`/api/nba/reader?date=${date}`)).status, 401, 'priva
 assert.equal((await request('/api/nba/reader', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401, 'unpaired POST must fail');
 const body = payload();
 const earlier = new Date(now - 5000).toISOString();
+assert.equal((await post(payload({ nbaSourceUpdateKind: undefined }))).status, 409, 'source proof is required');
+assert.equal((await post(payload({ nbaSourceUpdatedAt: earlier }))).status, 409, 'source timestamp must match the activity');
 const onlyFull = payload({ observedAt: earlier, pageActivityAt: earlier,
+  nbaSourceUpdatedAt: earlier, nbaSourceUpdateKind: 'DOCUMENT_LOAD',
   games: [{ ...body.games[0], firstHalfRunline: null, firstHalfTotal: null }] });
 const partial = await post(onlyFull);
 assert.equal(partial.status, 200, await partial.text());
@@ -58,6 +62,9 @@ assert.equal(result.league, 'NBA'); assert.equal(result.games[0].fullTotal.line,
 assert.equal(result.games[0].firstHalfTotal.line, '110-20');
 assert.equal(Object.hasOwn(result.games[0], 'first5Total'), false);
 assert.equal(result.status, 'fresh');
+assert.equal(result.nbaSourceUpdatedAt, body.pageActivityAt);
+assert.equal(result.nbaSourceUpdateKind, body.nbaSourceUpdateKind);
+assert.equal(result.readerUpdateRequired, false);
 assert.equal(result.coverage.missingMarketCount, 0);
 const repeat = await post(body);
 assert.equal(repeat.status, 200, 'an identical capture acknowledges the previous receipt');

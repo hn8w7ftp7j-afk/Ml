@@ -19,7 +19,7 @@ const teams = { MLB: ['NYY-洋基', 'BOS-紅襪[主]'], NPB: ['SOF-軟銀鷹', '
 const cell = pair => ({ pair, lines: pair });
 function board(league, dates, { water = '0.950', locked = false, host = 'tai888.in' } = {}) {
   const quote = pair => cell(locked ? ['-', '-'] : pair);
-  return { league, sourceHost: host, pageUrl: `https://${host}/newapp/`, observedAt: at,
+  return { league, sourceHost: host, pageUrl: `https://${host}/newapp/`, observedAt: at, nbaSourceUpdatedAt: at, nbaSourceUpdateKind: 'DOCUMENT_LOAD',
     tables: [{ headers: ['時間', '主客隊伍', '全場讓分', '全場大小', '獨贏', '一輸二贏', '上半場讓分', '上半場大小'],
       rows: dates.map(date => ({ cells: [cell([date, '20:05']), cell(teams[league]),
         quote([`2平 ${water}`, '0.950']), quote([`${league === 'NBA' ? '225+50' : '7+50'} 大 0.940`, '小 0.940']),

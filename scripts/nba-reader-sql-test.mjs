@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { canonicalReaderPayload } from '../reader/parser.js';
-import { normalizeNbaReaderPayload } from '../lib/nba/reader.js';
+import { PGlite } from '@electric-sql/pglite';
+import { normalizeNbaReaderPayload, nbaReaderPublicView } from '../lib/nba/reader.js';
 import { loadNbaReaderSnapshot, storeNbaReaderSnapshot } from '../lib/nba/reader-store.js';
 
 const now = Date.now(); const deviceId = 'nba-reader-sql-fixture'; const boardDate = new Date(now).toISOString().slice(0, 10);
@@ -80,3 +81,49 @@ const migration = readFileSync(new URL('../database/0011_nba_reader_boards.sql',
 assert(migration.includes('board_date TEXT PRIMARY KEY')); assert(migration.includes("payload->>'league' = 'NBA'"));
 assert(statements.every(query => !/\b(?:DELETE|TRUNCATE|DROP)\b/.test(query)));
 console.log('NBA Reader SQL transport-double: competing writers, atomic guard, DB authority, JSONB checksum, readback and failure isolation PASS (not live DB)');
+
+
+// Run the production upsert on an isolated PostgreSQL engine too. In particular,
+// a transport double cannot exercise CASE branches under ON CONFLICT.
+const db = new PGlite();
+const databaseSql = async (parts, ...values) => {
+  const query = parts.reduce((text, part, index) => text + (index ? `$${index}` : '') + part, '');
+  return (await db.query(query, values)).rows;
+};
+const options = { sql: databaseSql };
+try {
+  const first = snapshot();
+  const at = offset => new Date(now + offset).toISOString();
+  const poll = (offset, basis = first) => ({ ...basis, observedAt: at(offset), pageActivityAt: at(offset) });
+  await storeNbaReaderSnapshot(first, options);
+  await storeNbaReaderSnapshot(poll(60000), { ...options, expectedActivityAt: first.pageActivityAt });
+  await storeNbaReaderSnapshot(poll(182000), options);
+  const read = () => loadNbaReaderSnapshot(boardDate, options);
+  const staleBoard = await read();
+  assert.equal(staleBoard.pageActivityAt, first.pageActivityAt);
+  assert.equal(staleBoard.reportedPageActivityAt, at(182000));
+  assert.equal(nbaReaderPublicView(staleBoard, { now: now + 182000 }).status, 'stale');
+  assert.equal(nbaReaderPublicView(staleBoard, { now: now + 182000 }).readerUpdateRequired, true);
+  await assert.rejects(storeNbaReaderSnapshot(poll(183000), { ...options, expectedActivityAt: at(183000) }),
+    error => error.code === 'NBA_READER_REPLAY', 'an unexpectedly different anchor must not commit');
+  await assert.rejects(storeNbaReaderSnapshot({ ...poll(183000), pageActivityAt: at(181000) }, options),
+    error => error.code === 'NBA_READER_REPLAY', 'regressing transport activity is still rejected');
+  assert.deepEqual(await read(), staleBoard);
+  const changed = poll(183000, snapshot(0, '223+50'));
+  await storeNbaReaderSnapshot(changed, options);
+  assert.equal((await read()).pageActivityAt, changed.pageActivityAt);
+  await storeNbaReaderSnapshot(poll(190000, changed), options);
+  const upgrade = { ...poll(191000, changed), readerVersion: '2.1.79', pageActivityAt: at(185000),
+    nbaSourceUpdatedAt: at(185000), nbaSourceUpdateKind: 'NBA_MARKET_CHANGE' };
+  await storeNbaReaderSnapshot(upgrade, options);
+  assert.deepEqual(await read(), upgrade, 'new source evidence supersedes a later legacy rescan');
+  await assert.rejects(storeNbaReaderSnapshot(poll(192000), options), error => error.code === 'NBA_READER_REPLAY');
+  assert.deepEqual(await read(), upgrade, 'a concurrent legacy writer cannot undo an upgrade');
+  const refreshed = { ...upgrade, observedAt: at(200000), pageActivityAt: at(199000), nbaSourceUpdatedAt: at(199000),
+    nbaSourceUpdateKind: 'NBA_QUOTE_RENDER' };
+  await storeNbaReaderSnapshot(refreshed, options);
+  assert.deepEqual(await read(), refreshed, 'verified source refresh can advance even when price is unchanged');
+  console.log('PASS isolated PostgreSQL NBA source anchors, history consistency, upgrade and downgrade CAS');
+} finally {
+  await db.close();
+}

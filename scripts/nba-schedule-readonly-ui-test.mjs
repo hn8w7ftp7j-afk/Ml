@@ -5,7 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
 import { NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaCupFinalLabel } from '../lib/nba/labels.js';
-import { nbaResultQuoteCurrent, validNbaJob, isNbaOpeningModelVersion } from '../lib/nba/analysis-job-display.js';
+import { nbaResultQuoteCurrent, validNbaJob, isNbaOpeningModelVersion, sameNbaAnalysisGame, nbaAnalysisMatchesGame, mergeNbaAnalysisResults } from '../lib/nba/analysis-job-display.js';
 import { nbaRowCanWaitForReader } from '../lib/nba/reader-analysis-wait.js';
 import { nbaMarketDisplayState } from '../lib/nba/market-display-state.js';
 import { buildNbaAnalysisCapture, restoreNbaAnalysisBoard } from '../lib/nba/analysis-journal.js';
@@ -87,6 +87,20 @@ assert.doesNotMatch(card({ ...direct, result: { ...direct.result, persistence: {
 // previous estimates must stay attached to the earlier price in a closed detail.
 const changedMargin = { line: '3-50', lineSide: 'away', homeWater: .937, awayWater: .945 };
 const primaryMarket = (markup, label) => markup.split(`<h3>${label}｜`)[1].split('<h3>')[0].split('<summary>上次分析｜')[0];
+// Matching prices alone cannot make an expired or unconfirmed estimate live.
+for (const state of [
+  { pageActivityAt: new Date(now - 180000).toISOString() },
+  { observedAt: new Date(now - 181000).toISOString() },
+  { canAnalyze: false, reason: '分析後盤口待核對' },
+  { jobState: 'failed', jobError: '最新分析失敗' },
+  { readerUpdateRequired: true },
+]) {
+  const markup = card({ ...direct, ...state });
+  assert.doesNotMatch(primaryMarket(markup, '全場讓分'), /估計勝率|>W |data-analysis-revision/);
+  assert.match(primaryMarket(markup, '全場讓分'), /data-allow-new="true"/, 'manual record remains independent');
+  assert.match(markup.split('<summary>上次分析｜2+25')[1], /估計勝率/);
+  assert.equal(buildNbaShadowRanking([{ ...direct, ...state }], date, now).entries.length, 0);
+}
 const moved = card({ ...row, quote: { fullRunline: changedMargin } });
 const primary = primaryMarket(moved, '全場讓分');
 assert.match(primary, /^3-50｜客隊讓分/);
@@ -132,9 +146,9 @@ assert.equal(JSON.stringify(result), original, 'retained presentation cannot mut
 assert.match(card({ ...row, canAnalyze: false }), /data-test="record"/,
   'ordinary manually recorded completed bets retain the existing independent ledger flow');
 
-const renderMain = (readOnly, props = {}, job = null) => {
+const renderMain = (readOnly, props = {}, job = null, overrides = {}) => {
   stateIndex = 0; stateOverrides = { 0: date, 1: [{ ...row, ...(readOnly ? { readOnly: true, scheduleVerified: false, quote: null } : {}) }],
-    7: game.sourceId, 8: job, 11: now, 12: readOnly ? 'unverified' : 'fresh', 13: readOnly };
+    7: game.sourceId, 8: job, 11: now, 12: readOnly ? 'unverified' : 'fresh', 13: readOnly, ...overrides };
   return renderToStaticMarkup(React.createElement(scope.Main, { active: true, otherBusy: false, ...props,
     onBusyChange: () => {}, onDateChange: () => {}, onAnalyzeAll: () => {} }));
 };
@@ -148,6 +162,10 @@ assert.match(readonlyMain, /<button class="secondary allLeagueAnalyzeButton">一
 assert.match(normalMain, /<button class="primary giant">分析全部 NBA<\/button>/);
 assert.match(normalMain, /<button class="primary">只分析這一場<\/button>/);
 assert.match(normalMain, /data-test="record"/);
+const updateMain = renderMain(false, {}, null, { 12: 'stale', 14: { boardDate: date, readerUpdateRequired: true } });
+assert.match(updateMain, /來源行情.*下載 Reader v2\.1\.79/);
+assert.match(updateMain, /href="\/downloads\/Tai888-Reader-v2\.1\.79-EPL-UCL.zip"/);
+assert.doesNotMatch(updateMain, /請同步 Reader|最後收到 NBA 盤口/);
 
 // The global batch can be running another league after this NBA result loaded.
 const allRun = { runId: 'batch-live', state: 'running', leagues: { NBA: { boardDate: date, resultLoaded: true } } };
@@ -174,6 +192,7 @@ const loadSource = source.slice(startLoad, endLoad);
 const state = { rows: [row], readOnly: false, reader: 'fresh', error: '' };
 let response = Object.assign(Error('schedule unavailable'), { code: 'NBA_SCHEDULE_UNAVAILABLE' });
 const ctx = { requestRevision: { current: 0 }, dateRef: { current: date }, explicitDate: { current: false }, jobRef: { current: null },
+  sameNbaAnalysisGame, nbaAnalysisMatchesGame,
   setLoading: () => {}, setError: value => { state.error = value; }, setReadOnlyBoard: value => { state.readOnly = value; },
   setReaderStatus: value => { state.reader = value; }, setReaderCoverage: () => {}, setRows: value => { state.rows = typeof value === 'function' ? value(state.rows) : value; },
   loadNbaUpcomingBoard: async () => { if (response instanceof Error) throw response; return response; },
@@ -191,6 +210,18 @@ await ctx.loadBoard(date);
 assert.equal(state.readOnly, false); assert.equal(state.reader, 'fresh');
 assert.equal(state.rows[0].readOnly, undefined); assert.equal(state.rows[0].scheduleVerified, undefined);
 assert.equal(state.rows[0].quote, quote); assert.equal(state.rows[0].result, result);
+for (const correction of [
+  { startTime: '2026-10-28T23:05:00.000Z' }, { away: team(2, 'BOS') }, { home: game.away, away: game.home },
+]) {
+  const corrected = { ...row, game: { ...game, ...correction }, result: null };
+  state.rows = [row]; response = { date, readerStatus: 'fresh', rows: [corrected] };
+  await ctx.loadBoard(date);
+  assert.equal(state.rows[0].result, null, 'a schedule correction drops the previous result even for the same id and prices');
+  const task = { game: { ...game, gamePk: Number(game.sourceId) }, nbaQuery: { date, id: game.sourceId, observedAt: at } };
+  const batch = { league: 'NBA', date, results: [{ ok: true, task, payload: result }] };
+  assert.equal(mergeNbaAnalysisResults(batch, [corrected], date)[0].result, null, 'late batch cannot restore the wrong matchup');
+  assert.throws(() => mergeNbaAnalysisResults({ ...batch, results: [{ ok: true, task, payload: { ...result, game: corrected.game } }] }, [row], date), /身分不符/);
+}
 
 const startAction = source.indexOf('  async function start(id =');
 const endAction = source.indexOf('\n  const changeDate =', startAction);

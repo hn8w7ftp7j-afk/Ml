@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { NBA_TEAM_LABELS, nbaGameCompetitionLabel } from '../../lib/nba/labels.js';
 import { taipeiDate, validDate } from '../../lib/nba/identity.js';
-import { NBA_JOB_STORAGE, validNbaJob, mergeNbaAnalysisResults, nbaResultQuoteCurrent } from '../../lib/nba/analysis-job-display.js';
+import { NBA_JOB_STORAGE, validNbaJob, mergeNbaAnalysisResults, nbaResultQuoteCurrent, sameNbaAnalysisGame, nbaAnalysisMatchesGame } from '../../lib/nba/analysis-job-display.js';
 import { nbaMarketScore, nbaMissingScoreReason } from '../../lib/nba/market-score.js';
 import { nbaMarketDisplayState } from '../../lib/nba/market-display-state.js';
 import { buildNbaBetReminder } from '../../lib/nba/shadow-ranking.js';
@@ -97,12 +97,14 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
   const noOpeningMarket = opening && result.status === 'insufficient' && !validationPending.length;
   const reference = result?.status === 'reference' ? result.referencePrediction : null;
   const current = !readOnly && nbaResultQuoteCurrent(row, now);
-  const canWait = row.quote?.marketStatus === 'open' && nbaRowCanWaitForReader(row, now);
-  const canAnalyze = !readOnly && row.canAnalyze && now - Date.parse(row.observedAt) < 180000
+  const historical = result?.status === 'ready' && !current && row.jobState === 'ready';
+  const analysisQuoteTime = result?.source?.quoteObservedAt || result?.observedAt;
+  const canWait = !row.readerUpdateRequired && row.quote?.marketStatus === 'open' && nbaRowCanWaitForReader(row, now);
+  const canAnalyze = !readOnly && !row.readerUpdateRequired && row.canAnalyze && now - Date.parse(row.observedAt) < 180000
     && now - Date.parse(row.pageActivityAt || row.observedAt) < 180000 && Date.parse(row.game.startTime) > now;
   return <section className="gameCard" data-nba-game={row.game.id}>
     <div className="gameHead"><div><h2>{name(row.game.away)}（客）@ {name(row.game.home)}（主）</h2><p>{localTime(row.game.startTime)}（台灣）｜{row.game.season?.label}｜{nbaGameCompetitionLabel(row.game)}</p></div>
-      <span className={`state ${readOnly || pendingAnalysis || validationPending.length ? 'unopened' : row.jobState === 'ready' ? 'done' : row.jobState === 'insufficient' || row.jobState === 'blocked' ? 'unopened' : row.jobState || 'queued'}`}>{readOnly ? '已保存分析｜賽程待核對' : pendingAnalysis ? hasMarketEstimate ? '部分市場已分析' : '待補分析' : validationPending.length ? estimatedMarkets.length ? '部分市場已分析' : '市場驗證未通過' : noOpeningMarket ? '尚無可分析市場' : statusText(row.jobState)}</span></div>
+      <span className={`state ${readOnly || historical || pendingAnalysis || validationPending.length ? 'unopened' : row.jobState === 'ready' ? 'done' : row.jobState === 'insufficient' || row.jobState === 'blocked' ? 'unopened' : row.jobState || 'queued'}`}>{readOnly ? '已保存分析｜賽程待核對' : pendingAnalysis ? hasMarketEstimate ? '部分市場已分析' : '待補分析' : validationPending.length ? estimatedMarkets.length ? '部分市場已分析' : '市場驗證未通過' : noOpeningMarket ? '尚無可分析市場' : historical ? '上次分析' : statusText(row.jobState)}</span></div>
     {readOnly && <p className="noticeBox" role="status">以下為已保存分析，目前賽程與盤口尚未核對；僅供查閱，暫不開放重新分析或新增下注紀錄。</p>}
     <p className="nbaQuoteTime">{row.observedAt ? `盤口 ${localTime(row.observedAt)}` : '盤口待同步'}{result?.generatedAt && `｜分析 ${localTime(result.generatedAt)}`}</p>
     {pendingMarkets.length > 0 && <p className="muted">{pendingMarkets.join('、')}待補分析。請按「分析全部 NBA」或本場分析按鈕補齊。</p>}
@@ -157,7 +159,7 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
         {modelMarket?.status === 'insufficient' && openingValidationView(modelMarket.validationDiagnostics, key)?.status === 'FAIL' && <NbaMarketValidation diagnostics={modelMarket.validationDiagnostics} market={key}/>}
         {renderSides(market, { showEstimates: !!analyzed && (readOnly || marketDisplay.matches), showRecord: !readOnly, allowNew: !readOnly })}
         {showHistory && <details className="rankingDetails"><summary>上次分析｜{title(analyzed)}</summary>
-          <p className="muted">分析盤口時間 {localTime(result.observedAt)}</p>
+          <p className="muted">分析盤口時間 {localTime(analysisQuoteTime)}</p>
           {pointsNote}
           {renderSides(analyzed, { showEstimates: true, showRecord: !live, allowNew: false })}
         </details>}
@@ -172,7 +174,7 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
       {opening && <><p>開季使用上一季已核對的例行賽作基準，以本季較早比賽逐步更新；同日及未來賽果不納入。本季樣本足夠後，會接回原本的本季模型；S 仍需完整壓力樣本。</p>{opening.totalsValidation ? <><p>大小分：兩隊本季皆未滿 10 場時，比分預估維持既有基準；之後使用逐步校正。大小分機率以各自的較早比賽誤差估計，上半場另用前兩節實際比分。</p><p>大小分驗證：{opening.totalsValidation.validationYear} 球季跨時代回溯外部驗證，另核對 2021–2026 既有資料；不是前瞻驗證。讓分維持原 {opening.validationYear} 球季時間切分驗證。各市場分別檢查比分誤差與參考門檻機率；未通過者不產生 W／R／S。</p></> : <p>獨立時間切分驗證球季 {opening.validationYear}；跨季誤差 {opening.distributionSamples} 筆。各市場分別核對比分誤差與參考門檻機率；未通過者保留原盤口，不產生 W／R／S。這不是實際歷史盤口下注勝率。</p>}{opening.limitations.map(text=><p key={text}>{text}</p>)}</>}
       {regular ? <><p>全場大小保留節奏與休息校正；全場讓分採主客比分差。上半場由已核對前兩節比分另行擬合，排除延長賽。</p><p>資料截止 {regular.through}；全場誤差 {regular.fullSamples} 筆，上半場 {regular.halfSamples} 筆。只使用同球季、同賽制且日期較早的結果。</p><p>W 使用最近資料權重（半衰期 30 天）；R 取前三個互不重疊的 30 天區塊與 W 的最低值，每區需 30 筆，不足不產生 R／S。</p>{regular.limitations.map(text => <p key={text}>{text}</p>)}</> : preseason ? <><p>以上一季兩隊得分與失分作為輸入，用較早季前賽擬合總分和分差；全場及上半場分開校正。固定 ridge 縮減係數，沒有直接將大分改選小分。</p><p>訓練球季 {preseason.sourceSeasonYears.join('、')}，資料截止 {preseason.through}。誤差按逐場較早日期產生，同日與未來結果不納入。</p><p>各盤口依當前讓分方、信用盤部分輸贏與雙邊水位，計算勝／負／走水及每 100 元淨額。估計不代表實際歷史下注勝率。</p>{preseason.validation?.map(record => <p key={record.seasonYear}>歷史時間切分 {record.seasonYear} 球季 {record.samples} 場：全場總分平均誤差 {num(record.metrics.fullTotal.modelMAE)}（上季基準 {num(record.metrics.fullTotal.previousRegularBaselineMAE)}）；全場分差 {num(record.metrics.fullMargin.modelMAE)}（基準 {num(record.metrics.fullMargin.previousRegularBaselineMAE)}）。</p>)}{preseason.limitations.map(text => <p key={text}>{text}</p>)}</> : reference ? <><p>主隊預估＝（主隊上季平均得分 {num(reference.home.pointsFor)}＋客隊上季平均失分 {num(reference.away.pointsAgainst)}）÷2；客隊同樣計算。</p><p>主隊 {reference.home.games} 場、客隊 {reference.away.games} 場；資料截止 {reference.through}，全部早於本場。</p>{reference.limitations.map(text => <p key={text}>{text}</p>)}</> : assessment && !opening ? <><p>歷史節奏 {num(assessment.paceProxy?.estimatedPace)}；以兩隊賽前最近五場節奏與前場日期間隔修正總分，不是直接將大分改選小分。</p>
         {['away', 'home'].map(side => <p key={side}>{name(row.game[side])}：節奏樣本 {assessment.paceProxy?.[side]?.count ?? 0} 場；前場 {assessment.restProxy?.[side]?.priorDate || '—'}，日期間隔 {assessment.restProxy?.[side]?.gapDays ?? '—'} 天。</p>)}
-        <p>校正 {assessment.calibrationSamples} 筆，截止 {assessment.calibrationThrough}；誤差分布 {assessment.distributionSamples} 筆，截止 {assessment.distributionThrough}。分析盤口 {result.quote?.line}｜{localTime(result.observedAt)}。</p></> : <p>尚無可核對的分析原因。</p>}
+        <p>校正 {assessment.calibrationSamples} 筆，截止 {assessment.calibrationThrough}；誤差分布 {assessment.distributionSamples} 筆，截止 {assessment.distributionThrough}。分析盤口 {result.quote?.line}｜{localTime(analysisQuoteTime)}。</p></> : <p>尚無可核對的分析原因。</p>}
       <p>歷史分布估計不是已驗證的賽前勝率或 EV；此 NBA 模型目前不開放下注執行。傷停和陣容尚未納入修正。</p>
       {result?.trainingPipeline && <p>歷史資料更新：{result.trainingPipeline.status || '已核對'}；新增歷史 {result.trainingPipeline.liveGames ?? 0} 場。完賽資料只供較晚日期使用。</p>}
       {result?.personnelEvidence && <p>本場人員來源核對：{result.personnelEvidence.status}；傷停 {result.personnelEvidence.coverage?.injuries}；先發 {result.personnelEvidence.coverage?.lineups}。資料不完整不代表全員健康；目前只保存觀測，不修改模型比分。</p>}
@@ -274,9 +276,10 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
       }
       setReaderStatus(board.readerStatus);
       setReadOnlyBoard(board.readOnly === true || board.scheduleStatus === 'unavailable');
-      setReaderCoverage({ ...board.readerCoverage, boardDate: board.date });
+      setReaderCoverage({ ...board.readerCoverage, boardDate: board.date, readerUpdateRequired: board.readerUpdateRequired === true });
       setRows(current => board.rows.map(row => {
-        const previous = current.find(old => old.game.id === row.game.id);
+        const previous = current.find(old => sameNbaAnalysisGame(row.game, old.game)
+          && (!old.result || nbaAnalysisMatchesGame(row.game, old.result)));
         const newerSaved = row.result && (!previous?.result || Date.parse(row.result.generatedAt) > Date.parse(previous.result.generatedAt));
         return previous && !newerSaved ? { ...row, result: previous.result, resultRunId: previous.resultRunId, jobState: previous.jobState, jobError: previous.jobError } : row;
       }));
@@ -394,6 +397,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
       if (board.readOnly === true || board.scheduleStatus === 'unavailable') {
         setMessage('NBA 賽程暫時無法核對，已保存分析僅供查閱。'); return;
       }
+      if (board.readerUpdateRequired) { setMessage('來源行情尚未確認，請更新 Reader 後同步盤口。'); return; }
       let tasks = board.tasks.filter(task => !id || task.nbaQuery.id === id);
       // Manual single-game re-analysis (including from a ranking), or a repeat
       // slate analysis, must wait for a new source observation. Merely requesting
@@ -443,6 +447,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
   const betReminder = useMemo(() => buildNbaBetReminder(rows, date, now), [rows, date, now]);
   const openingMarketCoverage = useMemo(() => nbaOpeningMarketCoverage(rows, date, job), [rows, date, job]);
   const coverage = readerCoverage?.boardDate === date ? readerCoverage : null;
+  const readerUpdateRequired = coverage?.readerUpdateRequired === true;
   const missingQuoteRows = rows.filter(row => !row.quote && row.game.status === 'scheduled' && !row.game.completed
     && row.game.timeConfirmed === true && Date.parse(row.game.startTime) > now);
   const partialReader = coverage?.status === 'PARTIAL' || missingQuoteRows.length > 0;
@@ -470,10 +475,10 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         <button className="primary" disabled={busy || readOnlyBoard || !selected} onClick={() => start(selected)}>只分析這一場</button>
         <button className="secondary" disabled={busy || loading} onClick={() => { explicitDate.current = false; onDateChange(dateRef.current, false); void load(); }}>跟隨最新盤日</button>
         <button className="secondary" disabled={starting || !job} onClick={() => { setDate(job.date); setReconnectRevision(value => value + 1); }}>載入先前分析</button>
-        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.78-EPL-UCL.zip" download>下載 Reader v2.1.78</a>
+        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.79-EPL-UCL.zip" download>下載 Reader v2.1.79</a>
         </div></details>
         <details className="nbaMoreControls"><summary>完成通知設定</summary><AnalysisNotificationControl ref={notification}/></details>
-      </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div><AllLeagueProgress run={allRun} betStatuses={allLeagueBetStatuses} onSelectSoccer={onSelectSoccer}/></section>
+      </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerUpdateRequired ? '盤口待確認，請更新 Reader' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div><AllLeagueProgress run={allRun} betStatuses={allLeagueBetStatuses} onSelectSoccer={onSelectSoccer}/></section>
       {readerStatus === 'fresh' && partialReader && <div className="noticeBox" role="status" aria-label="NBA 盤口缺漏" style={{ color: '#ffe5ac', background: '#30281a', borderColor: '#856729' }}>
         {fullOnly ? <>
           <strong>已收到 {coverage.gameCount} 場全場盤｜上半讓分 0/{coverage.gameCount}、上半大小 0/{coverage.gameCount}</strong>
@@ -483,7 +488,8 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         {coverage?.missingMarkets?.map(gap => <p key={`${gap.awayCode}:${gap.homeCode}:${gap.boardTime}`}>{NBA_TEAM_LABELS[gap.awayCode] || gap.awayCode}／{NBA_TEAM_LABELS[gap.homeCode] || gap.homeCode}：未收到{gap.markets.map(key => openingMarketLabels[key]).join('、')}。</p>)}
         <p>缺資料不代表莊家未開盤。Reader 診斷與原始盤面會自動回傳。</p><a href="/reader-diagnostics">查看自動診斷</a>
       </div>}
-      {readerStatus === 'stale' && <p className="noticeBox" role="status">最後收到 NBA 盤口 {localTime(rows[0]?.observedAt)}（台灣）。請在配對的裝置開啟 Tai888 美籃讓分＆大小盤，並在 Reader 按「立即同步一次」。</p>}
+      {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.79」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
+      {readerStatus === 'stale' && !readerUpdateRequired && <p className="noticeBox" role="status">最後收到 NBA 盤口 {localTime(rows[0]?.observedAt)}（台灣）。請在配對的裝置開啟 Tai888 美籃讓分＆大小盤，並在 Reader 按「立即同步一次」。</p>}
       {readerStatus === 'stale' && readerFailure && <div className="errorBox" role="alert"><strong>最近 NBA 同步失敗｜{localTime(readerFailure.at)}</strong><p>{readerFailure.message}</p><p>這是已保存的同步紀錄；目前盤口仍未取得更新確認。</p><a href="/reader-diagnostics">查看同步診斷紀錄</a></div>}
       {progress && <div className="progressBox" role="status">{progress.summary}</div>}
       {view === 'ranking' && <NbaShadowRanking rows={rows} date={date} now={now} onAnalyze={start} busy={busy} readOnly={readOnlyBoard}/>}

@@ -195,18 +195,23 @@ export function assessBoardCandidate(candidate, now = Date.now()) {
   if (!Number.isFinite(observedTime)) issues.push('missing-observed-time');
   else if (observedAgeMs < -30_000 || observedAgeMs > 60_000) issues.push('stale-observation');
 
-  // A fresh, fully validated DOM capture is a new observation of the displayed
-  // quote even when Tai888 has not changed the price.  Using only mutation time
-  // made an unchanged but continuously re-read board expire every five minutes.
-  // Connection loss is still fail-closed because a capture must answer now and
-  // pass the host, timestamp, slate, market and water validations above.
+  // For NBA a successful scan proves the document answered, not that its
+  // quotes are still being updated. Other sports retain their own policy.
   const marketActivityAt = String(diagnostics.lastMutationAt || '');
   const marketActivityTime = Date.parse(marketActivityAt);
   if (Number.isFinite(marketActivityTime) && marketActivityTime > Number(now) + 30_000) {
     issues.push('future-market-activity');
   }
-  const pageActivityAt = Number.isFinite(observedTime) ? new Date(observedTime).toISOString() : '';
-  const pageActivityTime = observedTime;
+  const nba = parsed.league === 'NBA';
+  const pageActivityTime = nba ? Date.parse(capture.nbaSourceUpdatedAt || '') : observedTime;
+  const pageActivityAt = Number.isFinite(pageActivityTime) ? new Date(pageActivityTime).toISOString() : '';
+  if (nba) {
+    if (!pageActivityAt || !['DOCUMENT_LOAD', 'NBA_MARKET_CHANGE', 'NBA_QUOTE_RENDER'].includes(capture.nbaSourceUpdateKind))
+      issues.push('missing-nba-source-update');
+    else if (pageActivityTime > observedTime + 5_000 || pageActivityTime > Number(now) + 5_000)
+      issues.push('future-nba-source-update');
+    else if (Number(now) - pageActivityTime > 180_000) issues.push('stale-nba-source-update');
+  }
 
   return {
     ok: issues.length === 0,
