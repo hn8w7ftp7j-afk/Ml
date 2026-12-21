@@ -133,7 +133,7 @@ assert.notEqual(canonicalReaderPayload(dates[0]), canonicalReaderPayload({ ...da
 // NHL envelope and the old NBA date route independently; no database writes.
 const liveNow = new Date();
 const liveCapture = structuredClone(capture); liveCapture.observedAt = liveNow.toISOString(); liveCapture.diagnostics.lastMutationAt = liveNow.toISOString();
-const nbaCapture = { league: 'NBA', sourceHost: 'www1.tai888.in', pageUrl: 'https://www1.tai888.in/newapp/#/BS', observedAt: liveNow.toISOString(), tables: [{ headers: names.slice(0, 4), rows: [{ cells: [{ pair: ['10-13', '07:00'] }, { pair: ['BOS-塞爾提克', 'TOR-暴龍[主]'] }, { pair: ['1+50 0.950', '0.950'] }, { pair: ['225.5 大 0.950', '小 0.950'] }] }] }], diagnostics: { expectedGameCount: 1, gameCount: 1, lastMutationAt: liveNow.toISOString() } };
+const nbaCapture = { league: 'NBA', nbaSourceUpdatedAt: liveNow.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD', sourceHost: 'www1.tai888.in', pageUrl: 'https://www1.tai888.in/newapp/#/BS', observedAt: liveNow.toISOString(), tables: [{ headers: names.slice(0, 4), rows: [{ cells: [{ pair: ['10-13', '07:00'] }, { pair: ['BOS-塞爾提克', 'TOR-暴龍[主]'] }, { pair: ['1+50 0.950', '0.950'] }, { pair: ['225.5 大 0.950', '小 0.950'] }] }] }], diagnostics: { expectedGameCount: 1, gameCount: 1, lastMutationAt: liveNow.toISOString() } };
 const state = { deviceId: 'synthetic-reader-device', readerToken: 'synthetic-reader-token', autoEnabled: true };
 const event = { addListener() {} }; const uploaded = [];
 const chrome = {
