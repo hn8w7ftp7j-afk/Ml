@@ -105,6 +105,7 @@ const soccer = (league = 'EPL', period = 'FT', water = '0.95') => {
     diagnostics: { expectedGameCount: 1, gameCount: 1, lastMutationAt: at } };
 };
 const nba = { version: 'TAI888-DOM-CAPTURE-v2.2.0', league: 'NBA', sourceHost: 'www.tai888.in', observedAt: at,
+  nbaSourceUpdatedAt: at, nbaSourceUpdateKind: 'DOCUMENT_LOAD',
   tables: [{ headers: ['時間', '主客隊伍', '全場讓分', '全場大小', '獨贏', '單雙', '上半場讓分', '上半場大小'],
     rows: [{ marketLocked: false, cells: [cell(['10-25', '08:00']), cell(['WSH-巫師', 'CHA-黃蜂[主]']),
       cell(['2+50 0.950', '0.950']), cell(['224平 大 0.940', '小 0.940']), cell(['', '']), cell(['', '']),
@@ -134,6 +135,10 @@ assert.deepEqual(replayReport.authority.EPL.scopes.map(row => row.period), ['FT'
 assert.equal(replayReport.authority.UCL.ok, true);
 assert.equal(JSON.stringify(sources), original, 'diagnostic construction cannot change source contracts');
 assert.deepEqual(requests, []); assert.deepEqual(writes, [], 'downloaded report neither uploads nor saves diagnostic page text');
+
+const missingProof = await diagnosticReport([candidate({ ...nba, nbaSourceUpdatedAt: null }, 1), candidate(soccer(), 2)]);
+assert.equal(missingProof.authority.NBA.ok, false);
+assert.equal(missingProof.authority.EPL.ok, true, 'NBA evidence failures remain isolated');
 
 const conflict = await diagnosticReport([candidate(soccer(), 2), candidate(soccer('EPL', 'FT', '0.96'), 3)]);
 assert.ok(conflict.boards.every(board => board.error === ''), 'both isolated pages pass their own checks');

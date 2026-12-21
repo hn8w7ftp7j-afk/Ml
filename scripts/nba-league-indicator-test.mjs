@@ -75,7 +75,8 @@ const effectStart = child.indexOf('  useEffect(() => {\n    if (!validNbaJob(job
 const effectEnd = child.indexOf('\n\n  async function start', effectStart);
 assert.ok(effectStart >= 0 && effectEnd > effectStart);
 const observedAt = '2026-10-14T00:00:00Z';
-const game = id => ({ id: `nba:espn:game:${id}`, gamePk: Number(id), league: 'NBA' });
+const game = id => ({ id: `nba:espn:game:${id}`, gamePk: Number(id), league: 'NBA', taipeiDate: date, startTime: '2026-10-14T02:00:00Z',
+  home: { id: 'nba:espn:team:19' }, away: { id: 'nba:espn:team:1' } });
 const entry = (id, status = 'ready') => ({
   ok: status === 'ready', task: { game: game(id), nbaQuery: { id, date, observedAt } },
   payload: { league: 'NBA', date, gameId: game(id).id, observedAt, executable: false, status,

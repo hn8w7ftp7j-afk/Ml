@@ -1,6 +1,7 @@
 // Executes the actual Reader route bodies with dependency doubles. This verifies
 // route ordering and failure receipts, not PostgreSQL concurrency or Production.
 import assert from 'node:assert/strict';
+import { nbaReaderEffectiveSnapshot } from '../lib/nba/reader.js';
 import { readFileSync } from 'node:fs';
 
 const deviceId = 'history-ingest-fixture';
@@ -120,6 +121,7 @@ const deps = {
       receivedAt: snapshot.receivedAt, persistedAt: new Date().toISOString(), gameCount: snapshot.games.length,
       coverageComplete: false, closingLineVerified: false };
   },
+  nbaReaderEffectiveSnapshot,
   normalizeNbaReaderPayload: body => structuredClone(body),
   nbaReaderPublicView: snapshot => snapshot,
   assertNbaReaderMonotonic: (old, incoming) => {
@@ -137,7 +139,7 @@ const deps = {
     // mock write; exact duplicates must avoid this call entirely.
     deps.assertNbaReaderMonotonic(previous, snapshot);
     traces.push({ kind: 'store', observedAt: snapshot.observedAt }); stores++;
-    previous = structuredClone(snapshot);
+    previous = nbaReaderEffectiveSnapshot(previous, structuredClone(snapshot));
     return { runtimeCache: false, storage: 'database', durable: true, persisted: true };
   },
 };
@@ -251,6 +253,13 @@ assert.equal(duplicateNba.body.ok, true);
 assert.equal(stores, 0);
 assert.equal(previous.observedAt, originalNba.observedAt);
 
+reset(originalNba);
+const heartbeatNba = nba(1000);
+assert.equal((await post(nbaRoute, heartbeatNba)).status, 200);
+assert.equal(previous.observedAt, heartbeatNba.observedAt);
+assert.equal(previous.pageActivityAt, originalNba.pageActivityAt);
+assert.equal(historyRows.at(-1).pageActivityAt, originalNba.pageActivityAt, 'legacy heartbeat cannot renew history');
+reset(originalNba);
 const changedNba = nba(1000, hash('e'));
 reset(originalNba);
 const replacementNba = await post(nbaRoute, changedNba);
