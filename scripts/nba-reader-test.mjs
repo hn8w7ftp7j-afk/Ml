@@ -297,13 +297,63 @@ try {
     const oldSnapshot = normalize(legacyBody);
     for (const key of Object.keys(expected)) delete oldSnapshot[key];
     await storeNbaReaderSnapshot(oldSnapshot);
+    const stored = await loadNbaReaderSnapshot(boardDate);
+    assert.deepEqual(stored, { ...oldSnapshot, pageActivityAt: body.pageActivityAt, reportedPageActivityAt: legacyBody.pageActivityAt });
     const duplicate = await POST(request(legacyBody)), duplicateReceipt = await duplicate.json();
     assert.equal(duplicate.status, 200, duplicateReceipt.error); assert.equal(duplicateReceipt.duplicateCapture, true);
     assert.deepEqual(statusCounts(duplicateReceipt), expected);
     assert.equal(duplicateReceipt.rawGameCount, 4); assert.equal(duplicateReceipt.matchedGameCount, 0); assert.equal(duplicateReceipt.executable, false);
     const response = await GET(request(null, {}, `date=${boardDate}`)), view = await response.json();
     assert.equal(response.status, 200, view.error); assert.deepEqual(statusCounts(view), expected);
-    assert.deepEqual(await loadNbaReaderSnapshot(boardDate), oldSnapshot, 'duplicate and public enrichment leave the old stored snapshot intact');
+    assert.deepEqual(await loadNbaReaderSnapshot(boardDate), stored, 'duplicate and public enrichment leave the old stored snapshot intact');
+  });
+  await test('2.1.79+ requires an exact, recent NBA source update and an allowed kind', () => {
+    const pageActivityAt = new Date(now - 3000).toISOString();
+    for (const readerVersion of ['2.1.79', '2.1.80', '2.2.0', '3.0.0']) {
+      const live = { readerVersion, pageActivityAt, nbaSourceUpdatedAt: pageActivityAt };
+      for (const nbaSourceUpdateKind of ['DOCUMENT_LOAD', 'NBA_MARKET_CHANGE', 'NBA_QUOTE_RENDER']) {
+        const normalized = normalize(payload({ ...live, nbaSourceUpdateKind }));
+        assert.equal(normalized.nbaSourceUpdatedAt, pageActivityAt);
+        assert.equal(nbaReaderPublicView(normalized, { now }).nbaSourceUpdateKind, nbaSourceUpdateKind);
+        assert.equal(nbaReaderPublicView(normalized, { now: now + 178000 }).status, 'stale');
+      }
+      rejects(payload({ ...live }), 'NBA_READER_SOURCE_UPDATE_INVALID');
+      rejects(payload({ ...live, nbaSourceUpdateKind: 'SCAN' }), 'NBA_READER_SOURCE_UPDATE_INVALID');
+      rejects(payload({ ...live, nbaSourceUpdateKind: 'DOCUMENT_LOAD', nbaSourceUpdatedAt: new Date(now).toISOString() }),
+        'NBA_READER_SOURCE_UPDATE_INVALID');
+    }
+    const old = normalize(payload({ readerVersion: '2.1.78', pageActivityAt, nbaSourceUpdatedAt: pageActivityAt, nbaSourceUpdateKind: 'DOCUMENT_LOAD' }));
+    assert.equal(old.nbaSourceUpdatedAt, undefined, 'legacy metadata cannot opt into verified status');
+  });
+  await test('legacy rescan preserves source anchor through history, POST, duplicate, GET and an upgrade', async () => {
+    const originalAt = new Date(now - 190000).toISOString(), currentAt = new Date(now - 500).toISOString();
+    const original = payload({ boardDate: laterBoardDate, games: [game({ boardDate: laterBoardDate })], observedAt: originalAt, pageActivityAt: originalAt });
+    await storeNbaReaderSnapshot(normalizeNbaReaderPayload(original, { now: Date.parse(originalAt), deviceId }));
+    const scan = payload({ ...original, observedAt: currentAt, pageActivityAt: currentAt });
+    for (const duplicate of [false, true]) {
+      const response = await POST(request(scan)), receipt = await response.json();
+      assert.equal(response.status, 200, receipt.error);
+      assert.equal(Boolean(receipt.duplicateCapture), duplicate);
+      assert.equal(receipt.status, 'stale'); assert.equal(receipt.readerUpdateRequired, true);
+      assert.equal(receipt.observedAt, currentAt); assert.equal(receipt.pageActivityAt, originalAt);
+      assert.equal(receipt.historyTracking.inserted, 0, 'scan did not invent a new market update in history');
+    }
+    const read = async () => (await GET(request(null, {}, `date=${laterBoardDate}`))).json();
+    const stale = await read();
+    assert.equal(stale.status, 'stale'); assert.equal(stale.pageActivityAt, originalAt);
+    assert.equal(stale.readerUpdateRequired, true);
+    const pageActivityAt = new Date(now - 30000).toISOString();
+    const live = payload({ ...scan, readerVersion: '2.1.79', observedAt: new Date(now).toISOString(),
+      pageActivityAt, nbaSourceUpdatedAt: pageActivityAt, nbaSourceUpdateKind: 'NBA_MARKET_CHANGE' });
+    const upgrade = await POST(request(live, { 'X-Reader-Version': live.readerVersion }));
+    assert.equal(upgrade.status, 200); assert.equal((await upgrade.json()).status, 'fresh');
+    const newer = await read();
+    assert.equal(newer.readerUpdateRequired, false); assert.equal(newer.nbaSourceUpdatedAt, pageActivityAt);
+    const later = new Date(now + 1000).toISOString();
+    const downgrade = await POST(request(payload({ ...scan, observedAt: later, pageActivityAt: later })));
+    assert.equal(downgrade.status, 426);
+    assert.equal((await downgrade.json()).code, 'NBA_READER_UPDATE_REQUIRED');
+    assert.deepEqual(await read(), newer);
   });
   console.log(`NBA Reader intake/store/API: ${checks} checks passed (synthetic history transport, not live DB/Production).`);
 } finally {

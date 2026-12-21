@@ -108,6 +108,16 @@ const render=(input,at,boardDate=date)=>{uiHook=0;return nodes(sandbox.exports.d
 const linkedRow={ ...row, result: { ...row.result, game: row.game,
   persistence: { status: 'saved', persisted: true, revision: 'a'.repeat(64) } } };
 const linkedButtons=render([linkedRow],now).filter(n=>n?.type==='BetRecordButton');
+for (const correction of [
+  { home: { id: 'nba:espn:team:2' } }, { away: { id: 'nba:espn:team:2' } },
+  { home: row.game.away, away: row.game.home }, { startTime: '2026-10-05T23:05:00Z' },
+]) {
+  const revised = { ...linkedRow, game: { ...row.game, ...correction } };
+  assert.equal(displayModule.nbaResultQuoteCurrent(revised, now), false);
+  assert.equal(buildNbaShadowRanking([revised], date, now).entries.length, 0);
+  assert.equal(buildNbaPreviousRanking([revised], date, now).entries.length, 0);
+  assert.equal(rankingModule.buildNbaBetReminder([revised], date, now).analysisGameCount, 0);
+}
 assert.equal(linkedButtons.length,8);
 assert.ok(linkedButtons.every(b=>b.props.entry.analysisRevision===linkedRow.result.persistence.revision));
 const linkedOrder=buildNbaShadowOrder(buildNbaShadowRanking([linkedRow],date,now).entries
@@ -127,6 +137,20 @@ const laterRead = new Date(now + 19000).toISOString();
 const unchangedPrice = render([{...row, observedAt:laterRead, pageActivityAt:laterRead}], now + 19000);
 assert.ok(unchangedPrice.includes('Reader 讀盤 ') && unchangedPrice.includes('03:50:19'),
   'even an unchanged quote shows the latest verified Reader capture in Taiwan time');
+const timedRow = { ...linkedRow, observedAt: laterRead, readerVersion: '2.1.79 EPL-UCL',
+  nbaSourceUpdatedAt: observedAt, nbaSourceUpdateKind: 'NBA_MARKET_CHANGE',
+  result: { ...linkedRow.result, source: { quoteObservedAt: new Date(now + 2000).toISOString() } } };
+const clocks = render([timedRow], now + 19000);
+assert.ok(clocks.includes('NBA 盤面變動 03:50:00（掃描前 19 秒）') && clocks.includes('03:50:19'));
+assert.ok(clocks.includes('03:50:02'), 'analysis time is the actual model input observation, not the initial job request');
+for (const [nbaSourceUpdateKind, label] of [['DOCUMENT_LOAD', '原盤載入'], ['NBA_QUOTE_RENDER', 'NBA 報價重繪']]) {
+  assert.ok(render([{ ...timedRow, nbaSourceUpdateKind }], now + 19000).includes(`${label} 03:50:00（掃描前 19 秒）`));
+}
+for (const missing of [{ nbaSourceUpdatedAt: undefined, readerVersion: '2.1.78' }, { nbaSourceUpdateKind: undefined }, { nbaSourceUpdatedAt: laterRead }]) {
+  const legacy = render([{ ...timedRow, ...missing }], now + 19000);
+  assert.ok(legacy.includes('來源行情時間未確認'));
+  assert.ok(!legacy.includes('NBA 盤面變動 03:50:00（掃描前 19 秒）'));
+}
 {
   const old = make(401999008, { ...quotes, firstHalfTotal: { line: '120.5', overWater: .93, underWater: .93 } });
   const game = { ...old.game, status: 'scheduled', timeConfirmed: true, away: { ...old.game.away, abbreviation: 'MEM' },

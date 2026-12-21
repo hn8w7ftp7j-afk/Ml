@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { transform } from 'next/dist/build/swc/index.js';
 import { summarizeHighScoreBets } from '../lib/league-bet-status.js';
 import { loadNbaUpcomingBoard } from '../lib/nba/analysis-ui-policy.js';
+import { sameNbaAnalysisGame, nbaAnalysisMatchesGame } from '../lib/nba/analysis-job-display.js';
 import { analyzeNbaPreseason } from '../lib/nba/preseason-model.js';
 import { buildNbaShadowRanking, buildNbaShadowOrder, buildNbaBetReminder } from '../lib/nba/shadow-ranking.js';
 import { nbaBetRevisionFields, readNbaBetRetries, storeNbaBetRetries } from '../lib/nba/manual-bet-retry.js';
@@ -439,6 +440,7 @@ clock = initialNow;
 
 let boardRows = [initialRow], readCount = 0, refresh, disposed = false, heldResponse;
 const boardScope = {
+  sameNbaAnalysisGame, nbaAnalysisMatchesGame,
   trackBoard: true, busy: true, operation: { current: false }, requestRevision: { current: 0 },
   dateRef: { current: boardDate }, explicitDate: { current: false }, jobRef: { current: { status: 'completed' } },
   setLoading: () => {}, setError: message => assert.equal(message, ''), setReaderStatus: () => {}, setReadOnlyBoard: () => {}, setReaderCoverage: () => {},

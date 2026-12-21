@@ -11,6 +11,16 @@ const pct = value => Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '
 const time = value => new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value));
 
 const captureClock = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+const clock = value => Number.isFinite(Date.parse(value)) ? captureClock.format(new Date(value)) : '未確認';
+function sourceClock(row) {
+  // Older readers counted a successful DOM rescan as page activity. It is
+  // not evidence that the site itself has refreshed its prices.
+  const label = { DOCUMENT_LOAD: '原盤載入', NBA_MARKET_CHANGE: 'NBA 盤面變動', NBA_QUOTE_RENDER: 'NBA 報價重繪' }[row.nbaSourceUpdateKind];
+  const lag = Date.parse(row.observedAt) - Date.parse(row.nbaSourceUpdatedAt);
+  if (!label || !Number.isFinite(lag) || row.nbaSourceUpdatedAt !== row.pageActivityAt) return '來源行情時間未確認';
+  const seconds = Math.round(Math.abs(lag) / 1000);
+  return `${label} ${clock(row.nbaSourceUpdatedAt)}${seconds ? `（掃描${lag > 0 ? '前' : '後'} ${seconds} 秒）` : ''}`;
+}
 // History is indexed by the time printed on the Reader board, which can
 // differ from the scheduled tip-off time. Never substitute the game time.
 function quoteHistory(row, date) {
@@ -25,6 +35,7 @@ function quoteHistory(row, date) {
 }
 function readerMarketText(row, entry, now) {
   const game = row?.game, board = row?.quote;
+  if (row?.readerUpdateRequired) return '目前 Reader｜來源行情未確認，請更新 Reader';
   if (row?.readOnly || row?.scheduleVerified === false || game?.status !== 'scheduled' || game.completed
     || !game.timeConfirmed || !(Date.parse(game.startTime) > now) || !board || board.league !== 'NBA'
     || board.boardDate !== row.result.date || board.home?.id !== game.home?.id || board.away?.id !== game.away?.id)
@@ -82,9 +93,10 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         {entry.score == null && <div className="scoreMeta">{entry.scoreUnavailableReason}</div>}
         <div className="scoreMeta">估計勝率 {pct(entry.winProbability)}｜水位 {num(entry.water, 3)}</div>
         {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(row, entry, now)}</div>}
-        {!entry.previousAnalysis && <div className="scoreMeta">Reader 讀盤 {captureClock.format(new Date(row.observedAt))}（台灣）</div>}
-        <small>{time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {captureClock.format(new Date(row.result.observedAt))}（台灣）｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
-          <p>讀盤時間是 Reader 看到盤面的時間。實際盤口或水位不同時，這筆評分不適用。</p>
+        {!entry.previousAnalysis && <><div className="scoreMeta">Reader 讀盤 {clock(row.observedAt)}（台灣）</div>
+          <div className="scoreMeta">{sourceClock(row)}</div></>}
+        <small>{time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {clock(row.result.source?.quoteObservedAt || row.result.observedAt)}（台灣）｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
+          <p>讀盤時間為 Reader 掃描時間。原盤時間記錄 NBA 頁面最近一次載入、報價重繪或變動，個別盤口可能維持原價。實際盤口或水位不同時，這筆評分不適用。</p>
           {history && <a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a>}
         </details>
         {locked && <NbaBetRecordButton readOnly entry={entry}/>}

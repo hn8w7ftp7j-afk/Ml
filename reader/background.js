@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.78';
+const VERSION = '2.1.79';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -330,6 +330,11 @@ function sanitizeCapture(raw) {
   const league = LEAGUES.includes(input.league) ? input.league : null;
   return {
     version: /^TAI888-DOM-CAPTURE-v2\.[12]\.0$/.test(input.version || '') ? input.version : '', league,
+    ...(league === 'NBA' ? {
+      nbaSourceUpdatedAt: iso(input.nbaSourceUpdatedAt),
+      nbaSourceUpdateKind: ['DOCUMENT_LOAD','NBA_MARKET_CHANGE','NBA_QUOTE_RENDER'].includes(input.nbaSourceUpdateKind)
+        ? input.nbaSourceUpdateKind : null,
+    } : {}),
     ...(['NHL','EPL','UCL'].includes(league) ? { pageLeagueLabel: String(input.pageLeagueLabel || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 100) } : {}),
     sourceHost: safeHost(`https://${input.sourceHost || ''}`) || safeHost(input.pageUrl), pageUrl: safeUrl(input.pageUrl), frameUrl: safeUrl(input.frameUrl), observedAt: iso(input.observedAt),
     tables: Array.isArray(input.tables) ? input.tables.slice(0, 12) : [],
@@ -905,6 +910,17 @@ async function rememberNbaDocument(tabs, scan, sources, now = Date.now()) {
     attemptedAt: old?.key === key ? old.attemptedAt : null } });
 }
 
+// Only an otherwise valid NBA document with expired quote evidence qualifies.
+// Never try to fix a conflict, parsing error, mixed tab or an active user by reload.
+function staleNbaDocument(scan, saved, now) {
+  const sources = scan.candidates.filter(row => row.parsed?.league === 'NBA');
+  if (!sources.length || !sources.every(row => row.tabId === saved.tabId && row.frameId === saved.frameId
+    && row.capture.nbaSourceUpdatedAt)) return false;
+  const result = selectAuthoritativeBoard(sources, { league: 'NBA', now });
+  return !result.ok && result.assessed?.length > 0 && result.assessed.every(row =>
+    row.issues.length === 1 && row.issues[0] === 'stale-nba-source-update');
+}
+
 async function repairSilentNbaDocument(tabs, scan, now = Date.now()) {
   const store = chrome.storage.session;
   if (!store) return;
@@ -919,16 +935,17 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now()) {
     return;
   }
   if (saved.attemptedAt != null) return;
-  if (tab.active !== false || tab.status !== 'complete' || tab.discarded || tab.pendingUrl || document.anyAnswer
-    || scan.candidates.some(item => item.parsed.league === 'NBA')) {
+  const stale = document.sourceFramesReplied && staleNbaDocument(scan, saved, now);
+  if (tab.active !== false || tab.status !== 'complete' || tab.discarded || tab.pendingUrl
+    || (!stale && (document.anyAnswer || scan.candidates.some(item => item.parsed.league === 'NBA')))) {
     if (saved.firstMiss != null) await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: null } });
     return;
   }
-  if (saved.firstMiss == null) {
+  if (!stale && saved.firstMiss == null) {
     await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: now } });
     return;
   }
-  if (now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return;
+  if (!stale && now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return;
   // Consume the single attempt before touching the tab so a worker restart
   // or an interrupted reload cannot request another refresh of this document.
   await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, attemptedAt: now } });
@@ -1106,6 +1123,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
           ? `${LABELS[league]}來源盤口仍不一致；已嘗試重新整理，已停止上傳並自動回報來源差異。${league === 'NBA' ? '冷卻後會在有限次數內重試。' : '請只保留一個相同日期與期間的標準盤來源。'}`
           : conflictRecovery?.state === 'EXHAUSTED'
           ? `NBA 來源盤口仍不一致，已達本次衝突的自動重整上限；已停止上傳並回報差異，請只保留一個正確的 NBA 標準盤來源。`
+          : league === 'NBA' && selection.assessed?.some(item => item.issues.some(issue => issue.endsWith('-nba-source-update')))
+          ? 'NBA 原盤未確認更新，已暫停上傳。請在原盤分頁按「修復讀取」或重新整理，再同步。'
           : `${LABELS[league]}已讀取，但檢查未通過${detail ? `：${detail}` : ''}`, readerVersion: VERSION };
       continue;
     }
@@ -1129,6 +1148,9 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       // the server. Each dated upload retains its intact original raw frame.
       const sourcePayload = soccer ? { ...selected.candidate.parsed } : selected.candidate.parsed;
       Object.assign(sourcePayload, { league, readerVersion: VERSION, deviceId: stored.deviceId, pageActivityAt: selected.pageActivityAt, expectedGameCount: selected.expectedGameCount, detectedGameCount: selected.detectedGameCount });
+      if (league === 'NBA') Object.assign(sourcePayload, {
+        nbaSourceUpdatedAt: selected.pageActivityAt, nbaSourceUpdateKind: selected.candidate.capture.nbaSourceUpdateKind,
+      });
       return { selected, sourcePayload, boardDates: !soccer && Array.isArray(boardDates) ? boardDates : null,
         sourceScopes: soccer && Array.isArray(sourceScopes) ? sourceScopes : [] };
     });
@@ -1234,8 +1256,8 @@ async function nbaHalfRepairSource(tab, scan) {
     || tab.status !== 'complete' || tab.pendingUrl || tab.discarded || !onlyNbaInTab(scan, tab.id)) return null;
   const saved = (await chrome.storage.session?.get(NBA_DOCUMENT_RECEIPT))?.[NBA_DOCUMENT_RECEIPT];
   const age = Date.now() - saved?.confirmedAt;
-  if (saved?.tabId !== tab.id || !Number.isFinite(age) || age < 0 || age > NBA_DOCUMENT_MAX_AGE
-    || !scan.candidates.every(({ tabId, frameId, parsed }) => tabId === tab.id && frameId === saved.frameId
+  if (saved?.tabId !== tab.id || !Number.isFinite(age) || age < 0 || age > NBA_DOCUMENT_MAX_AGE) return null;
+  if (!staleNbaDocument(scan, saved, Date.now()) && !scan.candidates.every(({ tabId, frameId, parsed }) => tabId === tab.id && frameId === saved.frameId
       && parsed?.league === 'NBA' && parsed.games?.length && parsed.games.every(game =>
         game.marketStatus === 'open' && game.fullRunline && game.fullTotal && !game.firstHalfRunline && !game.firstHalfTotal
         && game.marketStates?.firstHalfRunline === 'UNAVAILABLE' && game.marketStates?.firstHalfTotal === 'UNAVAILABLE'))) return null;

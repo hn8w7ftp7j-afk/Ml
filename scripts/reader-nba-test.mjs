@@ -45,7 +45,7 @@ function capture({ homeFirst = false, half = true, locked = false, league = 'NBA
   const halfSpread = half && !locked ? ['0.950', '2-20 0.910'] : ['', ''];
   if (homeFirst) { teams.reverse(); spread.reverse(); halfSpread.reverse(); }
   return {
-    version: 'TAI888-DOM-CAPTURE-v2.2.0', league, sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/#/BS', observedAt: now.toISOString(),
+    version: 'TAI888-DOM-CAPTURE-v2.2.0', league, sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/#/BS', observedAt: now.toISOString(), nbaSourceUpdatedAt: now.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD',
     tables: [{ headers, rows: [{ marketLocked: locked, cells: [cell(['10-05', '08:00']), cell(teams), cell(spread), cell(locked ? ['', ''] : [`${total} 大 0.980`, '小 0.920']), cell(halfSpread), cell(half && !locked ? ['小 0.940', `${halfTotal} 大 0.960`] : ['', ''])] }] }],
     diagnostics: { gameCount: 1, expectedGameCount: 1, lastMutationAt: now.toISOString() },
   };
@@ -76,6 +76,25 @@ assert.equal(wire.games[0].firstHalfTotal.line, '110-20');
 function candidate(input = capture(), frameId = 0, tabId = 1) { return { tabId, frameId, active: true, lastAccessed: +now, capture: input, parsed: parseTai888Capture(input, now) }; }
 assert.equal(assessBoardCandidate(candidate(), +now).ok, true);
 assert.equal(selectAuthoritativeBoard([candidate()], { league: 'NBA', now: +now }).ok, true);
+// Dec 22 regression: the transport heartbeat advanced every minute even
+// while the NBA document had been serving the very same expired slate.
+{
+  const stale = candidate(capture({ total: '235+50' }), 0, 17);
+  const read = rows => selectAuthoritativeBoard(rows, { league: 'NBA', now: +now, preferredTabId: 17 });
+  stale.capture.nbaSourceUpdatedAt = new Date(+now - 89 * 60_000).toISOString();
+  assert.deepEqual(read([stale]).assessed[0].issues, ['stale-nba-source-update']);
+  const changed = candidate(capture({ total: '234+50' }), 0, 18);
+  assert.equal(read([stale, changed]).selected.candidate.parsed.games[0].fullTotal.line, '234+50');
+  const rerender = candidate(capture({ total: '235+50' }));
+  rerender.capture.nbaSourceUpdatedAt = new Date(+now - 180_000).toISOString();
+  rerender.capture.nbaSourceUpdateKind = 'NBA_QUOTE_RENDER';
+  assert.equal(read([rerender]).selected.pageActivityAt, rerender.capture.nbaSourceUpdatedAt);
+  assert.equal(read([rerender, changed]).error, 'conflicting-duplicate-tabs');
+  rerender.capture.nbaSourceUpdateKind = 'XHR';
+  assert.equal(read([rerender]).ok, false);
+  delete changed.capture.nbaSourceUpdatedAt;
+  assert.equal(read([changed]).ok, false);
+}
 const partial = candidate(capture({ half: false }));
 assert.equal(partial.parsed.games[0].firstHalfRunline, null);
 assert.equal(partial.parsed.games[0].firstHalfTotal, null);

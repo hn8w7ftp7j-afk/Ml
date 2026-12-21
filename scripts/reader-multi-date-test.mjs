@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseTai888Capture, canonicalReaderPayload } from '../reader/parser.js';
 import { assessBoardCandidate, selectAuthoritativeBoard, readerPayloadsByDate } from '../reader/board-selector.js';
+import { marketArchivePayload } from '../reader/market-outbox.js';
 import { normalizeNbaReaderPayload } from '../lib/nba/reader.js';
 import { storeNbaReaderSnapshot, loadNbaReaderSnapshot } from '../lib/nba/reader-store.js';
 process.env.READER_STORE_MEMORY_ONLY = 'true';
@@ -13,20 +14,23 @@ const readerVersion = JSON.parse(readFileSync(new URL('../reader/manifest.json',
 const now = new Date('2026-10-09T07:44:00Z');
 const cell = pair => ({ pair, lines: pair });
 const row = (date, time, teams, spread, total) => ({ cells: [cell([date, time]), cell(teams), cell([`${spread} 0.950`, '0.950']), cell([`${total} 大 0.940`, '小 0.940']), cell(['','']), cell(['',''])] });
-const capture = { version: 'TAI888-DOM-CAPTURE-v2.2.0', league: 'NBA', sourceHost: 'tai888.in', pageUrl: 'https://tai888.in/newapp/#/BK', observedAt: now.toISOString(),
+const capture = { version: 'TAI888-DOM-CAPTURE-v2.2.0', league: 'NBA', sourceHost: 'tai888.in', pageUrl: 'https://tai888.in/newapp/#/BK', observedAt: now.toISOString(), nbaSourceUpdatedAt: now.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD',
   tables: [{ headers: ['時間','主客隊伍','全場讓分','全場大小','上半場讓分','上半場大小'], rows: [row('10-09','20:05',['HOU-火箭','DAL-獨行俠[主]'],'2平','225+50'),row('10-10','08:05',['MEM-灰熊','CHI-公牛[主]'],'3平','239+50')] }],
   diagnostics: { gameCount: 2, expectedGameCount: 2, lastMutationAt: now.toISOString() } };
 const parsed = parseTai888Capture(capture, now);
 const candidate = { capture, parsed, tabId: 1, frameId: 0, active: true };
 assert.equal(assessBoardCandidate(candidate, +now).ok, true);
 assert.equal(selectAuthoritativeBoard([candidate], { now: +now, league: 'NBA' }).ok, true);
-const payload = { ...parsed, readerVersion, deviceId: 'device-multi-date-test', pageActivityAt: now.toISOString(), expectedGameCount: 2, detectedGameCount: 2 };
+const payload = { ...parsed, readerVersion, deviceId: 'device-multi-date-test', pageActivityAt: now.toISOString(), nbaSourceUpdatedAt: now.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD', expectedGameCount: 2, detectedGameCount: 2 };
 const daily = readerPayloadsByDate(payload);
 assert.deepEqual(daily.map(p => p.boardDate), ['2026-10-09', '2026-10-10']);
 assert.deepEqual(daily.flatMap(p => p.games), parsed.games);
 for (const p of daily) {
   assert.equal(p.expectedGameCount, 1); assert.equal(p.detectedGameCount, 1);
   p.payloadHash = createHash('sha256').update(canonicalReaderPayload(p)).digest('hex');
+  const archive = marketArchivePayload(p);
+  assert.equal(archive.nbaSourceUpdatedAt, p.pageActivityAt);
+  assert.equal(archive.nbaSourceUpdateKind, 'DOCUMENT_LOAD');
   const snapshot = normalizeNbaReaderPayload(p, { deviceId: p.deviceId, headerVersion: p.readerVersion, now: +now });
   await storeNbaReaderSnapshot(snapshot);
   const stored = await loadNbaReaderSnapshot(p.boardDate);
@@ -192,3 +196,35 @@ assert.equal(state.readerStatuses.NBA.ok, true);
 assert.equal(state.readerStatuses.NBA.marketCount, 8, 'both full and both half markets per game reach backend normalization');
 assert.equal(state.nbaConflictRecoveryV1, undefined, 'only confirmed live receipt resets the incident budget');
 console.log('PASS actual NBA worker: duplicate-price rejection -> source reload -> fresh full/half capture -> strict backend normalization/save receipt; no conflicting-price upload');
+
+// A responsive but frozen source needs the same document and receipt guards as
+// a silent one. A real selector must reject it before a reload is requested.
+const watched = { id: 88, active: false, status: 'complete', url: 'https://tai888.in/newapp/#/BK' };
+const watchedFrames = [{ frameId: 0, documentId: 'confirmed-nba', url: watched.url }];
+const watchedSession = {};
+fakeChrome.storage.session = { get: async () => structuredClone(watchedSession),
+  set: async value => Object.assign(watchedSession, structuredClone(value)), remove: async key => delete watchedSession[key] };
+fakeChrome.tabs.query = async () => [watched];
+fakeChrome.tabs.get = async () => ({...watched});
+fakeChrome.webNavigation.getAllFrames = async () => structuredClone(watchedFrames);
+let watchedSource = structuredClone(completeSource);
+fakeChrome.tabs.sendMessage = async () => ({ok:true, capture:{readerVersion, captures:[watchedSource], seenCaptureVersion:'READER-SEEN-CAPTURE-v1'}});
+refreshedTabs.length = uploads.length = 0;
+await vm.runInContext("performSync('manual')", ctx);
+assert.ok(watchedSession.nbaDocumentRecoveryV1);
+watchedSource.nbaSourceUpdatedAt = new Date(+now - 181_000).toISOString();
+uploads.length = 0;
+watched.active = true;
+await vm.runInContext("performSync('alarm')", ctx);
+assert.deepEqual(refreshedTabs, [], 'do not refresh a foreground tab automatically');
+assert.equal(state.readerStatuses.NBA.ok, false);
+assert.match(state.readerStatuses.NBA.message, /未確認更新/);
+watched.active = false;
+await vm.runInContext("performSync('alarm')", ctx);
+await vm.runInContext("performSync('alarm')", ctx);
+assert.deepEqual(refreshedTabs, [88], 'one background refresh per previously confirmed, now expired document');
+assert.deepEqual(uploads, [], 'a stale rescan can neither save nor renew prices');
+watchedSource = { ...completeSource, nbaSourceUpdateKind: 'NBA_QUOTE_RENDER' };
+await vm.runInContext("performSync('manual')", ctx);
+assert.deepEqual(uploads, ['2026-10-09'], 'unchanged prices are accepted on independent source refresh');
+console.log('NBA expired source: active tab preserved, background recovery guarded, no heartbeat renewal, unchanged refresh accepted');

@@ -4,7 +4,7 @@ import { checkRateLimit, readJsonBody, requireApiAuth } from '../../../../lib/se
 import { latestNbaQuoteSourceDiagnostic } from '../../../../lib/reader-diagnostic-store.js';
 import { nbaReaderSyncFailure } from '../../../../lib/nba/reader-sync-diagnostic.js';
 import { validDate } from '../../../../lib/nba/identity.js';
-import { normalizeNbaReaderPayload, nbaReaderPublicView, assertNbaReaderMonotonic } from '../../../../lib/nba/reader.js';
+import { normalizeNbaReaderPayload, nbaReaderPublicView, nbaReaderEffectiveSnapshot, assertNbaReaderMonotonic } from '../../../../lib/nba/reader.js';
 import { loadNbaReaderSnapshot, storeNbaReaderSnapshot } from '../../../../lib/nba/reader-store.js';
 import { requireReaderHistorySaved } from '../../../../lib/reader-history-receipt.js';
 
@@ -52,12 +52,17 @@ export async function POST(request) {
   if (!rate.allowed) return respond(request, { ok: false, error: '請稍後再同步', retryAfter: rate.retryAfter }, 429);
   try {
     const payload = await readJsonBody(request, 600_000);
-    const snapshot = normalizeNbaReaderPayload(payload, { deviceId: token.deviceId, headerVersion: request.headers.get('x-reader-version') });
-    const previous = await loadNbaReaderSnapshot(snapshot.boardDate);
+    const submitted = normalizeNbaReaderPayload(payload, { deviceId: token.deviceId, headerVersion: request.headers.get('x-reader-version') });
+    const previous = await loadNbaReaderSnapshot(submitted.boardDate);
+    const snapshot = nbaReaderEffectiveSnapshot(previous, submitted);
     const duplicateCapture = previous?.clientPayloadHash === snapshot.clientPayloadHash
-      && previous?.observedAt === snapshot.observedAt && previous?.pageActivityAt === snapshot.pageActivityAt;
-    if (!duplicateCapture) assertNbaReaderMonotonic(previous, snapshot);
+      && previous.observedAt === submitted.observedAt
+      && (previous.reportedPageActivityAt || previous.pageActivityAt) === submitted.pageActivityAt
+      && previous.nbaSourceUpdateKind === submitted.nbaSourceUpdateKind;
+    if (!duplicateCapture) assertNbaReaderMonotonic(previous, submitted);
     const view = nbaReaderPublicView(duplicateCapture ? previous : snapshot);
+    const freshness = { status: view.status, observedAt: view.observedAt, pageActivityAt: view.pageActivityAt,
+      readerUpdateRequired: view.readerUpdateRequired };
     const counts = { openGameCount: view.openGameCount, lockedGameCount: view.lockedGameCount, unconfirmedGameCount: view.unconfirmedGameCount };
     const previousHistoryTracking = previous ? await requireReaderHistorySaved(previous) : null;
     if (duplicateCapture) return respond(request, {
@@ -65,16 +70,16 @@ export async function POST(request) {
       boardDate: previous.boardDate, gameCount: previous.gameCount,
       ...counts,
       rawGameCount: previous.gameCount, matchedGameCount: 0, marketCount: previous.marketCount,
-      directionCount: previous.marketCount * 2, observedAt: previous.observedAt,
-      pageActivityAt: previous.pageActivityAt, identityStatus: 'team_mapped_game_unverified',
+      directionCount: previous.marketCount * 2, ...freshness,
+      identityStatus: 'team_mapped_game_unverified',
       historyTracking: previousHistoryTracking, message: `NBA 已確認保存 ${previous.gameCount} 場、${previous.marketCount} 個市場`,
     });
     const historyTracking = await requireReaderHistorySaved(snapshot);
-    const storage = await storeNbaReaderSnapshot(snapshot);
+    const storage = await storeNbaReaderSnapshot(submitted, { expectedActivityAt: snapshot.pageActivityAt });
     console.info('[NBA_READER_CAPTURE_ACCEPTED]', { code: 'NBA_READER_CAPTURE_ACCEPTED', status: 200, boardDate: snapshot.boardDate,
       gameCount: snapshot.gameCount, marketCount: snapshot.marketCount, readerVersion: snapshot.readerVersion });
     return respond(request, { ok: true, captured: true, boardDate: snapshot.boardDate, gameCount: snapshot.gameCount,
-      ...counts,
+      ...counts, ...freshness,
       rawGameCount: snapshot.gameCount, matchedGameCount: 0, marketCount: snapshot.marketCount, directionCount: snapshot.marketCount * 2,
       identityStatus: 'team_mapped_game_unverified', ...storage, historyTracking, allRequiredWritesSucceeded: true,
       message: `NBA 已讀取 ${snapshot.gameCount} 場、${snapshot.marketCount} 個市場` });

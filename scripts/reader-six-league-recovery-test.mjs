@@ -36,7 +36,7 @@ const captures = definitions.map(([league, heading, away, home]) => {
     record(3, ['19:00', home, '0.950', '小 0.940']),
   ], { expectedLeague: league });
   assert.equal(normalized.diagnostics.gameCount, 1, league);
-  return { league, sourceHost: 'tai888.in', pageUrl: 'https://tai888.in/newapp/', observedAt: now.toISOString(), pageLeagueLabel: heading,
+  return { league, sourceHost: 'tai888.in', pageUrl: 'https://tai888.in/newapp/', observedAt: now.toISOString(), nbaSourceUpdatedAt: now.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD', pageLeagueLabel: heading,
     tables: normalized.tables, diagnostics: { ...normalized.diagnostics, lastMutationAt: now.toISOString() } };
 });
 const event = { addListener() {} }, uploaded = [];
