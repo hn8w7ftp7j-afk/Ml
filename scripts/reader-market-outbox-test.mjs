@@ -30,6 +30,7 @@ function board(league, line = '2平') {
         cell([`${line} 0.950`, '0.950']), cell(['大2.5 0.940', '小 0.940']), cell(['主勝 1.200', '和 2.200', '客勝 1.800'])] }] }],
     diagnostics: { gameCount: 1, expectedGameCount: 1, lastMutationAt: observedAt } };
   return { league, sourceHost: 'tai888.in', pageUrl: 'https://tai888.in/newapp/', observedAt,
+    ...(league === 'NBA' ? { nbaSourceUpdatedAt: observedAt, nbaSourceUpdateKind: 'DOCUMENT_LOAD' } : {}),
     tables: [{ headers: ['時間', '主客隊伍', '全場讓分', '全場大小', '獨贏', '一輸二贏', '上半場讓分', '上半場大小'],
       rows: [{ cells: [cell(['10-30', '20:05']), cell(teams[league]), cell([`${line} 0.950`, '0.950']),
         cell([`${league === 'NBA' ? '225+50' : '7+50'} 大 0.940`, '小 0.940']), cell([]), cell([]),
@@ -38,6 +39,7 @@ function board(league, line = '2平') {
 }
 function payload(league = 'MLB', line = '2平') {
   const result = { ...parser.parseTai888Capture(board(league, line), new Date(clock)), readerVersion,
+    ...(league === 'NBA' ? { nbaSourceUpdatedAt: observedAt, nbaSourceUpdateKind: 'DOCUMENT_LOAD' } : {}),
     pageActivityAt: observedAt, expectedGameCount: 1, detectedGameCount: 1, deviceId: 'fixture-device' };
   assert.deepEqual(result.parseIssues, [], league);
   result.payloadHash = sha(parser.canonicalReaderPayload(result)); return result;

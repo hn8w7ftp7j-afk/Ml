@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../app/nba/main-workspace.js', import.meta.
 const start = source.slice(source.indexOf('  async function start('), source.indexOf('  const changeDate'));
 for (const prepare of [() => new Promise(() => {}), () => Promise.reject(new Error('push unavailable')), () => { throw new Error('push blocked'); }]) {
   let submissions = 0, boardReads = 0, job;
-  const board = { date: '2026-10-06', tasks: [{ nbaQuery: { id: '401898388' }, game: { id: 'nba:espn:game:401898388' } }] };
+  const board = { date: '2026-10-06', rows: [{ canAnalyze: true, result: null }], tasks: [{ nbaQuery: { id: '401898388' }, game: { id: 'nba:espn:game:401898388' } }] };
   const context = vm.createContext({ AbortController, readerWait: { current: null }, operation: { current: false }, busy: false, jobRef: { current: null }, nbaBatchLoaded: true, allRun: { runId: 'prior-global-batch' }, notification: { current: { prepare } }, prepareNbaNotification,
     date: '2026-10-05', dateRef: { current: '2026-10-05' }, load: async () => { boardReads++; return board; }, crypto: { randomUUID: () => 'fixture-uuid' }, Date,
     setStarting() {}, setError() {}, setMessage() {}, setProgress() {}, setRows() {}, store: () => true, setJob: value => { job = value; },
@@ -15,6 +15,14 @@ for (const prepare of [() => new Promise(() => {}), () => Promise.reject(new Err
   vm.runInContext(start + '\nthis.startNba = start;', context);
   await Promise.race([context.startNba(), new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('notification blocked analysis')), 500); timer.unref(); })]);
   assert.equal(boardReads, 1); assert.equal(submissions, 1); assert.equal(job.status, 'running'); assert.equal(job.supersedesBatchRunId, 'prior-global-batch'); assert.equal(context.operation.current, false);
+  board.readerUpdateRequired = true;
+  let blockedMessage = '';
+  context.setMessage = message => { blockedMessage = message; };
+  await context.startNba();
+  assert.equal(boardReads, 2);
+  assert.equal(submissions, 1, 'a legacy rescan cannot relaunch a previously eligible task');
+  assert.match(blockedMessage, /更新 Reader/);
+  assert.equal(context.operation.current, false);
 }
 // Mount effects run before the restored state triggers another render. An old
 // all-league notification and a late poll may both arrive in that interval.
