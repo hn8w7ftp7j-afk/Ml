@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
+import { load } from 'cheerio';
+import { createRequire } from 'node:module';
 import {
   discoverLoginFormForTest,
   extractVisibleTextForTest,
   tai888SourceStatus,
 } from '../lib/tai888-source.js';
 import { oddsApiWindow, strictIsoSeconds } from '../lib/reference-time.js';
+
+// Exercise both import paths. Selector engines rely on the DOM predicates
+// that were moved to domhandler in domutils 4.
+for (const parse of [load, createRequire(import.meta.url)('cheerio').load]) {
+  const $ = parse('<table><tr><td>219平</td><td>113-50</td></tr></table>');
+  assert.equal($('table tr:has(td) td:first').text(), '219平');
+  assert.equal($('tr').children('td:not(:first)').text(), '113-50');
+  assert.equal($('td:contains(113)').length, 1);
+}
 
 const form = discoverLoginFormForTest(`
 <html><body>
