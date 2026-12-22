@@ -80,6 +80,11 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
   const savedOnly = ledger.records.filter(record => record.date === date && record.status !== 'CANCELLED'
     && (filter === 'all' || record.marketKey === filter) && upcoming.has(record.gameId)
     && !shown.has(`${record.gameId}:${record.marketKey}:${record.side}`));
+  const pendingOnly = [...(ledger.attempts?.values() ?? [])].filter(attempt => attempt.date === date
+    && (filter === 'all' || attempt.marketKey === filter) && upcoming.has(attempt.gameId)
+    && !shown.has(`${attempt.gameId}:${attempt.marketKey}:${attempt.side}`)
+    && !ledger.records.some(row => row.date === date && row.gameId === attempt.gameId
+      && row.marketKey === attempt.marketKey && row.side === attempt.side));
   const renderEntry = (entry, index) => {
     const locked = entryReadOnly(entry);
     const row = displayRows.find(item => item.game.id === entry.game.id);
@@ -115,6 +120,15 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     <p className="rankingMeta">{date}｜{ranking.currentGames} 場分析｜{visibleDirections} 個方向｜{view === 'order' ? '依開賽時間｜非推薦' : scoredDirections === visibleDirections ? '依 S 分數由高到低' : `${scoredDirections} 個已評分｜未評分方向不列名次`}</p>
     {!hasReadOnlyRows && ranking.outdatedGames > 0 && <p className="muted">{ranking.outdatedGames} 場分析已失效，請更新盤口並重新分析。</p>}
     {ranking.pendingGames > 0 && <p className="muted">{ranking.pendingGames} 場待分析。</p>}
+    {ledger.status === 'ready' && <button type="button" className="mini secondary" onClick={() => ledger.load()}
+      disabled={ledger.settling || ledger.pending?.size > 0}>重新核對紀錄</button>}
+    {pendingOnly.length > 0 && <section aria-label="待確認方向"><h3>待確認方向</h3>{pendingOnly.map(attempt => {
+      const row = upcoming.get(attempt.gameId);
+      return <div className="nbaArchivedRecord" key={`${attempt.gameId}:${attempt.marketKey}:${attempt.side}`}>
+        <strong>{attempt.away}（客）@ {attempt.home}（主）</strong>
+        <NbaBetRecordButton entry={{ ...attempt, game: row.game }} allowNew={false} readOnly={unverified(row)}/>
+      </div>;
+    })}</section>}
     {view === 'ranking' ? ranking.entries.map(renderEntry) : groups.map((group, index) => <div className="betOrderGame" key={group.key}>
       <div className="betOrderGameHead"><div><span>第 {index + 1} 場</span><strong>{name(group.entries[0].game.away)}（客）@ {name(group.entries[0].game.home)}（主）</strong></div><time>{time(group.gameDate)}（台灣）</time></div>
       {group.entries.map(renderEntry)}

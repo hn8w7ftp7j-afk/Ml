@@ -7,7 +7,7 @@ import { loadNbaUpcomingBoard } from '../lib/nba/analysis-ui-policy.js';
 import { sameNbaAnalysisGame, nbaAnalysisMatchesGame } from '../lib/nba/analysis-job-display.js';
 import { analyzeNbaPreseason } from '../lib/nba/preseason-model.js';
 import { buildNbaShadowRanking, buildNbaShadowOrder, buildNbaBetReminder } from '../lib/nba/shadow-ranking.js';
-import { nbaBetRevisionFields, readNbaBetRetries, storeNbaBetRetries } from '../lib/nba/manual-bet-retry.js';
+import { nbaBetRevisionFields, readNbaBetRetries, storeNbaBetRetries, stageNbaBetRetry, clearNbaBetRetry } from '../lib/nba/manual-bet-retry.js';
 import { nbaManualRecordStats } from '../lib/nba/manual-bet-stats.js';
 
 // Exercise the actual provider and its effects without a DOM or real timers.
@@ -85,6 +85,8 @@ function mount(initialProps, tabData = new Map()) {
       if (id.endsWith('/bet-analysis-evidence.js')) return { NbaBetAnalysisEvidence: 'NbaBetAnalysisEvidence' };
       if (id.endsWith('/manual-bet-retry.js')) return {
         nbaBetRevisionFields,
+        stageNbaBetRetry: payload => stageNbaBetRetry(payload, sandbox.window),
+        clearNbaBetRetry: record => clearNbaBetRetry(record, sandbox.window),
         readNbaBetRetries: date => readNbaBetRetries(date, sandbox.window),
         storeNbaBetRetries: (date, attempts) => storeNbaBetRetries(date, attempts, sandbox.window),
       };
@@ -135,6 +137,7 @@ assert.equal(changes.at(-1).state, 'pending');
 assert.equal(changes.at(-1).label, '下注狀態待同步');
 assert.equal(state.requests.length, 1, 'unselected NBA must still load its ledger');
 assert.ok(state.button({entry:moved}).props.disabled, 'unknown ledger state cannot create a new record');
+assert.match(state.actionText({ entry: moved, allowNew: false }), /帳本同步中/);
 assert.match(state.requests[0].url, /date=2026-10-19$/);
 await state.respond(state.requests.shift(), { ok: true, records: [] });
 assert.equal(changes.at(-1).state, 'unbet');
@@ -145,6 +148,7 @@ assert.equal(changes.at(-1).label, '有高分未下注｜盤口待更新');
 await state.update({ quotesCurrent: true });
 
 assert.equal(state.button({ entry, allowNew: false }), undefined, 'an archived price with no record cannot create a new bet');
+assert.match(state.actionText({ entry, allowNew: false }), /查無已保存紀錄/);
 const currentButton = state.button({ entry });
 assert.equal(currentButton.props.children, '紀錄實際下注');
 let action = currentButton.props.onClick();
@@ -186,7 +190,8 @@ for (const differentPosition of [
   assert.equal(state.button({entry:differentPosition}).props.disabled, false);
   assert.match(otherText, /紀錄實際下注/);
   assert.doesNotMatch(otherText, /已下注|115平/, 'a confirmed record belongs only to its game, period, market and direction');
-  assert.equal(state.actionText({ entry: differentPosition, readOnly: true }), '');
+  assert.equal(state.actionText({ entry: differentPosition, readOnly: true }), '查無已保存紀錄');
+  assert.equal(state.button({ entry: differentPosition, readOnly: true }), undefined);
 }
 
 for (const [operation, status, expected] of [['cancel', 'CANCELLED', 'unbet'], ['restore', 'OPEN', 'all_bet']]) {
@@ -257,7 +262,8 @@ assert.equal(state.ledger().records.length, 0);
 await state.respond(oldDateRead, { ok: true, records: [record] });
 assert.equal(changes.at(-1).state, 'pending', 'an old-date request finishing late must remain isolated');
 await state.respond(state.requests.shift(), { ok: true, records: [record] });
-assert.equal(changes.at(-1).state, 'unbet', 'wrong-date records in a response must not satisfy current-date candidates');
+assert.equal(changes.at(-1).state, 'pending', 'wrong-date responses cannot prove either presence or absence');
+assert.equal(state.ledger().status, 'failed');
 assert.equal(changes.at(-1).date, '2026-10-20');
 
 state.document.visibilityState = 'hidden'; await state.tick();
@@ -378,12 +384,59 @@ receiptUi.unmount();
 const unavailable = mount({ date, active: true, candidates: [candidate] });
 await unavailable.respond(unavailable.requests.shift(), { ok: false, error: 'database unavailable' }, false);
 assert.equal(unavailable.ledger().status, 'failed');
+assert.match(unavailable.actionText({ entry: moved, allowNew: false }), /帳本待同步.*重新同步帳本/);
 assert.equal(unavailable.button({ entry: moved }).props.disabled, true);
 assert.match(unavailable.actionText({ entry: moved }), /重新同步帳本/, 'the first failed read needs a working recovery action');
-await unavailable.event('window:focus');
+await unavailable.event('window:online');
 await unavailable.respond(unavailable.requests.shift(), { ok: true, records: [record] });
 assert.match(unavailable.actionText({ entry: moved }), /115平/);
 unavailable.unmount();
+
+// A → B → A while two writes are outstanding. The original response is
+// obsolete, but the new read must not stay blocked until the 30-second poll.
+const revisit = mount({ date, active: true, candidates: [candidate] });
+await revisit.respond(revisit.requests.shift(), { ok: true, records: [] });
+const firstWrite = revisit.ledger().save(entry);
+const otherWrite = revisit.ledger().save({ ...entry, marketKey: 'fullTotal', line: '219平' });
+const firstPost = revisit.requests.shift(), otherPost = revisit.requests.shift();
+assert.equal(firstPost.options.keepalive, true);
+await revisit.update({ date: '2026-10-20' });
+const dayB = revisit.requests.shift();
+await revisit.update({ date });
+assert.equal(revisit.requests.length, 0);
+const otherTicket = { ...record, marketKey: 'fullTotal', id: 'other-ticket', line: '219平' };
+await revisit.respond(otherPost, { ok: true, persistence: 'durable_database', record: otherTicket });
+await otherWrite;
+assert.equal(revisit.requests.length, 0, 'do not race a partial read with remaining writes');
+await revisit.respond(firstPost, { ok: true, persistence: 'durable_database', record });
+await firstWrite;
+assert.equal(revisit.requests.length, 1, 'one read as soon as the last pending write completes');
+const refreshed = revisit.requests.shift();
+assert.match(refreshed.url, /date=2026-10-19$/);
+assert.equal(refreshed.options.method ?? 'GET', 'GET');
+await revisit.respond(refreshed, { ok: true, records: [record, otherTicket] });
+await revisit.respond(dayB, { ok: true, records: [] });
+assert.equal(revisit.ledger().records.length, 2);
+assert.match(revisit.actionText({ entry: moved, allowNew: false }), /已下注.*115平/);
+assert.match(revisit.actionText({ entry: { ...moved, marketKey: 'fullTotal' }, allowNew: false }), /已下注.*219平/);
+revisit.unmount();
+
+for (const committed of [false, true]) {
+  const uncertain = mount({ date, active: true, candidates: [candidate] });
+  await uncertain.respond(uncertain.requests.shift(), { ok: true, records: [] });
+  const posting = uncertain.ledger().save(entry);
+  await uncertain.respond(uncertain.requests.shift(), { ok: false, error: '回覆中斷' }, false);
+  await posting;
+  assert.equal(uncertain.requests.length, 1);
+  const check = uncertain.requests.shift();
+  assert.equal(check.options.method ?? 'GET', 'GET');
+  await uncertain.respond(check, { ok: true, records: committed ? [record] : [] });
+  const label = uncertain.actionText({ entry: moved, allowNew: false });
+  assert.match(label, committed ? /已下注.*115平/ : /紀錄待確認.*115平.*依原盤重試/);
+  if (!committed) assert.doesNotMatch(label, /已下注/);
+  assert.equal(uncertain.requests.length, 0, 'never automatically repeat a POST');
+  uncertain.unmount();
+}
 
 // Run the actual board loader and refresh effect with another league still busy.
 // The fixture has a genuine qualifying preseason direction; stale quotes must
