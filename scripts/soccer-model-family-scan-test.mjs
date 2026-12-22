@@ -9,7 +9,14 @@ const fixture=await soccerSqlFixture(),{db}=fixture;
 const old={DATABASE_URL:process.env.DATABASE_URL,DATABASE_V2_URL:process.env.DATABASE_V2_URL};
 process.env.DATABASE_URL='postgres://fixture.invalid/model-family-scan';delete process.env.DATABASE_V2_URL;
 const scan=await import('../lib/soccer/model-family-scan.js');
-const query=async(sql,params=[]) => (await db.query(sql,params)).rows;
+// Pin only the synthetic replay's observation time to this fixed EPL plan.
+// Database lease, expiry and CAS operations still run against the live SQL clock.
+const queryAt=observedAt=>async(sql,params=[]) => {
+  if(sql==='SELECT clock_timestamp() AS observed_at')
+    return (await db.query('SELECT $1::timestamptz AS observed_at',[observedAt])).rows;
+  return (await db.query(sql,params)).rows;
+};
+const query=queryAt('2026-12-20T12:00:00.000Z');
 const iso=value=>new Date(value).toISOString(),day=86400000;
 const scope={league:'epl',period:'FT'};
 const rejects=(action,code,status=503)=>assert.rejects(action,error=>error.message===code&&error.status===status);
@@ -178,8 +185,8 @@ try {
   assert.equal(removed.excludedReasons.SOURCE_RESULT_CONFLICT,1,'a later correction removes an earlier page game before fitting');
 
   let freezeInput,freezeMetadata;
-  const [{observed_at:freezeDbNow}]=await query('SELECT clock_timestamp() AS observed_at');
-  const frozen=await scan.freezeSoccerModelFamilyScan({...scope,cursor:final.cursor},{...ordinary,clock:()=>0,
+  const freezeDbNow='2026-12-21T23:59:59.999Z';
+  const frozen=await scan.freezeSoccerModelFamilyScan({...scope,cursor:final.cursor},{...ordinary,query:queryAt(freezeDbNow),clock:()=>0,
     metadata:async args=>{freezeMetadata=args;return structuredClone(source);},
     freeze:async input=>{freezeInput=input;return {status:'TEST_ONLY_FREEZE_RECEIPT'};}});
   assert.equal(frozen.freeze.status,'TEST_ONLY_FREEZE_RECEIPT');assert.deepEqual(freezeInput.artifact,final.confidenceSet);
@@ -187,6 +194,13 @@ try {
   assert.equal(freezeInput.testFrom,iso((Math.floor(new Date(freezeDbNow).getTime()/day)+1)*day),
     'the future test boundary comes from the current database day, never a caller clock');
   assert.equal(freezeInput.testBefore,'2026-12-23T00:00:00.000Z');restrictions(frozen);
+  // At midnight the next UTC day equals the exclusive end. Never write a
+  // receipt for a zero-length or expired test window, even with a stale caller.
+  for(const observedAt of ['2026-12-22T00:00:00.000Z','2026-12-23T00:00:00.000Z'])
+    await rejects(()=>scan.freezeSoccerModelFamilyScan({...scope,cursor:final.cursor},{
+      ...ordinary,query:queryAt(observedAt),clock:()=>0,
+      freeze:async()=>{throw Error('expired window reached freeze');},
+    }),'MODEL_FAMILY_TEST_PLAN_EXPIRED',409);
   for(const changed of [{...source,sourceRevision:hash('post-replay-source-change')},
     {...source,baseline:{...baseline,trainingHash:hash('post-replay-training-change')}}])
     await rejects(()=>scan.freezeSoccerModelFamilyScan({...scope,cursor:final.cursor},{...ordinary,metadata:async()=>changed,

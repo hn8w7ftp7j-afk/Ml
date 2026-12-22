@@ -56,7 +56,7 @@ import {
 } from '../lib/cloud-ledger-receipt.js';
 import { priceComparisonLabel, verifiedClosingPriceForBet } from '../lib/bet-price-feed.js';
 import { summarizeOriginalBetPricesAsync } from '../lib/bet-price-summary.js';
-import { BET_PERIODS, FULL_TOTAL_STAT_FILTERS, fullTotalStatDirection, FIRST5_TOTAL_STAT_FILTERS, matchesBetStatMarket, betStatMarketLabel, first5TotalStatDirection, filterBetLedgerByPeriod, hasUnverifiedFirst5Settlement, summarizeBetLedger } from '../lib/bet-stats.js';
+import { BET_PERIODS, FULL_TOTAL_STAT_FILTERS, fullTotalStatDirection, FIRST5_TOTAL_STAT_FILTERS, matchesBetStatMarket, betStatMarketLabel, first5TotalStatDirection, summarizeBetPeriod, hasUnverifiedFirst5Settlement, summarizeBetLedger } from '../lib/bet-stats.js';
 import { RUNLINE_STAT_GROUPS, runlineStatRole } from '../lib/bet-stats.js';
 import {
   SCORE_BUCKETS,
@@ -1163,10 +1163,11 @@ function BetLedgerDashboard({ bets, cloudLedgerStatus, cloudLedgerBusy, settleme
   const [originalPriceSummaryState, setOriginalPriceSummaryState] = useState(null);
   const priceFeedBusyRef = useRef(false);
   const priceFeedRetryAtRef = useRef(0);
-  const periodBets = useMemo(() => filterBetLedgerByPeriod(allBets, period), [allBets, period]);
-  const leagueBets = useMemo(() => selectedLeague === 'ALL'
-    ? periodBets
-    : periodBets.filter(bet => performanceLeagueId(bet?.league) === selectedLeague), [periodBets, selectedLeague]);
+  const leagueHistory = useMemo(() => selectedLeague === 'ALL'
+    ? allBets
+    : allBets.filter(bet => performanceLeagueId(bet?.league) === selectedLeague), [allBets, selectedLeague]);
+  const { rows: leagueBets, summary: leagueSummary, historyCount } = useMemo(
+    () => summarizeBetPeriod(leagueHistory, period), [leagueHistory, period]);
   const filteredBets = useMemo(() => leagueBets.filter(bet => matchesBetStatMarket(bet, selectedMarket)), [leagueBets, selectedMarket]);
   const detailPageSize = 50;
   const detailPageCount = Math.max(1, Math.ceil(filteredBets.length / detailPageSize));
@@ -1175,7 +1176,8 @@ function BetLedgerDashboard({ bets, cloudLedgerStatus, cloudLedgerBusy, settleme
   useEffect(() => { setDetailPage(0); }, [period, selectedLeague, selectedMarket]);
   const unclassifiedFirst5 = leagueBets.filter(bet => bet?.market === '上半大小' && first5TotalStatDirection(bet) == null).length;
   const unclassifiedFull = leagueBets.filter(bet => bet?.market === '全場大小' && fullTotalStatDirection(bet) == null).length;
-  const summary = useMemo(() => summarizeBetLedger(filteredBets).overall, [filteredBets]);
+  const summary = useMemo(() => selectedMarket === 'ALL'
+    ? leagueSummary : summarizeBetLedger(filteredBets).overall, [filteredBets, selectedMarket, leagueSummary]);
   const originalPriceSummary = originalPriceSummaryState?.bets === filteredBets
     && originalPriceSummaryState?.prices === priceFeed ? originalPriceSummaryState.summary : null;
   useEffect(() => {
@@ -1261,8 +1263,8 @@ function BetLedgerDashboard({ bets, cloudLedgerStatus, cloudLedgerBusy, settleme
     {settlementNotice && <p role="status">{settlementNotice}</p>}
     {priceFeedError && <p role="status">{priceFeedError}</p>}
     {nbaLedger.invalidRecords > 0 && <p role="alert">NBA 有 {nbaLedger.invalidRecords} 筆原始紀錄無法驗證，已隔離，未納入績效。</p>}
-    <div className="periodTabs" aria-label="下注期間">
-      {BET_PERIODS.map(item => <button key={item.id} className={period === item.id ? 'active' : ''} onClick={() => choosePeriod(item.id)}>{item.label}</button>)}
+    <div className="periodTabs ledgerPeriodTabs" aria-label="下注期間">
+      {BET_PERIODS.map(item => <button key={item.id} aria-pressed={period === item.id} className={period === item.id ? 'active' : ''} onClick={() => choosePeriod(item.id)}>{item.label}</button>)}
     </div>
     <div className="ledgerPath">{periodLabel}｜{leagueLabel}｜{marketLabel}</div>
     {statsReady ? <SummaryCards summary={summary} originalPriceSummary={originalPriceSummary}/> : <p role="status">{ledgerBusy || [nbaLedger.state, eplLedger.state, uclLedger.state].includes('loading') ? '帳本同步中，完成後顯示完整績效。' : '帳本尚未完整讀取，暫不顯示合計。'}</p>}
@@ -1276,6 +1278,13 @@ function BetLedgerDashboard({ bets, cloudLedgerStatus, cloudLedgerBusy, settleme
 
     <div className="ledgerSectionHead"><h3>2. {leagueLabel}｜四種市場輸贏</h3>{selectedMarket !== 'ALL' && <button className="textButton" onClick={() => setSelectedMarket('ALL')}>回全部市場</button>}</div>
     {statsReady && <>
+    <div className="ledgerPeriodScope">
+      <span>{period === 'ALL' ? '全部期間' : periodLabel} · {leagueSummary.bets} 注（依台北下注時間）</span>
+      {historyCount > 0 && <button type="button" className="mini secondary" onClick={() => {
+        setSelectedMarket('ALL');
+        choosePeriod('ALL');
+      }}>查看全部 {historyCount} 注</button>}
+    </div>
     <div className="breakdownGrid marketBreakdown">
       {MARKET_ORDER.map(market => {
         const rows = leagueBets.filter(bet => bet?.market === market);
@@ -1322,7 +1331,10 @@ function BetLedgerDashboard({ bets, cloudLedgerStatus, cloudLedgerBusy, settleme
     {unclassifiedFirst5 > 0 && <p className="muted">{unclassifiedFirst5} 筆上半大小紀錄的方向缺失或衝突：保留在合計與原明細，不擅自歸入大分或小分。</p>}
     </>}
 
-    <div className="ledgerSectionHead"><h3>3. 下注明細</h3><span>{filteredBets.length} 注｜不可變帳本</span></div>
+    <div className="ledgerSectionHead ledgerDetailsHead">
+      <h3>3. 下注明細</h3>
+      <span>不可變帳本｜{statsReady ? <>{filteredBets.length} 筆紀錄{summary.cancelled > 0 && `（含 ${summary.cancelled} 筆已取消）`}</> : '帳本尚未完整讀取'}</span>
+    </div>
     {detailPageCount > 1 && <nav className="periodTabs" aria-label="下注明細分頁"><button disabled={activeDetailPage === 0} onClick={() => setDetailPage(activeDetailPage - 1)}>上一頁</button><span role="status">第 {activeDetailPage + 1}／{detailPageCount} 頁｜每頁 {detailPageSize} 筆｜總計含全部紀錄</span><button disabled={activeDetailPage === detailPageCount - 1} onClick={() => setDetailPage(activeDetailPage + 1)}>下一頁</button></nav>}
     {filteredBets.length ? detailBets.map(bet => <div className="betRow" key={bet.id}>
       <div><strong><span className="leagueBadge inline">{bet.league}</span>{translateTeamText(bet.pick)}｜{waterText(bet.water)}</strong><span>{translateTeamText(bet.matchup)}｜{bet.market}｜{hasUnverifiedFirst5Settlement(bet) ? '舊賽果待核驗' : statusText(bet.status)}{bet.status === 'SETTLED' && !hasUnverifiedFirst5Settlement(bet) && bet.settlement?.outcome ? `｜${outcomeText(bet.settlement.outcome)}` : ''}</span><small>下注：{localTime(bet.placedAt)}｜{Number(bet.stake || 0).toLocaleString()}元｜{isNativePerformanceBet(bet) ? '本人申報原始紀錄' : `下注時 ${compactModelMetrics(bet)}`}｜{hasUnverifiedFirst5Settlement(bet) ? '原始下注保留；缺少正式上半比分，暫不納入結算績效' : String(bet.performanceEligibility || '').startsWith('EXCLUDED_') ? '不可驗證舊紀錄：不納入績效' : isNativePerformanceBet(bet) ? (bet.settlement?.source === 'SELF_REPORTED_USER_CONFIRMED' ? '帳戶自行申報損益｜未推定勝負' : '實際紀錄績效｜未納入模型驗證') : '實際下注績效已收錄｜S分數僅作影子分組'}</small>
@@ -2028,6 +2040,7 @@ export default function Home() {
   const [bets, setBets] = useState([]);
   const [, setCalibrationStatus] = useState(null);
   const [betPeriod, setBetPeriod] = useState('TODAY');
+  const [performancePeriod, setPerformancePeriod] = useState('ALL');
   const [betLeague, setBetLeague] = useState('ALL');
   const [betMarket, setBetMarket] = useState('ALL');
   const [storageReady, setStorageReady] = useState(false);
@@ -5507,7 +5520,7 @@ export default function Home() {
 
     {tab === 'scorePerformance' && <ScorePerformanceDashboard bets={bets} cloudLedgerStatus={cloudLedgerStatus}/>}
 
-    {tab === 'performanceStats' && <BetLedgerDashboard bets={bets} cloudLedgerStatus={cloudLedgerStatus} cloudLedgerBusy={cloudLedgerBusy} settlementNotice={settlementNotice} onRetryLedger={probeCloudLedgerRecovery} period={betPeriod} setPeriod={setBetPeriod} selectedLeague={betLeague} setSelectedLeague={setBetLeague} selectedMarket={betMarket} setSelectedMarket={setBetMarket} refreshSettlements={refreshSettlements} onCancel={cancelBet}/>}
+    {tab === 'performanceStats' && <BetLedgerDashboard bets={bets} cloudLedgerStatus={cloudLedgerStatus} cloudLedgerBusy={cloudLedgerBusy} settlementNotice={settlementNotice} onRetryLedger={probeCloudLedgerRecovery} period={performancePeriod} setPeriod={setPerformancePeriod} selectedLeague={betLeague} setSelectedLeague={setBetLeague} selectedMarket={betMarket} setSelectedMarket={setBetMarket} refreshSettlements={refreshSettlements} onCancel={cancelBet}/>}
 
     {tab === 'settings' && <section className="panel"><div className="panelHead"><h2>{activeLeague.label}｜設定</h2><span className={`state ${activeLeague.status}`}>{nbaSelected ? '全場大小分析｜模型驗證中' : activeLeague.statusLabel}</span></div><div className="settingsGrid"><label>每筆實際下注金額<input type="number" value={settings.unitValue} min="100" step="100" onChange={event => setSettings(value => ({ ...value, unitValue: Number(event.target.value) || 10000 }))}/></label></div><div className="settingsNote"><b>模型：{activeLeague.modelFamily}</b><br/>每場正反方向、讓分大小、全場與上半場共用一份PIT凍結聯合比分分布；Tai888只提供待評估的成交盤口與水位，不改寫模型概率。前台固定以S分數為主，W與R是模型估計，不是實際收益率；Tai888差距、外部市場方向與極高EV只作WARNING，不改原始S。全場大分正常保留於分析與候選順序，仍依原有門檻與 QA 判定；資料、合約、比分分布、正反鏡像與逐腿結算等實質QA錯誤仍會BLOCK。此金額只供實際下注帳本紀錄；帳本仍依台灣信用盤逐腿結算與每萬退150規則計算。</div></section>}
 
