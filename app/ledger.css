@@ -36,6 +36,32 @@
   color: #fff;
 }
 
+.ledgerPeriodTabs {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+.ledgerPeriodTabs button {
+  flex: 1 0 3.5rem;
+  padding-inline: 6px;
+  min-height: 44px;
+}
+
+.ledgerPeriodScope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  color: #b6d4ef;
+  font-size: 14px;
+}
+
+.ledgerPeriodScope button {
+  min-height: 44px;
+}
+
 .ledgerPath {
   margin-top: 12px;
   padding: 10px 12px;
@@ -86,6 +112,10 @@
   margin-top: 22px;
   border-top: 1px solid #29435e;
   padding-top: 17px;
+}
+
+.ledgerDetailsHead {
+  flex-wrap: wrap;
 }
 
 .ledgerSectionHead h3 {

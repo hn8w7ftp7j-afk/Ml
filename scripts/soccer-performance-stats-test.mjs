@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  summarizeBetLedger, filterBetLedgerByPeriod, matchesBetStatMarket,
+  summarizeBetLedger, summarizeBetPeriod, filterBetLedgerByPeriod, matchesBetStatMarket,
   hasUnverifiedFirst5Settlement,
 } from '../lib/bet-stats.js';
 import { summarizeOriginalBetPrices, summarizeOriginalBetPricesAsync } from '../lib/bet-price-summary.js';
@@ -64,6 +64,29 @@ assert.equal(ucl.netPnl, -10332.1);
 assert.equal(Math.round((epl.netPnl + ucl.netPnl) * 100) / 100, summary.netPnl);
 assert.equal(filterBetLedgerByPeriod(original, 'TODAY', Date.parse('2026-11-24T07:00:00Z')).length, 7,
   'performance date follows Taipei placement time, not match date');
+
+// A day with no eligible bets must not look like an empty lifetime ledger.
+const today = Date.parse('2026-12-21T16:01:00Z');
+const markets = ['全場讓分', '全場大小', '上半讓分', '上半大小'];
+const history = markets.map((market, i) => soccer('older-' + i, { league: 'UCL', market }));
+const inactive = [
+  soccer('cancel', { league: 'UCL', placedAt: today, status: 'CANCELLED' }),
+  soccer('excluded', { league: 'UCL', placedAt: today, performanceEligibility: 'EXCLUDED_LEGACY' }),
+];
+const leagueRows = [...history, ...inactive];
+const day = summarizeBetPeriod(leagueRows, 'TODAY', today);
+assert.equal(day.summary.bets, 0);
+assert.deepEqual(day.rows, inactive);
+assert.equal(day.historyCount, 4);
+const lifetime = summarizeBetPeriod(leagueRows, 'ALL', today);
+assert.equal(lifetime.summary.bets, 4);
+assert.equal(lifetime.summary.cancelled, 1);
+assert.equal(lifetime.summary.quarantined, 1);
+assert.equal(lifetime.historyCount, 0);
+assert.deepEqual(markets.map(market => summarizeBetLedger(lifetime.rows.filter(b => b.market === market)).overall.bets), [1, 1, 1, 1]);
+assert.equal(summarizeBetPeriod(inactive, 'TODAY', today).historyCount, 0);
+assert.equal(summarizeBetPeriod(leagueRows, 'LAST_MONTH', today).historyCount, 0);
+assert.equal(summarizeBetPeriod([], 'TODAY', today).historyCount, 0);
 
 for (const [market, period] of [['全場大小', 'FULL'], ['上半大小', 'FIRST5']]) {
   for (const direction of ['OVER', 'UNDER']) {
