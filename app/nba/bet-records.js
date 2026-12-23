@@ -179,7 +179,9 @@ export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false })
   const saving = ledger.pending.has(identity);
   const cancelled = recorded?.status === 'CANCELLED';
   const retry = !recorded && ledger.attempts.get(identity);
-  const missing = !recorded && !retry && (readOnly || !allowNew);
+  const incompleteOriginal = entry.previousAnalysis && (!entry.line || !Number.isFinite(entry.water)
+    || entry.water <= 0 || entry.water > 5 || (entry.marketKey.endsWith('Runline') && !['away', 'home'].includes(entry.lineSide)));
+  const missing = !recorded && !retry && (readOnly || !allowNew || incompleteOriginal);
   const failed = ledger.failed.has(identity);
   const unavailable = ledger.status !== 'ready';
   let actionLabel = '紀錄實際下注';
@@ -192,7 +194,10 @@ export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false })
   else if (ledger.failed.has(identity)) actionLabel = '記錄失敗｜重試';
   return <div className="nbaRecordAction">
     {missing && <span className="nbaReceiptState" role="status">{saving ? '儲存中…' : unavailable ? actionLabel
+      : incompleteOriginal ? '原盤口或水位不完整，無法登記'
       : failed ? '儲存失敗，查無已保存紀錄' : '查無已保存紀錄'}</span>}
+    {entry.previousAnalysis && !recorded && !retry && !missing && !saving && !unavailable &&
+      <span className="nbaReceiptState">按上次分析登記｜{entry.line}・水位 {entry.water.toFixed(3)}</span>}
     {recorded && <div className="nbaSavedBet">
       <strong className={`nbaBetStatus ${cancelled ? 'cancelled' : 'recorded'}`}>{cancelled ? '已取消' : '已下注 ✓'}</strong>
       <span>原下注盤口｜{marketNames[recorded.marketKey]}｜{pick(recorded)} {recorded.line}</span>

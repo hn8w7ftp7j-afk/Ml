@@ -116,8 +116,12 @@ assert.doesNotMatch(primaryMarket(changedWater, '全場讓分'), /估計勝率/)
 assert.match(primaryMarket(changedWater, '全場讓分'), /水位 0\.951/);
 const missing = card({ ...row, quote: null });
 assert.match(primaryMarket(missing, '全場讓分'), /^—/);
-assert.doesNotMatch(missing, /data-allow-new="true"/);
-assert.match(missing, /data-allow-new="false"/);
+assert.equal((missing.match(/data-allow-new="true"/g) || []).length, 2);
+assert.match(missing, /data-line="2\+25" data-side="home" data-line-side="home" data-water="0.95"/);
+assert.equal(card({ ...direct, quote: null }).split(`data-analysis-revision="${capture.revision}"`).length - 1, 2);
+for(const gameState of [{timeConfirmed:false},{status:'postponed'},{completed:true},{startTime:at}]){
+  assert.doesNotMatch(card({ ...direct, game:{ ...game, ...gameState },quote:null }), /data-allow-new="true"/);
+}
 const legacyQuote = { line: '213平', overWater: .915, underWater: .955 };
 const legacy = { status: 'ready', quote: legacyQuote, observedAt: at, assessment: { positiveExpectedNet: 5, negativeExpectedNet: -4 } };
 const liveTotal = { line: '214+25', overWater: .885, underWater: .995 };

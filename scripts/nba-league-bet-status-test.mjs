@@ -147,8 +147,33 @@ assert.equal(changes.at(-1).state, 'unbet');
 assert.equal(changes.at(-1).label, '有高分未下注｜盤口待更新');
 await state.update({ quotesCurrent: true });
 
-assert.equal(state.button({ entry, allowNew: false }), undefined, 'an archived price with no record cannot create a new bet');
+assert.equal(state.button({ entry, allowNew: false }), undefined, 'an unverified card cannot create a new record');
 assert.match(state.actionText({ entry, allowNew: false }), /查無已保存紀錄/);
+// Reproduce the previous-analysis order cards with the actual provider and
+// button. The new Reader price and a second click cannot replace this quote.
+const oldBoard = mount({date,active:true,candidates:[]});
+await oldBoard.flush();
+await oldBoard.respond(oldBoard.requests.shift(), {ok:true,records:[]});
+for (const [marketKey,side,line,water] of [['fullTotal','over','219平',.94],['firstHalfTotal','under','113-50',.93]]) {
+  const oldEntry = {...entry,marketKey,side,line,water,previousAnalysis:true,analysisRevision:'a'.repeat(64)};
+  const props = {entry:oldEntry,allowNew:true};
+  assert.match(oldBoard.actionText(props),/按上次分析登記/);
+  assert.equal(oldBoard.button(props).props.children, '紀錄實際下注');
+  assert.equal(oldBoard.button({entry:{...oldEntry,water:null}}),undefined);
+  const saving=oldBoard.button(props).props.onClick();
+  await oldBoard.flush();
+  assert.equal(oldBoard.requests.length,1);
+  const request=oldBoard.requests.shift(), input=JSON.parse(request.options.body);
+  assert.deepEqual([input.marketKey,input.side,input.line,input.water,input.analysisRevision],[marketKey,side,line,water,oldEntry.analysisRevision]);
+  assert.equal(input.alreadyPlaced,true);
+  assert.ok(!('score' in input) && !('previousAnalysis' in input));
+  await oldBoard.respond(request,{ok:true,record:{...record,...input,id:marketKey,status:'OPEN'},persistence:'durable_database'});
+  await saving; await oldBoard.flush();
+  const after=oldBoard.actionText({entry:{...oldEntry,line:'118平',water:.88}});
+  assert.ok(after.includes('已下注') && after.includes(line) && !after.includes('紀錄實際下注'));
+}
+assert.equal(oldBoard.ledger().records.length,2);
+oldBoard.unmount();
 const currentButton = state.button({ entry });
 assert.equal(currentButton.props.children, '紀錄實際下注');
 let action = currentButton.props.onClick();
