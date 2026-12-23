@@ -105,7 +105,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
           {history && <a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a>}
         </details>
         {locked && <NbaBetRecordButton readOnly entry={entry}/>}
-      </div>{!locked && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
+      </div>{!locked && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis || entry.canRecordPrevious} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
     </div>;
   };
   return <section className="panel nbaShadowRanking" aria-label="NBA 影子排名">

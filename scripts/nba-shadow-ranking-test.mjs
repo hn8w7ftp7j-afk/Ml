@@ -5,7 +5,7 @@ import { buildNbaShadowRanking, buildNbaPreviousRanking, buildNbaShadowOrder } f
 const date='2026-10-06', now=Date.parse('2026-10-05T19:50:00Z'), observedAt=new Date(now).toISOString();
 const quotes={ fullTotal:{line:'232.5',overWater:.94,underWater:.94},fullRunline:{line:'3平',lineSide:'home',homeWater:.95,awayWater:.95},firstHalfTotal:{line:'115+50',overWater:.94,underWater:.96},firstHalfRunline:{line:'2-25',lineSide:'away',homeWater:.95,awayWater:.95} };
 const make=(id,marketQuotes=quotes)=>{
- const game={league:'NBA',id:`nba:espn:game:${id}`,sourceId:String(id),seasonType:'preseason',season:{year:2027},taipeiDate:date,startTime:'2026-10-05T23:00:00Z',home:{id:'nba:espn:team:1'},away:{id:'nba:espn:team:29'}};
+ const game={league:'NBA',status:'scheduled',timeConfirmed:true,id:`nba:espn:game:${id}`,sourceId:String(id),seasonType:'preseason',season:{year:2027},taipeiDate:date,startTime:'2026-10-05T23:00:00Z',home:{id:'nba:espn:team:1'},away:{id:'nba:espn:team:29'}};
  return {game,quote:marketQuotes,observedAt,pageActivityAt:observedAt,canAnalyze:true,result:{...analyzeNbaPreseason(game,marketQuotes),league:'NBA',gameId:game.id,date,observedAt}};
 };
 const row=make(401999001), all=buildNbaShadowRanking([row],date,now);
@@ -125,8 +125,16 @@ const linkedOrder=buildNbaShadowOrder(buildNbaShadowRanking([linkedRow],date,now
 assert.equal(linkedOrder.length,7);
 assert.equal(linkedOrder.filter(e => e.marketKey === 'firstHalfTotal').map(e => e.side).join(), 'under');
 assert.ok(linkedOrder.every(e=>e.analysisRevision===linkedRow.result.persistence.revision));
-assert.ok(render([linkedRow],now+180001).filter(n=>n?.type==='BetRecordButton')
-  .every(b=>!b.props.allowNew && b.props.entry.analysisRevision===undefined),'historical prices never supply a new reference');
+const historicalButtons = (source, at = now + 180001) => render([source],at).filter(n => n?.type === 'BetRecordButton');
+const restored = historicalButtons(linkedRow);
+assert.equal(restored.length, 8);
+assert.ok(restored.every(b => b.props.allowNew && b.props.entry.previousAnalysis
+  && b.props.entry.analysisRevision === linkedRow.result.persistence.revision), 'original analysis receipt survives stale quotes');
+assert.ok(rankingModule.buildNbaBetReminder([linkedRow],date,now+180001).candidates.every(e=>!e.analysisRevision));
+for(const unverified of [{readOnly:true},{scheduleVerified:false},{game:{...row.game,timeConfirmed:false}}]){
+  assert.ok(historicalButtons({...linkedRow,...unverified}).every(b => !b.props.allowNew && !b.props.entry.analysisRevision));
+}
+assert.equal(historicalButtons(linkedRow,Date.parse(row.game.startTime)).length,0);
 const staleUi=render([row],now+180001);
 assert.equal(staleUi.filter(n=>n?.props?.['data-nba-rank-key']).length,8);
 assert.ok(staleUi.includes('上次分析｜歷史盤口'));
@@ -169,7 +177,9 @@ for (const missing of [{ nbaSourceUpdatedAt: undefined, readerVersion: '2.1.78' 
   const ui = show(moved);
   assert.ok(ui.includes('目前 Reader｜小分 120平｜水位 0.930'));
   assert.ok(ui.includes('上次分析｜') && ui.includes('120.5') && !ui.includes('分析盤口｜'));
-  assert.ok(ui.filter(n => n?.type === 'BetRecordButton').every(b => !b.props.allowNew));
+  const oldButtons = ui.filter(n => n?.type === 'BetRecordButton');
+  assert.ok(oldButtons.every(b => b.props.allowNew && b.props.entry.previousAnalysis));
+  assert.ok(oldButtons.filter(b=>b.props.entry.marketKey==='firstHalfTotal').every(b=>b.props.entry.line==='120.5'));
   assert.equal(old.result.marketAnalyses.firstHalfTotal.sides.under.pushProbability, 0);
   const next = make(401999008, { ...quotes, firstHalfTotal: moved.firstHalfTotal });
   assert.ok(next.result.marketAnalyses.firstHalfTotal.sides.under.pushProbability > 0);
@@ -191,7 +201,7 @@ const home=historicalHome(changedRow);
 assert.ok(home.includes('上次分析｜') && home.includes('1.5'));
 assert.ok(home.includes('目前 Reader｜夏洛特黃蜂讓 2+50｜讓方水位 0.940'));
 assert.equal(home.find(node=>node?.type==='BetRecordButton').props.entry.line,'1.5');
-assert.equal(home.find(node=>node?.type==='BetRecordButton').props.allowNew,false,'a saved price can manage an existing entry but cannot create a new record');
+assert.equal(home.find(node=>node?.type==='BetRecordButton').props.allowNew,true,'recording on the previous card uses the displayed 1.5, never the new 2+50');
 const half=market=>({...changedRow,quote:{...latest,firstHalfRunline:market}});
 assert.ok(historicalHome(half({...savedPrices.firstHalfRunline,homeWater:.99})).includes('目前 Reader｜夏洛特黃蜂讓 1.5｜讓方水位 0.990'));
 assert.ok(historicalHome(half({line:'2+50',lineSide:'away',homeWater:.91,awayWater:1.02})).includes('目前 Reader｜芝加哥公牛讓 2+50｜夏洛特黃蜂受讓水位 0.910'));
@@ -218,7 +228,11 @@ const record = {date, id:'record-1', gameId:row.game.id, marketKey:recordedEntry
 for (const records of [[], [record], [{...record,status:'CANCELLED'}], [record]]) {
   uiLedger.records = records;
   for (const at of [now, now + 180001]) {
-    const visibleKeys = render([row], at).map(node => node?.props?.['data-nba-rank-key']).filter(Boolean);
+    const cards = render([row], at);
+    const buttons = cards.filter(n => n?.type === 'BetRecordButton');
+    assert.equal(buttons.length,qualifiedKeys.length);
+    assert.ok(buttons.every(b => b.props.allowNew === true), 'same archive action in both fresh and previous order groups');
+    const visibleKeys = cards.map(node => node?.props?.['data-nba-rank-key']).filter(Boolean);
     assert.deepEqual(visibleKeys, qualifiedKeys, 'saving, cancelling and restoring leave both candidate orders intact');
     assert.ok(!render([row],at).includes('已下注方向'), 'a saved direction already in its group is never duplicated');
   }

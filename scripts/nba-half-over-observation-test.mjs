@@ -99,7 +99,7 @@ for (const html of [card(row), panel(row), panel(row, now + 180001)]) {
   assert.ok(html.includes(over.expectedNet.toFixed(2)) && html.includes(over.robustExpectedNet.toFixed(2)));
 }
 assert.match(card(row), /data-test="firstHalfTotal\/over" data-allow-new="true"/);
-assert.match(panel(row, now + 180001), /data-test="firstHalfTotal\/over" data-allow-new="false"/);
+assert.match(panel(row, now + 180001), /data-test="firstHalfTotal\/over" data-allow-new="true"/);
 view = 'order';
 for (const board of [row, repriced]) assert.doesNotMatch(panel(board), /firstHalfTotal[:/]over/);
 const bet = { id: 'stored', date, gameId: game.id, marketKey: 'firstHalfTotal', side: 'over', status: 'OPEN',
