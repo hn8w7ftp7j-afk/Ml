@@ -11,6 +11,8 @@ const CODES = new Set(['unknown-league', 'no-board-candidates', 'conflicting-dup
   'missing-expected-game-count', 'missing-detected-game-count', 'no-parsed-games',
   'conflicting-normalized-rows', 'board-date-mismatch', 'missing-observed-time',
   'stale-observation', 'future-market-activity', 'invalid-away-code', 'invalid-home-code',
+  'stale-nba-source-update', 'missing-nba-source-update', 'future-nba-source-update',
+  'NBA_READER_REPLAY', 'NBA_READER_SUPERSEDED', 'NBA_READER_ACTIVITY_EXPIRED',
   'same-team', 'invalid-date', 'invalid-time', 'missing-explicit-lock', 'locked-game-has-market',
   'locked-game-period-evidence-missing', 'soccer-contract-evidence-invalid',
   'nhl-market-evidence-missing', 'nhl-capture-cannot-execute', 'duplicate-game',

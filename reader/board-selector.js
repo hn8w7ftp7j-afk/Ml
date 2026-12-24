@@ -245,6 +245,10 @@ function tabPriority(left, right, preferredTabId) {
 }
 
 function framePriority(left, right) {
+  // After conflict and coverage checks an equivalent NBA source can still
+  // predate the server's last accepted quote. Prefer the actual source clock.
+  if (left.candidate.parsed.league === 'NBA' && left.pageActivityTime !== right.pageActivityTime)
+    return right.pageActivityTime - left.pageActivityTime;
   const leftBoardUrl = /\/newapp\/(?:#\/)?BS(?:\b|[/?#])/i.test(String(left.candidate?.capture?.pageUrl || '')) ? 1 : 0;
   const rightBoardUrl = /\/newapp\/(?:#\/)?BS(?:\b|[/?#])/i.test(String(right.candidate?.capture?.pageUrl || '')) ? 1 : 0;
   if (leftBoardUrl !== rightBoardUrl) return rightBoardUrl - leftBoardUrl;
@@ -416,8 +420,11 @@ function selectSingleAuthoritativeBoard(candidates, { now = Date.now(), preferre
     const authoritativeTabs = league === 'NBA' ? usableTabs.filter(row =>
       usableTabs.every(other => coversNbaContracts(row.selected, other.selected))) : usableTabs;
     if (!authoritativeTabs.length) return { ok: false, error: 'no-complete-tab', authorityTabId: null, assessed };
-    const authority = [...authoritativeTabs].sort((left, right) =>
-      tabPriority(left.tab, right.tab, preferredTabId))[0];
+    const authority = [...authoritativeTabs].sort((left, right) => {
+      if (league === 'NBA' && left.selected.pageActivityTime !== right.selected.pageActivityTime)
+        return right.selected.pageActivityTime - left.selected.pageActivityTime;
+      return tabPriority(left.tab, right.tab, preferredTabId);
+    })[0];
     return {
       ok: true,
       authorityTabId: authority.tab.tabId,

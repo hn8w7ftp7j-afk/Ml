@@ -9,7 +9,7 @@ async function send(payload) {
   try {
     // The worker's last focused window can differ from the window owning R.
     // Only send numeric identifiers to this extension, never a tab URL/title.
-    if (['SYNC_NOW', 'GET_READER_DIAGNOSTICS'].includes(payload.type) && chrome.tabs?.query) {
+    if (['SYNC_NOW', 'GET_READER_DIAGNOSTICS', 'REPAIR_READER'].includes(payload.type) && chrome.tabs?.query) {
       const [active] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
       if (active) payload.target = { id: active.id, windowId: active.windowId };
     }

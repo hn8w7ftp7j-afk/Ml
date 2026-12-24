@@ -5,8 +5,9 @@ import { readFileSync } from 'node:fs';
 import { createHash, webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 import { canonicalReaderPayload, readerMarketProperties } from '../reader/parser.js';
-import { readerPayloadsByDate, shouldSkipSuccessfulPayload } from '../reader/board-selector.js';
+import { readerPayloadsByDate, selectAuthoritativeBoard, shouldSkipSuccessfulPayload } from '../reader/board-selector.js';
 import { readerSaveReceiptFixture } from './reader-save-receipt-fixture.mjs';
+import { assertNbaReaderMonotonic } from '../lib/nba/reader.js';
 
 // Exercise the actual worker's receipt boundary and upload loop. DOM parsing
 // and source selection have their own real-DOM regressions; only those inputs
@@ -37,9 +38,10 @@ function harness(payload, respond = input => readerSaveReceiptFixture(input), { 
   const candidate = { parsed: payload, capture: { tables: [], diagnostics: {} } };
   const selected = items => ({ candidate: items[0], pageActivityAt: at,
     expectedGameCount: items[0].parsed.games.length, detectedGameCount: items[0].parsed.games.length });
-  const chrome = { runtime: { onInstalled: event, onStartup: event, onMessage: event }, alarms: { onAlarm: event },
+  const onMessage = { addListener(listener) { this.listener = listener; } };
+  const chrome = { runtime: { onInstalled: event, onStartup: event, onMessage }, alarms: { onAlarm: event },
     tabs: { onUpdated: event, query: async () => [{ id: 1 }] },
-    storage: { local: { get: async () => structuredClone(state),
+    storage: { local: { get: async () => structuredClone(state), remove: async key => { delete state[key]; },
       set: async values => Object.assign(state, structuredClone(values)) } } };
   const worker = vm.createContext({ chrome, Date: Clock, crypto: webcrypto, URL, TextEncoder,
     AbortController, setTimeout, clearTimeout, queueMicrotask, canonicalReaderPayload, readerMarketProperties,
@@ -292,3 +294,162 @@ for (const variant of ['manual', 'quoted', 'blocked', 'mixed', 'failed', 'newDoc
   assert.deepEqual(flow.env.reloaded, variant === 'manual' ? [sourceTab.id] : [], variant);
 }
 console.log('PASS explicit half-market repair on one verified NBA document and all negative controls');
+
+// A second NBA document can outlive the one that supplied the saved board.
+// Exercise the real selector, HTTP failure handling and popup handler together.
+clock = Date.parse('2026-12-24T15:38:10.000Z');
+function activeNbaWorker({ mixed = false } = {}) {
+  const flow = nbaDocumentWorker({ mixed });
+  const { env, worker } = flow;
+  env.tab.active = true;
+  env.tab.windowId = 8;
+  worker.chrome.runtime.id = 'receipt-test';
+  worker.chrome.runtime.getURL = path => `chrome-extension://receipt-test/${path}`;
+  env.sourceTime = new Date(clock - 60_000).toISOString();
+  env.boardDate = '2026-12-26';
+  worker.selectAuthoritativeBoard = selectAuthoritativeBoard;
+  const sendMessage = worker.chrome.tabs.sendMessage;
+  worker.chrome.tabs.sendMessage = async (...args) => {
+    const answer = await sendMessage(...args);
+    for (const capture of answer?.capture?.captures || []) {
+      if (capture.league !== 'NBA') continue;
+      Object.assign(capture, { sourceHost: 'tai888.in', observedAt: new Date(clock).toISOString(),
+        nbaSourceUpdatedAt: env.sourceTime, nbaSourceUpdateKind: 'DOCUMENT_LOAD',
+        diagnostics: { expectedGameCount: 1, gameCount: 1, conflictingGameKeys: env.conflict ? ['conflict'] : [] } });
+    }
+    return answer;
+  };
+  worker.parseTai888Capture = capture => {
+    const result = board(capture.league, [env.boardDate]);
+    result.observedAt = capture.observedAt;
+    if (capture.league === 'NBA') {
+      const game = result.games[0];
+      game.fullRunline = { line: '1.5', lineSide: 'home', homeWater: 0.95, awayWater: 0.95 };
+      if (env.half) game.firstHalfTotal = { ...game.fullTotal, line: '110平' };
+      game.marketStates = { fullRunline: 'AVAILABLE', fullTotal: 'AVAILABLE', firstHalfRunline: 'UNAVAILABLE',
+        firstHalfTotal: env.half ? 'AVAILABLE' : 'UNAVAILABLE' };
+    }
+    return result;
+  };
+  const fetch = worker.fetch;
+  worker.fetch = async (url, options) => {
+    if (!env.reject || !url.endsWith('/api/nba/reader')) return fetch(url, options);
+    return { ok: false, status: 409, text: async () => JSON.stringify({ ok: false, code: env.reject }) };
+  };
+  flow.repair = (id = env.tab.id) => new Promise(resolve => {
+    const request = { type: 'REPAIR_READER', target: { id, windowId: env.tab.windowId } };
+    const sender = { id: worker.chrome.runtime.id, url: worker.chrome.runtime.getURL('popup.html') };
+    assert.equal(worker.chrome.runtime.onMessage.listener(request, sender, resolve), true);
+  });
+  return flow;
+}
+for (const variant of ['missing', 'old', 'otherDocument', 'mixed', 'conflict', 'navigation', 'inactive']) {
+  const flow = activeNbaWorker({ mixed: variant === 'mixed' });
+  const { env } = flow;
+  let priorReceipt;
+  if (variant === 'old' || variant === 'otherDocument') {
+    await tick(flow, 0);
+    priorReceipt = structuredClone(env.session[recoveryKey]);
+    assert.ok(priorReceipt?.key);
+    if (variant === 'old') priorReceipt.confirmedAt -= 31 * 60_000;
+    else priorReceipt.key = '0'.repeat(64);
+  }
+  env.sourceTime = new Date(clock - 181_000).toISOString();
+  env.conflict = variant === 'conflict';
+  await tick(flow, 0);
+  assert.equal(flow.state.readerStatuses.NBA.ok, false);
+  assert.deepEqual(env.reloaded, [], 'an alarm must not reload the active tab');
+  if (priorReceipt) env.session[recoveryKey] = priorReceipt;
+  if (variant === 'navigation') {
+    let reads = 0;
+    flow.worker.chrome.webNavigation.getAllFrames = async () => ++reads === 1 ? env.frames : [env.frames[0]];
+  }
+  if (variant === 'inactive') env.tab.active = false;
+  await flow.repair();
+  await flow.repair();
+  const allowed = ['missing', 'old', 'otherDocument'].includes(variant);
+  assert.deepEqual(env.reloaded, allowed ? [sourceTab.id] : [], variant);
+  assert.equal(flow.state.readerStatuses.NBA.ok, false, 'a refresh request is not a saved board');
+  if (variant === 'missing') {
+    assert.equal(flow.uploads.length, 0, 'an expired source cannot reach live ingestion');
+    env.sourceTime = new Date(clock).toISOString();
+    await tick(flow, 1000);
+    assert.equal(flow.state.readerStatuses.NBA.ok, true);
+    assert.equal(flow.uploads.length, 1);
+    assert.equal(flow.uploads[0].input.nbaSourceUpdatedAt, env.sourceTime);
+    assert.equal(flow.uploads[0].input.boardDate, env.boardDate);
+  }
+}
+{
+  const flow = activeNbaWorker();
+  await tick(flow, 0);
+  assert.equal(flow.state.readerStatuses.NBA.ok, true);
+  flow.env.conflict = true;
+  await tick(flow, 0);
+  assert.equal(flow.state.readerStatuses.NBA.diagnosticCode, 'conflicting-duplicate-rows');
+  await flow.repair();
+  assert.deepEqual(flow.env.reloaded, [], 'a prior full-only receipt cannot authorize repair of conflicting rows');
+}
+for (const variant of ['replay', 'newSourceTime', 'otherDate', 'otherDocument', 'accepted', 'unrelated409']) {
+  const flow = activeNbaWorker();
+  const { env } = flow;
+  env.half = true;
+  env.reject = variant === 'unrelated409' ? 'NBA_READER_PARSE_CONFLICT' : 'NBA_READER_REPLAY';
+  await tick(flow, 0);
+  assert.equal(flow.state.readerStatuses.NBA.ok, false);
+  assert.deepEqual(env.reloaded, []);
+  if (variant !== 'unrelated409') assert.equal(flow.state.readerStatuses.NBA.diagnosticCode, env.reject);
+  if (variant === 'newSourceTime') env.sourceTime = new Date(clock).toISOString();
+  if (variant === 'otherDate') env.boardDate = '2026-12-27';
+  if (variant === 'otherDocument') env.frames[0].documentId = 'different-page';
+  if (variant === 'accepted') {
+    env.reject = null;
+    await tick(flow, 0);
+    assert.equal(flow.state.readerStatuses.NBA.ok, true);
+  }
+  await flow.repair();
+  assert.deepEqual(env.reloaded, variant === 'replay' ? [sourceTab.id] : [], variant);
+}
+// The later scan on Dec 24 read identical Dec 26 quotes from an older tab.
+// Have the server's actual monotonicity gate decide which requests to accept.
+{
+  const flow = activeNbaWorker();
+  const { env, worker } = flow;
+  const fetch = worker.fetch;
+  let saved;
+  worker.fetch = async (url, options) => {
+    if (!url.endsWith('/api/nba/reader')) return fetch(url, options);
+    const payload = JSON.parse(options.body);
+    const next = { ...payload, clientPayloadHash: payload.payloadHash };
+    try { assertNbaReaderMonotonic(saved, next); }
+    catch (error) {
+      return { ok: false, status: error.status, text: async () => JSON.stringify({ ok: false, code: error.code }) };
+    }
+    saved = next;
+    return fetch(url, options);
+  };
+  clock = Date.parse('2026-12-24T15:36:51.448Z');
+  env.sourceTime = '2026-12-24T15:36:39.374Z';
+  await runSync(flow, 'manual');
+  assert.equal(saved.boardDate, '2026-12-26');
+  const original = saved;
+  env.frames[0].documentId = 'older-top';
+  env.sourceTime = '2026-12-24T15:36:27.600Z';
+  clock = Date.parse('2026-12-24T15:38:09.436Z');
+  await runSync(flow, 'manual');
+  assert.equal(flow.state.readerStatuses.NBA.diagnosticCode, 'NBA_READER_REPLAY');
+  assert.equal(saved, original);
+  await flow.repair(env.tab.id + 1);
+  assert.deepEqual(env.reloaded, [], 'a popup for another tab cannot trigger the repair');
+  await flow.repair();
+  assert.deepEqual(env.reloaded, [sourceTab.id]);
+  assert.equal(saved, original);
+  env.frames[0].documentId = 'refreshed-top';
+  env.sourceTime = '2026-12-24T15:38:12.000Z';
+  await tick(flow, 5000);
+  assert.equal(flow.state.readerStatuses.NBA.ok, true);
+  assert.equal(saved.boardDate, original.boardDate);
+  assert.equal(saved.clientPayloadHash, original.clientPayloadHash);
+  assert.equal(saved.nbaSourceUpdatedAt, env.sourceTime);
+}
+console.log('PASS explicit NBA repair for an expired or rejected source, with source, date, focus and live receipt guards');

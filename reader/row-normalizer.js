@@ -122,6 +122,15 @@
       && cells.every((cell, index) => headerLabel(cell, 'NBA') === NBA_CREDIT_HEADERS[index][0]);
   }
 
+  // Compact tables omit the moneyline, or both parity columns as well.
+  // Keep the nine-column parser's special short-row rules separate.
+  const compactNbaHeaders = { 6: [0, 1, 2, 3, 6, 7], 8: [0, 1, 2, 3, 4, 6, 7, 8] };
+  function isNbaQuoteHeader(cells) {
+    const order = compactNbaHeaders[cells.length];
+    if (!order) return isNbaCreditHeader(cells);
+    return order.every((column, index) => headerLabel(cells[index], 'NBA') === NBA_CREDIT_HEADERS[column][0]);
+  }
+
   function buildHeaderProfile(record, expectedLeague = '', includeUnsupported = false) {
     const columns = {};
     const extraColumns = [];
@@ -688,6 +697,7 @@
   globalThis.Tai888RowNormalizer = Object.freeze({
     normalizeRowRecords,
     isNbaCreditHeader,
+    isNbaQuoteHeader,
     nbaTeamRows: rows => teamRows({ mapped: { teams: { rows } } }, 'NBA'),
     isStandardLeagueRow,
     partitionLeagueSections,
