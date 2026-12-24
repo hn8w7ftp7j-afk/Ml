@@ -475,7 +475,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         <button className="primary" disabled={busy || readOnlyBoard || !selected} onClick={() => start(selected)}>只分析這一場</button>
         <button className="secondary" disabled={busy || loading} onClick={() => { explicitDate.current = false; onDateChange(dateRef.current, false); void load(); }}>跟隨最新盤日</button>
         <button className="secondary" disabled={starting || !job} onClick={() => { setDate(job.date); setReconnectRevision(value => value + 1); }}>載入先前分析</button>
-        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.79-EPL-UCL.zip" download>下載 Reader v2.1.79</a>
+        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.80-EPL-UCL.zip" download>下載 Reader v2.1.80</a>
         </div></details>
         <details className="nbaMoreControls"><summary>完成通知設定</summary><AnalysisNotificationControl ref={notification}/></details>
       </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerUpdateRequired ? '盤口待確認，請更新 Reader' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div><AllLeagueProgress run={allRun} betStatuses={allLeagueBetStatuses} onSelectSoccer={onSelectSoccer}/></section>
@@ -488,7 +488,7 @@ export default function NbaMainWorkspace({ active, allRun, preparedScope, notifi
         {coverage?.missingMarkets?.map(gap => <p key={`${gap.awayCode}:${gap.homeCode}:${gap.boardTime}`}>{NBA_TEAM_LABELS[gap.awayCode] || gap.awayCode}／{NBA_TEAM_LABELS[gap.homeCode] || gap.homeCode}：未收到{gap.markets.map(key => openingMarketLabels[key]).join('、')}。</p>)}
         <p>缺資料不代表莊家未開盤。Reader 診斷與原始盤面會自動回傳。</p><a href="/reader-diagnostics">查看自動診斷</a>
       </div>}
-      {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.79」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
+      {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.80」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
       {readerStatus === 'stale' && !readerUpdateRequired && <p className="noticeBox" role="status">最後收到 NBA 盤口 {localTime(rows[0]?.observedAt)}（台灣）。請在配對的裝置開啟 Tai888 美籃讓分＆大小盤，並在 Reader 按「立即同步一次」。</p>}
       {readerStatus === 'stale' && readerFailure && <div className="errorBox" role="alert"><strong>最近 NBA 同步失敗｜{localTime(readerFailure.at)}</strong><p>{readerFailure.message}</p><p>這是已保存的同步紀錄；目前盤口仍未取得更新確認。</p><a href="/reader-diagnostics">查看同步診斷紀錄</a></div>}
       {progress && <div className="progressBox" role="status">{progress.summary}</div>}

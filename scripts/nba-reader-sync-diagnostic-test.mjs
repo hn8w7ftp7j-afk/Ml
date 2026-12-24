@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { nbaReaderSyncFailure } from '../lib/nba/reader-sync-diagnostic.js';
+import { DIAGNOSTIC_SCHEMA, sanitizeDiagnosticReport } from '../reader/diagnostic-schema.js';
 const observedAt = '2026-10-28T20:43:44.653Z', now = Date.parse('2026-10-28T22:30:00Z');
 const report = (at, code = 'conflicting-duplicate-tabs', league = 'NBA') => ({ received_at: at,
   payload: { leagues: { [league]: { state: 'error', errorCode: code } } } });
@@ -39,6 +40,27 @@ try {
   assert.equal(reports.length, 2);
   assert.ok(reports.every(r => r.device_id === device && !r.payload.leagues.EPL));
   const scope = { observedAt, sourceDeviceId: device, now: clock };
+  for (const [code, expected] of [
+    ['stale-nba-source-update', /超過 3 分鐘/], ['missing-nba-source-update', /無法確認/],
+    ['future-nba-source-update', /超前/], ['NBA_READER_REPLAY', /先後順序/],
+    ['NBA_READER_SUPERSEDED', /儲存時/], ['NBA_READER_ACTIVITY_EXPIRED', /過期或超前/],
+    ['HTTP_409', /HTTP 409/], ['no-complete-tab', /通過檢查的 NBA 盤面/],
+  ]) {
+    const input = { schema: DIAGNOSTIC_SCHEMA, readerVersion: '2.1.79', createdAt: stamp(-1300),
+      reportId: '00000000-1111-4111-8111-111111111114',
+      leagues: { NBA: { state: 'error', errorCode: code, issues: [code, code + ':unknown'] } } };
+    // The worker and server both sanitize the same diagnostic before display.
+    const payload = sanitizeDiagnosticReport(sanitizeDiagnosticReport(input));
+    assert.equal(payload.leagues.NBA.errorCode, code);
+    assert.deepEqual(payload.leagues.NBA.issues, [code, 'unrecognized-issue']);
+    const rows = [{ device_id: device, received_at: stamp(-1000), payload }];
+    const failure = nbaReaderSyncFailure(rows, scope);
+    assert.equal(failure.code, code);
+    assert.match(failure.message, expected);
+    if (code === 'HTTP_409' || code === 'no-complete-tab') assert.doesNotMatch(failure.message, /重播|先後順序|過期|超前/);
+    assert.equal(nbaReaderSyncFailure(rows, { ...scope, sourceDeviceId: 'other-device' }), null);
+    assert.equal(nbaReaderSyncFailure(rows, { ...scope, observedAt: stamp(-1100) }), null);
+  }
   const result = nbaReaderSyncFailure(reports, scope);
   assert.equal(result.code, 'reader-source-unresponsive');
   assert.equal(result.at, data.createdAt);

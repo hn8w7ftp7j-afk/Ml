@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.79';
+  const READER_VERSION = '2.1.80';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -294,14 +294,11 @@
     if (![6, 7, 8, 9].includes(count)) return null;
     const boxed = cells.length === count;
     if (!boxed && (count < 8 || cells.length !== count - 2)) return null;
-    const all = [...row.children], half = count >= 8 ? all.slice(-3, -1) : [];
-    if (!boxed && all.filter(cell => !half.includes(cell)).some((cell, i) => cell !== cells[i])) return null;
+    const all = [...row.children];
     if (row.closest?.('form,[contenteditable="true"]') || row.querySelector?.('form,input,textarea,select,[contenteditable="true"]')) return null;
     const label = cell => textRows(cell).map(line => line.text).join(' ');
     const oddEven = /^(?:單 \d\.\d{3} 雙|雙 \d\.\d{3} 單) \d\.\d{3}$/;
-    if (!/^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(cells[0])) || !oddEven.test(label(cells[4])) || !oddEven.test(label(cells.at(-1)))
-      || cells.length === 7 && !/^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))
-      || cells.length === 8 && /^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))) return null;
+    if (!/^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(cells[0]))) return null;
 
     // Require the actual heading and header in this physical table. Stop at
     // any intervening non-event row, including a new period or league.
@@ -312,13 +309,24 @@
       if (!visible(prior)) return null;
       const columns = rowCellElements(prior);
       if (columns.length >= 6 && /^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(columns[0]))) continue;
-      if (!header && columns.length === 9 && normalizer?.isNbaCreditHeader?.(columns.map(cell => ({ text: label(cell) })))) {
+      if (!header && [6, 8, 9].includes(columns.length) && normalizer?.isNbaQuoteHeader?.(columns.map(cell => ({ text: label(cell) })))) {
         header = columns;
       } else if (!nba && columns.length <= 1 && globalThis.Tai888LeagueRegistry?.standardMarker(label(prior), 'NBA')) {
         nba = true;
       } else return null;
     }
     if (!header || !nba) return null;
+    // A six-cell row under a nine-column header can have no half markets.
+    // Only the exact six-column header puts half prices in the last two cells.
+    if (header.length !== 9 && count !== header.length) return null;
+    const compact = header.length === 6;
+    const half = compact ? all.slice(4) : count >= 8 ? all.slice(-3, -1) : [];
+    if (!boxed && all.filter(cell => !half.includes(cell)).some((cell, i) => cell !== cells[i])) return null;
+    if (compact) {
+      if (half.some(cell => oddEven.test(label(cell)))) return null;
+    } else if (!oddEven.test(label(cells[4])) || !oddEven.test(label(cells.at(-1)))
+      || cells.length === 7 && !/^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))
+      || cells.length === 8 && /^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))) return null;
     const rowBox = row.getBoundingClientRect(), boxes = new Map();
     const teamRows = normalizer?.nbaTeamRows?.(textRows(cells[1]));
     if (teamRows?.length !== 2 || teamRows.filter(team => team.homeMarked).length !== 1) return null;
@@ -381,7 +389,7 @@
     if (boxed || !half.every(cell => cell.tagName === cells[4].tagName && getComputedStyle(cell).display === 'contents')
       || hasExplicitMarketLock(row)) return ordinary;
     for (const [i, cell] of half.entries()) {
-      const span = header[6 + i].getBoundingClientRect();
+      const span = header[header.length - 3 + i].getBoundingClientRect();
       const rows = quoteRows(cell, rect => rect.left >= span.left && rect.left + rect.width <= span.right
         && rect.top >= rowBox.top && rect.top + rect.height <= rowBox.bottom);
       if (rows.length !== 2 || rows.some((line, index) => Math.abs(line.top - teamRows[index].top) > 6)) return ordinary;

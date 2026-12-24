@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.79';
+const VERSION = '2.1.80';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -64,7 +64,9 @@ function getDiagnosticOutbox() { return diagnosticOutbox ||= createDiagnosticOut
 async function ensureDiagnosticAlarm() {
   await chrome.alarms.create(DIAGNOSTIC_ALARM, { delayInMinutes: 1, periodInMinutes: 1 });
 }
+const NBA_TIME_REJECTIONS = new Set(['NBA_READER_REPLAY', 'NBA_READER_SUPERSEDED', 'NBA_READER_ACTIVITY_EXPIRED']);
 function syncExceptionCode(error) {
+  if (NBA_TIME_REJECTIONS.has(error?.code)) return error.code;
   if (error?.code === 'INVALID_RESPONSE') return 'INVALID_RESPONSE';
   return error?.status ? `HTTP_${error.status}` : error?.name === 'AbortError' ? 'TIMEOUT'
     : error?.name === 'TypeError' ? 'NETWORK_ERROR' : 'SYNC_EXCEPTION';
@@ -205,7 +207,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type === 'SYNC_NOW') { syncFromPopup(popupTarget(message, sender)).then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'GET_READER_STATUS') { readerStatus().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'GET_READER_DIAGNOSTICS') { readerDiagnostics(popupTarget(message, sender)).then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
-  if (message?.type === 'REPAIR_READER') { repairReader().then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
+  if (message?.type === 'REPAIR_READER') { repairReader(popupTarget(message, sender)).then(reply).catch(error => reply({ ok: false, error: error.message })); return true; }
   if (message?.type === 'SET_AUTO_ENABLED') {
     setAutoEnabled(Boolean(message.enabled)).then(reply).catch(error => reply({ ok: false, error: error.message }));
     return true;
@@ -877,6 +879,7 @@ async function recoverTabs(tabs, tabIds, { force = false, partialTabs = [] } = {
 // The extension can repair its own background source only after that exact
 // document produced a verified NBA upload. A silent tab count has no league.
 const NBA_DOCUMENT_RECEIPT = 'nbaDocumentRecoveryV1';
+const NBA_REJECTED_DOCUMENT = 'nbaRejectedDocumentV1';
 const NBA_DOCUMENT_MAX_AGE = 30 * 60_000;
 
 async function nbaDocumentKey(tab, frames, boardFrameId) {
@@ -894,6 +897,21 @@ async function nbaDocumentKey(tab, frames, boardFrameId) {
 function onlyNbaInTab(scan, tabId) {
   return ![...scan.candidates, ...scan.sections, ...scan.emptyCaptures, ...scan.soccerLayouts]
     .some(item => item.tabId === tabId && (item.parsed?.league || item.league) !== 'NBA');
+}
+
+// Only an explicit repair may use a rejection. It is never a save receipt
+// and cannot authorize a background reload or advance the source clock.
+async function rememberRejectedNbaSource(tabs, scan, sources, payload) {
+  const store = chrome.storage.session;
+  const source = sources.find(item => item.sourcePayload.boardDate === payload.boardDate);
+  if (!store || !source) return;
+  const { tabId, frameId } = source.selected.candidate;
+  const document = scan.documents.get(tabId);
+  if (!document?.sourceFramesReplied || !onlyNbaInTab(scan, tabId)) return;
+  const key = await nbaDocumentKey(tabs.find(tab => tab.id === tabId), document.frames, frameId);
+  if (key) await store.set({ [NBA_REJECTED_DOCUMENT]: {
+    tabId, frameId, key, boardDate: payload.boardDate, sourceTime: payload.nbaSourceUpdatedAt,
+  } });
 }
 
 async function rememberNbaDocument(tabs, scan, sources, now = Date.now()) {
@@ -1112,7 +1130,11 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
         : selection.error === 'conflicting-duplicate-tabs'
           ? '同聯盟分頁盤口不一致，已停止同步；請只保留正確盤日的分頁後再同步'
           : selection.assessed?.flatMap(item => item.issues || []).slice(0, 3).join('、');
-      statuses[league] = { ok: false, state: 'error', league, diagnosticCode: selection.error,
+      const sourceIssue = selection.assessed?.[0]?.issues?.[0];
+      const onlySourceIssue = league === 'NBA' && selection.error === 'no-complete-tab'
+        && ['stale-nba-source-update','missing-nba-source-update','future-nba-source-update'].includes(sourceIssue)
+        && selection.assessed.every(item => item.issues.length === 1 && item.issues[0] === sourceIssue);
+      statuses[league] = { ok: false, state: 'error', league, diagnosticCode: onlySourceIssue ? sourceIssue : selection.error,
         diagnosticIssues: selection.assessed?.flatMap(item => item.issues || []),
         ...(conflictRecovery ? { conflictRecovery } : {}),
         message: conflictRecovery?.state === 'WAITING_FOR_MATCH'
@@ -1194,11 +1216,29 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
         const endpoint = ['EPL','UCL'].includes(league) ? '/api/soccer/reader' : league === 'NHL' ? '/api/nhl/reader' : league === 'NBA' ? '/api/nba/reader' : '/api/reader/ingest';
         const wirePayload = league === 'NHL' ? nhlReaderEvidencePayload(payload) : payload;
         const response = await request(`${ORIGIN}${endpoint}`, { method: 'POST', headers: { Authorization: `Bearer ${stored.readerToken}`, 'Content-Type': 'application/json', 'X-Reader-Version': VERSION, 'X-Device-Id': stored.deviceId }, body: JSON.stringify(wirePayload) });
-        const data = response.data; if (response.status === 401) { await chrome.storage.local.remove('readerToken'); throw Object.assign(new Error('Reader 配對已過期，請重新配對'), { status: 401 }); } if (!response.ok || !data.ok) throw Object.assign(new Error(data.error || `同步失敗（${response.status}）`), { status: response.status });
+        const data = response.data;
+        if (response.status === 401) {
+          await chrome.storage.local.remove('readerToken');
+          throw Object.assign(new Error('Reader 配對已過期，請重新配對'), { status: 401 });
+        }
+        if (league === 'NBA' && response.status === 409 && NBA_TIME_REJECTIONS.has(data.code)) {
+          await rememberRejectedNbaSource(tabs, scan, sources, payload).catch(() => {});
+          const detail = data.code === 'NBA_READER_REPLAY' ? '原盤時間倒退或重播'
+            : data.code === 'NBA_READER_SUPERSEDED' ? '伺服器已有更新的原盤' : '原盤時間超出有效範圍';
+          throw Object.assign(new Error(`${detail}，已保留原紀錄。請在 NBA 原盤分頁按「修復讀取」。`),
+            { status: response.status, code: data.code });
+        }
+        if (!response.ok || !data.ok) throw Object.assign(new Error(data.error || `同步失敗（${response.status}）`), { status: response.status });
         const saveReceipt = confirmedReaderSaveReceipt(data, payload, payloadHash);
         if (soccer) confirmedSoccerScopes.push(...periodsCovered.map(period =>
           `${SOCCER_CONFLICT_RECOVERY_PREFIX}${league}:${payload.boardDate}:${period}`));
-        if (league === 'NBA') { try { await chrome.storage.local.remove(NBA_CONFLICT_RECOVERY_KEY); } catch {} }
+        if (league === 'NBA') {
+          try { await chrome.storage.local.remove(NBA_CONFLICT_RECOVERY_KEY); } catch {}
+          try {
+            const rejected = (await chrome.storage.session?.get(NBA_REJECTED_DOCUMENT))?.[NBA_REJECTED_DOCUMENT];
+            if (rejected?.boardDate === payload.boardDate) await chrome.storage.session.remove(NBA_REJECTED_DOCUMENT);
+          } catch {}
+        }
         const now = Date.now(); hashes[syncKey] = payloadHash; times[syncKey] = now;
         accepted.push({ boardDate: payload.boardDate, ...(soccer ? { periodsCovered } : {}), archiveQueued: archiveSave?.queued ?? null, ...(archiveWarning ? { archiveWarning } : {}), lastSyncAt: now, saveReceipt, rawGameCount: data.rawGameCount, matchedGameCount: integer(data.matchedGameCount, 40), unopenedGameCount: integer(data.unopenedGameCount, 40),
           ...(league === 'NBA' && ['openGameCount', 'lockedGameCount', 'unconfirmedGameCount'].every(key => Number.isSafeInteger(data[key]) && data[key] >= 0 && data[key] <= 40)
@@ -1246,37 +1286,48 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
 }
 async function readerStatus() { const stored = await chrome.storage.local.get(['readerToken', 'deviceId', 'autoEnabled', 'readerStatuses', 'pairError', 'pairedAt', 'diagnosticDelivery', 'marketArchiveDelivery']); return { ok: true, paired: Boolean(stored.readerToken), deviceId: stored.deviceId || null, autoEnabled: stored.autoEnabled !== false, pairedAt: stored.pairedAt || null, statuses: stored.readerStatuses || {}, diagnosticDelivery: stored.diagnosticDelivery || null, marketArchiveDelivery: stored.marketArchiveDelivery || null,seenCaptureDelivery:await getSeenOutbox().status(), error: stored.pairError || '', readerVersion: VERSION }; }
 
-// A source with full-game quotes but no half quotes still answers every scan.
-// Only an explicit repair on the same recently acknowledged NBA document may
-// refresh it. A partial price, blocked field or different sport is not evidence
-// for reloading, and the fix never copies prices between scans.
-async function nbaHalfRepairSource(tab, scan) {
+// A foreground tab may have failed its very first upload. For an explicit
+// repair, identify the current document independently of past successes.
+async function nbaRepairSource(tab, scan) {
   const document = scan.documents?.get(tab.id);
   if (!document?.sourceFramesReplied || !scan.candidates.length || tab.active !== true
     || tab.status !== 'complete' || tab.pendingUrl || tab.discarded || !onlyNbaInTab(scan, tab.id)) return null;
+  const { frameId } = scan.candidates[0];
+  if (!scan.candidates.every(row => row.tabId === tab.id && row.frameId === frameId && row.parsed?.league === 'NBA')) return null;
+  const key = await nbaDocumentKey(tab, document.frames, frameId);
+  if (!key) return null;
+  const current = { key, tabId: tab.id, frameId };
+  if (staleNbaDocument(scan, current, Date.now())) return current;
+  const selection = selectAuthoritativeBoard(scan.candidates, { league: 'NBA', now: Date.now() });
+  if (!selection.ok) return null;
+  const rejected = (await chrome.storage.session?.get(NBA_REJECTED_DOCUMENT))?.[NBA_REJECTED_DOCUMENT];
+  if (rejected?.key === key && rejected.tabId === tab.id && rejected.frameId === frameId) {
+    if (selection.selections?.some(({ boardDate, selected }) =>
+      boardDate === rejected.boardDate && selected.pageActivityAt === rejected.sourceTime)) return current;
+  }
+  // A missing half alone still requires a recent successful upload of this document.
   const saved = (await chrome.storage.session?.get(NBA_DOCUMENT_RECEIPT))?.[NBA_DOCUMENT_RECEIPT];
   const age = Date.now() - saved?.confirmedAt;
   if (saved?.tabId !== tab.id || !Number.isFinite(age) || age < 0 || age > NBA_DOCUMENT_MAX_AGE) return null;
-  if (!staleNbaDocument(scan, saved, Date.now()) && !scan.candidates.every(({ tabId, frameId, parsed }) => tabId === tab.id && frameId === saved.frameId
+  if (!scan.candidates.every(({ tabId, frameId, parsed }) => tabId === tab.id && frameId === saved.frameId
       && parsed?.league === 'NBA' && parsed.games?.length && parsed.games.every(game =>
         game.marketStatus === 'open' && game.fullRunline && game.fullTotal && !game.firstHalfRunline && !game.firstHalfTotal
         && game.marketStates?.firstHalfRunline === 'UNAVAILABLE' && game.marketStates?.firstHalfTotal === 'UNAVAILABLE'))) return null;
-  const key = await nbaDocumentKey(tab, document.frames, saved.frameId);
-  return key && key === saved.key ? saved : null;
+  return key === saved.key ? saved : null;
 }
 
 // Only the explicit repair action may reload a partially responsive tab.
-const repairTabQuery = { active: true, lastFocusedWindow: true, url: PATTERNS };
 let lastRepairReload = {};
-async function repairReader() {
+async function repairReader(target) {
   if (running) await running.catch(() => {});
+  const repairTabQuery = { active: true, url: PATTERNS, ...(target ? { windowId: target.windowId } : { lastFocusedWindow: true }) };
   const [tab] = await chrome.tabs.query(repairTabQuery);
-  if (!tab || frameSourceKind(tab.url) !== 'tai888') return { ok: false, message: '請在要修復的 Tai888 盤口分頁開啟 Reader。' };
+  if (!tab || (target && target.id !== tab.id) || frameSourceKind(tab.url) !== 'tai888') return { ok: false, message: '請在要修復的 Tai888 盤口分頁開啟 Reader。' };
   const scan = await collectCandidates([tab]);
   const partial = scan.partialTabs[0];
   const responsive = !partial && !scan.silentTabIds.length;
-  const halfSource = responsive && await nbaHalfRepairSource(tab, scan);
-  if (responsive && !halfSource) return syncNow('manual', tab.id);
+  const nbaSource = responsive && await nbaRepairSource(tab, scan);
+  if (responsive && !nbaSource) return syncNow('manual', tab.id);
   if (partial) {
     const live = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
     const sameShell = partial.topDocumentId && live?.some(frame => frame.frameId === 0 && frame.documentId === partial.topDocumentId
@@ -1285,13 +1336,13 @@ async function repairReader() {
       && partial.missingChildren.some(child => child.frameId === frame.frameId && child.documentId === frame.documentId));
     if (!sameShell || !sameChild) return { ok: false, message: '無法確認原分頁框架，請等畫面載入後再同步。' };
   }
-  if (halfSource) {
+  if (nbaSource) {
     const live = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
-    if (await nbaDocumentKey(tab, live, halfSource.frameId) !== halfSource.key)
+    if (await nbaDocumentKey(tab, live, nbaSource.frameId) !== nbaSource.key)
       return { ok: false, message: 'NBA 來源已切換，請先重新同步。' };
   }
   const [current] = await chrome.tabs.query(repairTabQuery);
-  if (halfSource && (current?.active !== true || current.pendingUrl || current.discarded || current.status !== 'complete'))
+  if (nbaSource && (current?.active !== true || current.pendingUrl || current.discarded || current.status !== 'complete'))
     return { ok: false, message: '請回到原 NBA 盤口分頁再修復。' };
   if (current?.id !== tab.id || current.url !== tab.url) return { ok: false, message: '盤口分頁已切換，請在目前要修復的分頁再按一次。' };
   if (lastRepairReload.tabId === tab.id && Date.now() - lastRepairReload.at < RECOVERY_COOLDOWN_MS) {

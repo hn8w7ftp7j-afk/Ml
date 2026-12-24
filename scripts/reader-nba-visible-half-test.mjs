@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { parseTai888Capture } from '../reader/parser.js';
+import { createHash } from 'node:crypto';
+import { canonicalReaderPayload, parseTai888Capture } from '../reader/parser.js';
+import { assertNbaReaderMonotonic, normalizeNbaReaderPayload } from '../lib/nba/reader.js';
 import { assessBoardCandidate } from '../reader/board-selector.js';
 import { desktopDocument, RenderedElement, manifest } from './helpers/soccer-reader-dom-fixture.mjs';
 
@@ -20,7 +22,7 @@ const columns = [
 ];
 const modules = manifest.content_scripts[0].js.map(name => new vm.Script(fs.readFileSync('reader/' + name, 'utf8'), { filename: name }));
 
-function capture(mode, moneyline = true, { boxed = false, plain = false, full = false, timeOrigin = at } = {}) {
+function capture(mode, moneyline = true, { boxed = false, plain = false, full = false, timeOrigin = at, headerSize = 9 } = {}) {
   // Reuse the DOM/Range harness only. Every original row is replaced.
   clock = at;
   const { document } = desktopDocument('EPL');
@@ -45,10 +47,11 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
   function addRow(top, values, event = false) {
     const row = table.append(new RenderedElement(plain ? 'DIV' : 'TR', { left: 0, top, height: 52, width: 1440 }));
     for (const [i, lines] of values.entries()) {
+      if (headerSize < 9 && i === 5 || headerSize === 6 && (i === 4 || i === 8)) continue;
       const half = event && (i === 6 || i === 7);
       const tested = full ? event && (i === 2 || i === 3) : half;
       if ((event && i === 5 && !moneyline) || (half && mode === 'absent')) continue;
-      const left = i * 160;
+      const left = (headerSize === 9 ? i : row.children.length) * 160;
       const cell = row.append(new RenderedElement(plain ? 'DIV' : top === 100 ? 'TH' : 'TD', { left, top, height: 52, width: 160 }));
       if (half && !boxed && mode !== 'ordinary') {
         cell.display = mode === 'hidden' ? 'none' : mode === 'zero' ? 'block' : 'contents';
@@ -244,4 +247,52 @@ for (const boxed of [true, false]) {
 assertSource(capture('ordinary', true, { timeOrigin: 0 }).live, null, null);
 assertSource(capture('ordinary').live, at, 'DOCUMENT_LOAD');
 assert.equal(capture('baseball').live?.nbaSourceUpdatedAt, undefined);
+
+function snapshot(live) {
+  const deviceId = 'nba-compact-layout-test';
+  const payload = { ...parseTai888Capture(live, new Date(clock)), deviceId, readerVersion: manifest.version,
+    expectedGameCount: 1, detectedGameCount: 1, pageActivityAt: live.nbaSourceUpdatedAt,
+    nbaSourceUpdatedAt: live.nbaSourceUpdatedAt, nbaSourceUpdateKind: live.nbaSourceUpdateKind };
+  payload.payloadHash = createHash('sha256').update(canonicalReaderPayload(payload)).digest('hex');
+  return normalizeNbaReaderPayload(payload, { deviceId, now: clock });
+}
+
+for (const headerSize of [6, 8, 9]) {
+  const options = { boxed: true, full: true, headerSize, timeOrigin: at - 10000 };
+  const { live, table, mutate, nodes, scan } = capture('ordinary', true, options);
+  const row = table.children.at(-1);
+  const before = snapshot(live);
+  assert.equal(before.games[0].fullTotal.line, '235+50');
+  clock += 20000;
+  const timeCell = row.children[0];
+  assertSource(mutate({ type: 'childList', target: row, addedNodes: [timeCell] }), options.timeOrigin, 'DOCUMENT_LOAD');
+  const changePrice = (cell, value) => {
+    const fragment = cell.children[0].fragments[0];
+    fragment.text = value;
+    return mutate({ type: 'characterData', target: nodes.get(fragment) });
+  };
+  const fullAt = clock;
+  const changed = changePrice(row.children[3], '237平');
+  assertSource(changed, fullAt, 'NBA_MARKET_CHANGE');
+  const full = snapshot(changed);
+  assert.equal(full.games[0].fullTotal.line, '237平');
+  assertNbaReaderMonotonic(before, full);
+  const halfAt = clock;
+  const halfTotal = headerSize === 6 ? row.children.at(-1) : row.children.at(-2);
+  const halfChange = changePrice(halfTotal, '114平');
+  assertSource(halfChange, halfAt, 'NBA_MARKET_CHANGE');
+  const half = snapshot(halfChange);
+  assert.equal(half.games[0].firstHalfTotal.line, '114平');
+  assertNbaReaderMonotonic(full, half);
+  halfTotal.children[0].color = 'transparent';
+  changePrice(halfTotal, '115平');
+  halfTotal.children[0].color = '';
+  assertSource(scan(), halfAt, 'NBA_MARKET_CHANGE');
+  for (const mode of ['wrong-header', 'period']) {
+    const other = capture(mode, true, options);
+    const market = other.table.children.at(-1).children[3];
+    const ignored = other.mutate({ type: 'childList', target: market, addedNodes: [market.children[0]] });
+    assert.equal(ignored?.nbaSourceUpdatedAt, live.nbaSourceUpdatedAt);
+  }
+}
 console.log('NBA full and half painted quotes, archive and independent source activity regression passed');

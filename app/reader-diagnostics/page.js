@@ -7,6 +7,12 @@ const reasons = { 'no-complete-tab': '盤面檢查未通過', 'no-parsed-games':
   'no-board-table': '無法辨識盤面區段', 'conflicting-duplicate-rows': '同場盤口資料衝突',
   'conflicting-duplicate-frames': '同頁框架盤口衝突', 'soccer-conflict-peer-pending': '原本衝突的足球分頁尚未全部回應',
   'conflicting-duplicate-tabs': '不同分頁盤口衝突',
+  'stale-nba-source-update': 'NBA 原盤超過 3 分鐘未確認更新',
+  'missing-nba-source-update': '缺少 NBA 原盤更新時間',
+  'future-nba-source-update': 'NBA 原盤更新時間超前',
+  NBA_READER_REPLAY: 'NBA 盤口時間倒退或重播',
+  NBA_READER_SUPERSEDED: '已有更新的 NBA 盤口',
+  NBA_READER_ACTIVITY_EXPIRED: 'NBA 原盤時間超出有效範圍',
   NETWORK_ERROR: '上傳連線失敗', TIMEOUT: '上傳逾時', SYNC_EXCEPTION: '同步程式例外' };
 const periods = { FT: '全場', HT: '上半場', UNKNOWN: '期間待確認' };
 const syncTriggers = { 'auto-setting': '變更同步設定', alarm: '定時同步', 'tab-loaded': '盤面分頁載入',

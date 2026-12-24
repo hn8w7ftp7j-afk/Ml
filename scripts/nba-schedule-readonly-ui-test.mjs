@@ -167,8 +167,8 @@ assert.match(normalMain, /<button class="primary giant">分析全部 NBA<\/butto
 assert.match(normalMain, /<button class="primary">只分析這一場<\/button>/);
 assert.match(normalMain, /data-test="record"/);
 const updateMain = renderMain(false, {}, null, { 12: 'stale', 14: { boardDate: date, readerUpdateRequired: true } });
-assert.match(updateMain, /來源行情.*下載 Reader v2\.1\.79/);
-assert.match(updateMain, /href="\/downloads\/Tai888-Reader-v2\.1\.79-EPL-UCL.zip"/);
+assert.match(updateMain, /來源行情.*下載 Reader v2\.1\.80/);
+assert.match(updateMain, /href="\/downloads\/Tai888-Reader-v2\.1\.80-EPL-UCL.zip"/);
 assert.doesNotMatch(updateMain, /請同步 Reader|最後收到 NBA 盤口/);
 
 // The global batch can be running another league after this NBA result loaded.

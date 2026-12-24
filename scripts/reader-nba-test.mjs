@@ -85,6 +85,15 @@ assert.equal(selectAuthoritativeBoard([candidate()], { league: 'NBA', now: +now 
   assert.deepEqual(read([stale]).assessed[0].issues, ['stale-nba-source-update']);
   const changed = candidate(capture({ total: '234+50' }), 0, 18);
   assert.equal(read([stale, changed]).selected.candidate.parsed.games[0].fullTotal.line, '234+50');
+  const older = candidate(capture({ total: '234+50' }), 0, 17);
+  older.capture.nbaSourceUpdatedAt = new Date(+now - 30000).toISOString();
+  changed.active = false;
+  assert.equal(read([older, changed]).authorityTabId, 18, 'focus cannot roll back an identical newer NBA board');
+  const newerFrame = { ...changed, tabId: 17, frameId: 9,
+    capture: { ...changed.capture, pageUrl: 'https://tai888.in/newapp/' } };
+  assert.equal(read([older, newerFrame]).selected.candidate.frameId, 9, 'a route hint cannot outrank actual quote time');
+  assert.equal(read([older, { ...changed, capture: { ...changed.capture, nbaSourceUpdatedAt: older.capture.nbaSourceUpdatedAt } }]).authorityTabId,
+    17, 'equal quote times retain the foreground tie-breaker');
   const rerender = candidate(capture({ total: '235+50' }));
   rerender.capture.nbaSourceUpdatedAt = new Date(+now - 180_000).toISOString();
   rerender.capture.nbaSourceUpdateKind = 'NBA_QUOTE_RENDER';
