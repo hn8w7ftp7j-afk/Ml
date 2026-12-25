@@ -107,7 +107,7 @@ function submissionHarness(storage = new MemoryStorage()) {
     requestJSONWithTransientRetry: async (url, options) => {
       assert.equal(url, '/api/credit-lines');
       const request = JSON.parse(options.body);
-      return { provider: 'TAI888_READER_AUTO', readerFresh: true, blocked: false, payloadHash: 'isolated-reader',
+      return { league: request.league, boardDate: request.date, provider: 'TAI888_READER_AUTO', readerFresh: true, blocked: false, payloadHash: 'isolated-reader',
         games: request.schedule.map(game => ({ gamePk: game.gamePk,
           markets: [{ market: '全場大小', pick: '大8.5', water: 0.93 }],
           source: { provider: 'TAI888_READER_AUTO', rawText: 'source evidence fixture'.repeat(8000) },

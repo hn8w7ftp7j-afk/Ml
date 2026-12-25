@@ -49,7 +49,7 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function harness({ games = [game()], runId = '', date = games[0]?.date || '', saved = null, onState = null, onLeagueSettled } = {}) {
+function harness({ games = [game()], openMode = false, openRevision = 0, runId = '', date = games[0]?.date || '', saved = null, onState = null, onLeagueSettled } = {}) {
   const state = [], refs = [], effects = [], changedEffects=[], calls = [], timers = new Map(), listeners = new Map();
   let si = 0, ri = 0, ei = 0, nextTimer = 0, mounted = false, clientNow = now, holdUpdates = false;const deferredUpdates=[];
   class ClientDate extends Date { static now() { return clientNow; } }
@@ -77,7 +77,7 @@ function harness({ games = [game()], runId = '', date = games[0]?.date || '', sa
     },
   });
   vm.runInContext(code, ctx);
-  function render(next={}) { if(next.games)games=next.games;if(next.date)date=next.date;si = 0; ri = 0; ei = 0; const tree=ctx.SoccerAnalysisProvider({ games, runId, date, onLeagueSettled, children: [] });if(mounted)for(const apply of changedEffects.splice(0))apply();return tree; }
+  function render(next={}) { if(next.openRevision!==undefined)openRevision=next.openRevision;if(next.games)games=next.games;if(next.date)date=next.date;si = 0; ri = 0; ei = 0; const tree=ctx.SoccerAnalysisProvider({ games, openMode, openRevision, runId, date, onLeagueSettled, children: [] });if(mounted)for(const apply of changedEffects.splice(0))apply();return tree; }
   function mount() { assert.equal(mounted, false); mounted = true; const tree = render(); for (const effect of effects) effect.cleanup = effect.effect(); return tree; }
   function unmount() { if (!mounted) return; mounted = false; for (const effect of effects) effect.cleanup?.(); }
   return {
@@ -117,6 +117,27 @@ await test('mount restores saved current analysis with GET only and at most two 
     assert.equal(h.posts.length, 0); assert.equal(h.polls.length, 0);
     assert.match(renderToStaticMarkup(h.render()), /載入已保存分析/);
     for (const call of h.reads) { assert.equal(call.options.cache, 'no-store'); assert.ok(call.options.signal); }
+  } finally { h.unmount(); await flush(); }
+});
+
+await test('an open-market batch revision reloads both saved days and never runs a legacy single-day job', async () => {
+  const rows = [game('101'), game('102', '2026-10-21')];
+  const runId = 'wrun_old_scope_101';
+  const saved = { runId, state: 'running', leagues: { EPL: { boardDate: rows[0].date, status: 'running' } } };
+  const h = harness({ games: rows, openMode: true, runId, saved });
+  try {
+    h.mount();
+    assert.equal(h.reads.length, 2); assert.equal(h.polls.length, 0);
+    h.reads.forEach((call, i) => call.respond(head(rows[i], null))); await flush();
+    h.render({ openRevision: 1 });
+    assert.equal(h.reads.length, 4); assert.equal(h.polls.length, 0); assert.equal(h.posts.length, 0);
+    for (const [i, call] of h.reads.slice(-2).entries()) {
+      const query = new URL(call.url, 'https://fixture.invalid').searchParams;
+      assert.equal(query.get('date'), rows[i].date); assert.equal(query.get('eventId'), rows[i].sourceId);
+      call.respond(head(rows[i]));
+    }
+    await flush(); assert.equal(h.counts().completed, 2);
+    assert.doesNotMatch(renderToStaticMarkup(h.render()), /僅分析本頁|一鍵分析英超/);
   } finally { h.unmount(); await flush(); }
 });
 

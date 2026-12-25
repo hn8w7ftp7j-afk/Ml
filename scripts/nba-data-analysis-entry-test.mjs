@@ -48,7 +48,7 @@ assert.ok(navigationEffect&&restoreEffect);
 assert.ok(main.indexOf(navigationEffect)<main.indexOf(restoreEffect));
 for(const savedDate of ['2026-10-28','2026-10-29']) {
   const dates=[],jobs=[],saved={date:savedDate,runId:'run-saved-fixture',status:'running'};
-  const context={nbaNavigationDate,validNbaJob,NBA_JOB_STORAGE,explicitDate:{current:false},dateRef:{current:'2026-10-30'},
+  const context={nbaNavigationDate,validNbaJob,NBA_JOB_STORAGE,openScopeRef:{current:null},explicitDate:{current:false},dateRef:{current:'2026-10-30'},
     window:{location:{search:'?sport=NBA&date=2026-10-29'}},localStorage:{getItem:()=>JSON.stringify(saved)},
     setDate:value=>dates.push(value),setJob:value=>jobs.push(value),useEffect:callback=>callback()};
   vm.runInNewContext(`${navigationEffect}\n${restoreEffect}`,context);
@@ -57,6 +57,10 @@ for(const savedDate of ['2026-10-28','2026-10-29']) {
   assert.ok(dates.length>0&&dates.every(value=>value==='2026-10-29'));
   assert.equal(jobs.length,savedDate==='2026-10-29'?1:0);
 }
+const open = { nbaNavigationDate, window:{location:{search:'?sport=NBA&date=2026-10-29'}},
+  openScopeRef:{current:{dates:['2026-10-30','2026-10-31']}}, useEffect: callback => callback(),
+  setDate(){ throw Error('a date in an old URL must not pin the live board'); } };
+vm.runInNewContext(navigationEffect, open);
 assert.match(main,/export function NbaGameCard/);
 assert.match(main,/nbaMarketScore\(estimate\)/);
 assert.match(main,/mergeNbaAnalysisResults\(/);

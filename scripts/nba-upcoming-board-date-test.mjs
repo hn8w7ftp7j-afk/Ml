@@ -71,7 +71,7 @@ const base = {
     if (url.includes('analysis-board')) return url.endsWith(today) ? closed : next;
     submissions.push(JSON.parse(options.body)); return { runId: 'test-nba-date' };
   },
-  requestRevision: { current: 0 }, dateRef: { current: today }, jobRef: { current: null },
+  openScopeRef: { current: null }, requestRevision: { current: 0 }, dateRef: { current: today }, jobRef: { current: null },
   explicitDate: { current: false }, operation: { current: false }, notification: { current: null }, busy: false, nbaBatchLoaded: false,
   setDate: date => screen.push(date), onDateChange: date => screen.push(date), setRows: () => {}, setSelected: () => {},
   setReaderStatus: () => {}, setReadOnlyBoard: () => {}, setReaderCoverage: () => {}, setLoading: () => {}, setError: value => { if (value) throw Error(value); },
@@ -128,3 +128,74 @@ vm.runInContext(extract(workspace, 'start'), singleGame);
 await singleGame.start('401999999');
 assert.deepEqual(dated, [[today, false]], 'single-game selection stays on its own date');
 console.log('NBA upcoming board date PASS: stale/missing/fresh Reader, official next-day slate, manual dates, midnight/year/leap boundaries, freshness and league isolation, real single-league submission and all-league preflight');
+
+// Open mode must use all discovered dates, with one genuine signed task for
+// each exact Reader board. A failed day cannot substitute today's prices.
+const { loadNbaOpenBoards, nbaOpenRow } = await import('../lib/nba/analysis-ui-policy.js');
+const { selectOpenTasks } = await import('../lib/open-board-plan.js');
+const { analyzeNbaPreseason } = await import('../lib/nba/preseason-model.js');
+const { buildNbaShadowRanking } = await import('../lib/nba/shadow-ranking.js');
+const twoDays = [today, tomorrow];
+function scopedBoard(day, id, startTime, boardTime, line) {
+  const fixture = { ...game, id: `nba:espn:game:${id}`, sourceId: String(id), taipeiDate: day, startTime,
+    seasonType: 'preseason', season: { year: 2027 }, home: { id: 'nba:espn:team:1', abbreviation: 'ATL' },
+    away: { id: 'nba:espn:team:29', abbreviation: 'MEM' } };
+  const quote = { ...fresh.games[0], league: 'NBA', boardDate: day, boardTime, away: fixture.away, home: fixture.home,
+    fullTotal: { line, overWater: .94, underWater: .94 } };
+  const board = buildNbaAnalysisBoard(day, { ...schedule, data: { games: [fixture] } },
+    { ...fresh, boardDate: day, games: [quote] }, now);
+  assert.deepEqual(selectOpenTasks(board, { league: 'NBA', date: day }, now), board.tasks);
+  assert.equal(board.tasks.length, 1);
+  board.rows[0].result = { ...analyzeNbaPreseason(fixture, { fullTotal: quote.fullTotal }),
+    league: 'NBA', gameId: fixture.id, date: day, observedAt: fresh.observedAt };
+  return board;
+}
+const byDay = {
+  [today]: scopedBoard(today, 401999010, '2026-10-08T15:30:00Z', '23:30', '232.5'),
+  [tomorrow]: scopedBoard(tomorrow, 401999020, '2026-10-08T16:30:00Z', '00:30', '232平'),
+};
+const requested = [];
+const multiBoard = await loadNbaOpenBoards({ dates: [tomorrow, today, tomorrow], now: () => now,
+  loadBoard: async d => { requested.push(d); return byDay[d]; } });
+assert.deepEqual(requested, twoDays);
+assert.deepEqual(multiBoard.rows.map(r => r.game.taipeiDate), twoDays);
+assert.deepEqual(multiBoard.rows.map(r => r.quote.fullTotal.line), ['232.5', '232平']);
+assert.deepEqual(multiBoard.readerCoverage.missingMarkets.map(r => r.boardDate), twoDays);
+assert.equal(multiBoard.readerCoverage.missingMarkets[0].markets.length, 3);
+const ranked = buildNbaShadowRanking(multiBoard.rows, twoDays, now);
+assert.equal(ranked.currentGames, 2);
+assert.equal(ranked.entries.length, 4);
+assert.ok(ranked.entries.every((e, i, list) => (!i || list[i-1].score >= e.score)
+  && e.line === byDay[e.game.taipeiDate].rows[0].quote.fullTotal.line));
+assert.equal(buildNbaShadowRanking(multiBoard.rows, [tomorrow], now).currentGames, 1);
+assert.equal(buildNbaShadowRanking([{ ...multiBoard.rows[0], result: multiBoard.rows[1].result }], twoDays, now).entries.length, 0);
+const current = multiBoard.rows[0];
+assert.equal(nbaOpenRow(current, [tomorrow], now), false);
+assert.equal(nbaOpenRow(current, twoDays, now + 180001), false);
+for (const patch of [{ canAnalyze: false }, { readOnly: true }, { quote: null },
+  { quote: { ...current.quote, marketStatus: 'locked' } }, { quote: { ...current.quote, boardDate: tomorrow } },
+  { game: { ...current.game, startTime: fresh.observedAt } }, { game: { ...current.game, league: 'MLB' } }]) {
+  assert.equal(nbaOpenRow({ ...current, ...patch }, twoDays, now), false);
+}
+for (const invalid of [null, { ...byDay[today], readOnly: true }, { ...byDay[today], readerStatus: 'stale' },
+  { ...byDay[today], rows: [current, current] }, byDay[tomorrow]]) {
+  const partial = await loadNbaOpenBoards({ dates: twoDays, now: () => now,
+    loadBoard: async day => { if (day === tomorrow) return byDay[tomorrow]; if (invalid) return invalid; throw Error('outage'); } });
+  assert.deepEqual(partial.rows.map(r => r.game.taipeiDate), [tomorrow]);
+  assert.ok(partial.readerCoverage.errors.length);
+}
+const openCtx = vm.createContext({ ...base, setNow() {}, loadNbaOpenBoards: args => loadNbaOpenBoards({ ...args, now: () => now }),
+  sameNbaAnalysisGame: (a, b) => a.id === b.id, openScopeRef: { current: { dates: twoDays } },
+  dateRef: { current: today }, requestRevision: { current: 0 },
+  api: async url => byDay[url.split('=')[1]], setRows: update => { openCtx.rows = update([]); } });
+vm.runInContext(extract(workspace, 'load'), openCtx);
+await openCtx.load(today);
+assert.deepEqual(openCtx.rows.map(row => row.game.taipeiDate), twoDays);
+const selectedGame = byDay[tomorrow].rows[0].game;
+assert.equal((await openCtx.load(tomorrow, { selectedGame })).date, tomorrow);
+assert.equal(openCtx.rows.length, 2, 'a single-game refresh must not replace the other date');
+openCtx.openScopeRef.current.dates = [today];
+await assert.rejects(openCtx.load(tomorrow, { selectedGame }), /盤口已關閉/);
+await openCtx.load(today);
+assert.deepEqual(openCtx.rows.map(row => row.game.taipeiDate), [today]);
+console.log('PASS NBA open mode across midnight, partial lines, day failures, eligibility, ranking and single-game readback');

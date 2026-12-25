@@ -16,6 +16,39 @@ const reader = (official, { league = 'EPL', offset = 0, reverse = false } = {}) 
   }] });
 
 const selected = game(date);
+for (const league of ['epl', 'ucl']) {
+  // The same team pairing on a later day must never reuse today's eventId.
+  for (const [day, eventId] of [[date, '12345'], ['2026-10-20', '12346'], ['2027-02-05', '12347']]) {
+    const priced = game(day, eventId, league);
+    const unpriced = { ...game(day, '45678', league), startTime: day + 'T14:00:00.000Z' };
+    const board = { ...schedule([priced, unpriced], league), date: day, until: day, coverage: { complete: true } };
+    const capture = { ...reader(priced, { league: league.toUpperCase() }), boardDate: day };
+    const getOpen = (snapshot, official = board) => loadSoccerAnalysisBoard(league, day, {
+      openOnly: true, now,
+      loadReader: async (id, requested) => { assert.equal(id, league); assert.equal(requested, day); return snapshot; },
+      loadSchedule: async (id, requested, options) => {
+        assert.equal(id, league); assert.equal(requested, day); assert.equal(options, undefined); return official;
+      },
+      loadReaderDates: async () => { throw Error('no upcoming-date fallback permitted'); },
+    });
+    const current = await getOpen({ ...capture, games: [...capture.games, ...capture.games] });
+    assert.deepEqual(current.tasks.map(task => task.soccerQuery), [{ league, date: day, eventId }]);
+    assert.deepEqual(current.rows.map(row => row.game.id), [priced.id]);
+    assert.equal(current.date, day); assert.equal(current.requestedDate, day);
+    for (const absent of [null, { ...capture, games: [] }, { ...capture, observedAt: new Date(now - 180001).toISOString() }]) {
+      const empty = await getOpen(absent);
+      assert.equal(empty.emptyReason, 'no_open_markets'); assert.deepEqual(empty.tasks, []); assert.deepEqual(empty.rows, []);
+    }
+    const ambiguous = { ...board, games: [priced, game(day, '90000', league)] };
+    assert.deepEqual((await getOpen(capture, ambiguous)).tasks, []);
+    assert.deepEqual((await getOpen(capture, { ...board, games: [{ ...priced, status: 'live' }] })).tasks, []);
+    await assert.rejects(getOpen({ ...capture, league: league === 'epl' ? 'UCL' : 'EPL' }), /READER_SCOPE_INVALID/);
+    await assert.rejects(getOpen({ ...capture, boardDate: '2030-05-16' }), /READER_SCOPE_INVALID/);
+    await assert.rejects(getOpen(capture, { ...board, coverage: { complete: false } }), /SCHEDULE_UNAVAILABLE/);
+    await assert.rejects(getOpen(capture, { ...board, games: [priced, priced] }), /SCHEDULE_INVALID/);
+  }
+}
+console.log('PASS EPL/UCL open-only tasks join all requested days independently, reject ambiguous identities, and exclude stale, live and unpriced fixtures');
 let sourceCalls = 0;
 const current = await loadSoccerAnalysisBoard('EPL', date, { now, upcoming: true,
   loadSchedule: async (league, day) => { sourceCalls++; assert.equal(league, 'epl'); assert.equal(day, date); return schedule([selected]); },

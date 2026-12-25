@@ -11,7 +11,8 @@ assert.doesNotMatch(page, /pollReaderAndReprice\(\);/);
 assert.doesNotMatch(picker, /credit-lines|runDurable|startBackground|oneClickAnalyze/);
 assert.match(page, /oneClickAnalyze\('', queuedAnalysis.gamePk\)/);
 assert.match(page, /queuedAnalysis.league !== league \|\| queuedAnalysis.date !== date/);
-assert.match(page, /gamePicker.scope !== `\$\{league\}:\$\{date\}` \|\| !gamePicker.selected/);
+assert.match(page, /const openSelection = activeBoard.find.*league,item.scopeDate,item.game.gamePk/);
+assert.match(page, /disabled=\{analysisBusy \|\| !openSelection\}.*recheckReaderItem\(openSelection\)/);
 
 async function exercise(selected, options = {}) {
   const games = [11, 22, 33].map(gamePk => ({ gamePk, leagueId: 'MLB', gameDate: '2026-09-09T00:00:00Z' }));

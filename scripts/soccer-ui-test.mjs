@@ -168,7 +168,7 @@ function harness(initial = {}) {
   const state = { responses: {}, loadingKey: '', failure: null, location, ...initial };
   const calls = []; const history = []; const timers = [];
   const ctx = context({
-    ...state, active: true, trackBoard: true, embedded: false, allRun: null, manualRun: { current: '' }, key: `soccer:${state.location.league}:${state.location.date}:${state.location.view}`, generation: { current: 0 },
+    ...state, active: true, trackBoard: true, embedded: false, openMode: false, allRun: null, manualRun: { current: '' }, key: `soccer:${state.location.league}:${state.location.date}:${state.location.view}`, generation: { current: 0 },
     setLoadingKey: value => { state.loadingKey = value; },
     setFailure: value => { state.failure = value; },
     setResponses: update => { state.responses = update(state.responses); },

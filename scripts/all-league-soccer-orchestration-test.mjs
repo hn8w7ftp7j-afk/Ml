@@ -6,6 +6,8 @@ import { createAllLeagueAnalysisRun, updateAllLeagueAnalysisLeague, allLeagueSta
 import { soccerAnalysisResultHref } from '../lib/soccer/analysis-link.js';
 import { validSoccerDate, soccerLeague } from '../lib/soccer/contracts.js';
 import { isLeagueId, requestedLeagueId, LEAGUE_IDS } from '../lib/leagues.js';
+import { launchOpenBoards, readOpenJob } from '../lib/open-board-run.js';
+import { loadSoccerAnalysisBoard } from '../lib/soccer/analysis-board.js';
 
 const ids = [...ACTIVE_ANALYSIS_LEAGUE_IDS];
 assert.deepEqual(ids, ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'EPL', 'UCL']);
@@ -126,15 +128,18 @@ Object.assign(resumed.ctx, { URL, validSoccerDate, storageReady: true, readerPol
   allLeaguePreparing: false, useEffect: fn => fn(),
   window: { location: { get href() { return href; } }, history: { replaceState: (_a, _b, url) => { href = String(url); } } },
   loadAllLeagueAnalysisRun: () => ({ date: '2026-10-20', runId: 'existing-running-job', state: 'running' }),
-  oneClickAnalyzeAll: value => starts.push(value),
+  openBoards: { run: (...args) => starts.push(copy(args)) },
 });
 vm.runInContext(entry, resumed.ctx);
 assert.equal(starts.length, 0); assert.equal(resumed.ctx.run.runId, 'existing-running-job');
 assert.equal(new URL(href).searchParams.has('analyzeAll'), false);
-href = 'https://fixture.invalid/?analyzeAll=1&date=2026-10-20';
+href = 'https://fixture.invalid/?analyzeAll=1';
 resumed.ctx.loadAllLeagueAnalysisRun = () => null;
 vm.runInContext(entry, resumed.ctx); vm.runInContext(entry, resumed.ctx);
-assert.deepEqual(starts, ['2026-10-20'], 'one explicit football button starts one shared job, never a reload loop');
+assert.deepEqual(starts, [[ids]], 'one date-free football action starts one shared search, never a reload loop');
+href = 'https://fixture.invalid/?analyzeAll=1&date=2026-10-20';
+vm.runInContext(entry, resumed.ctx);
+assert.deepEqual(starts.at(-1), [ids], 'an old date parameter cannot narrow a new search');
 assert.match(prepare, /\/api\/soccer\/analysis-tasks\?/, 'job preflight must not collide with the saved workspace analysis-board API');
 const routeSource = fs.readFileSync('app/api/soccer/analysis-tasks/route.js', 'utf8')
   .replace(/^import .*?;\n/gm, '').replace(/^export /gm, '');
@@ -157,4 +162,51 @@ const boardResponse = await routeContext.GET(request('league=EPL&date=2026-10-20
 assert.equal(boardResponse.status, 200); assert.equal((await boardResponse.json()).league, 'EPL'); assert.equal(loadCount, 1);
 rateAllowed = false;
 assert.equal((await routeContext.GET(request('league=UCL&date=2026-10-20&upcoming=1'))).status, 429); assert.equal(loadCount, 1);
+
+// Exercise the open-market client through the real route and board matching.
+// Separate fixture snapshots simulate two nights plus an unpriced third day.
+rateAllowed = true;
+const dates = { EPL: ['2099-10-20', '2099-10-21', '2099-10-25'], UCL: ['2099-10-22'] };
+const preflights = [], submitted = [], stored = [], issues = [];
+routeContext.loadSoccerAnalysisBoard = (league, date, options) => {
+  assert.equal(options.openOnly, true); assert.equal(options.upcoming, false);
+  preflights.push([league, date]);
+  const id = league.toLowerCase(), event = String(100 + Number(date.slice(-2)));
+  const game = { id: `soccer:${id}:${event}`, sourceId: event, league: id, date,
+    startTime: date + 'T13:00:00.000Z', status: 'scheduled',
+    home: { name: 'Tottenham Hotspur', sourceId: '367' }, away: { name: 'Coventry City', sourceId: '388' } };
+  const snapshot = { league, boardDate: date, observedAt: new Date().toISOString(), games: [{
+    boardDate: date, boardTime: '21:00',
+    homeKey: globalThis.Tai888SoccerTeams.key(game.home.name), awayKey: globalThis.Tai888SoccerTeams.key(game.away.name),
+    markets: date.endsWith('-25') ? [] : [{ kind: 'TOTAL', unit: 'GOALS', period: 'FT', line: '3平', overWater: .9, underWater: .9,
+      periodEvidence: { sectionTitle: '全場', tableHeaders: ['時間', '主客隊伍', '讓球', '大小', '獨贏'], marketHeader: '大小' } }],
+  }] };
+  return loadSoccerAnalysisBoard(league, date, { ...options, loadReader: async () => snapshot,
+    loadSchedule: async () => ({ ok: true, league: { id }, date, until: date, coverage: { complete: true }, games: [game] }) });
+};
+const openJobs = await launchOpenBoards({ dates }, ids, null, {
+  request: async url => {
+    const response = await routeContext.GET(new Request(new URL(url, 'https://fixture.invalid')));
+    assert.equal(response.status, 200); return response.json();
+  },
+  startJob: async payload => { submitted.push(payload); return { runId: 'workflow-open-' + submitted.length }; },
+  remember: job => stored.push(job), issue: note => issues.push(note), notify() {},
+});
+assert.deepEqual(issues, []);
+assert.deepEqual(preflights.sort(), Object.entries(dates).flatMap(([league, days]) => days.map(day => [league, day])).sort());
+assert.equal(openJobs.length, 2); assert.equal(stored.length, 2);
+assert.deepEqual(submitted.flatMap(payload => payload.batches || [payload]).map(batch => [batch.league, batch.date]).sort(),
+  [['EPL', '2099-10-20'], ['EPL', '2099-10-21'], ['UCL', '2099-10-22']]);
+for (const job of openJobs) {
+  const batches = job.scopes.map(({ league, date }) => ({ league, date, total: 1,
+    results: [{ ok: true, research: true, saved: true, publishedCurrent: true }] }));
+  const reported = await readOpenJob(job, { issue: note => issues.push(note),
+    request: async url => {
+      assert.match(url, /summary=1/);
+      return { runId: job.runId, status: 'completed', result: batches.length === 1 ? batches[0] : { batches } };
+    } });
+  assert.deepEqual(reported, job.scopes.map(scope => ({ ...scope, done: 1 })));
+}
+assert.deepEqual(issues, []);
+console.log('PASS date-free EPL/UCL launch: exact all-day Reader joins, unpriced omission, separate durable jobs, single and multi-league completion summaries.');
 console.log('PASS actual seven-league action: independent football preflights/dates, one durable job, failure isolation, no baseball materialization, explicit research/insufficient results and safe receipt links.');

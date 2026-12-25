@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { loadSoccerAnalysisBoard } from '../lib/soccer/analysis-board.js';
+import { fetchSoccerMarketBoard } from '../lib/soccer/market-board.js';
 import { matchSoccerReaderGames, soccerReaderGameHasFreshGoalMarket } from '../lib/soccer/reader.js';
 import { buildSoccerMarketDirections } from '../lib/soccer/market-directions.js';
 
@@ -32,6 +33,16 @@ async function board(snapshot){return loadSoccerAnalysisBoard('EPL',selected.dat
   loadReaderDates:async()=>[hinted.date],loadReader:async(_league,date)=>date===hinted.date?snapshot:null});}
 assert.equal((await board(mixed)).date,hinted.date,'prefer fresh original market rather than oldest bundle time');
 assert.equal((await board(capture([market('FT',stale),market('HT',at)]))).date,hinted.date);
+for(const [ft,ht,fresh] of [[at,stale,true],[stale,at,true],[at,at,true],[stale,stale,false]]){
+  const loadReader=async()=>({...capture([market('FT',ft),market('HT',ht)]),boardDate:hinted.date});
+  const loadSchedule=async(league,date)=>({ok:true,league:{id:league},date,until:date,coverage:{complete:true},games:[hinted]});
+  const display=await fetchSoccerMarketBoard('EPL',selected.date,{now:()=>now,listDates:async()=>[hinted.date],loadReader,
+    schedule:loadSchedule,storageConfigured:()=>true});
+  const tasks=await loadSoccerAnalysisBoard('EPL',hinted.date,{now,openOnly:true,loadReader,loadSchedule});
+  assert.equal(display.games[0].readerMarketFresh,fresh);
+  assert.deepEqual(display.games.filter(g=>g.readerMarketFresh).map(g=>g.id),tasks.tasks.map(t=>t.game.id));
+  assert.equal(tasks.total,fresh?1:0);
+}
 for(const [label,change]of [
   ['all periods stale',s=>{for(const m of s.games[0].markets)m.serverObservation={observedAt:stale};s.observedAt=at;}],
   ['aggregate receipt missing',s=>{for(const m of s.games[0].markets)delete m.serverObservation;s.observedAt=at;}],

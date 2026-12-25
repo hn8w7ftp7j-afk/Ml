@@ -146,7 +146,7 @@ const coverageEnd = child.indexOf('\n  return <NbaBetRecordProvider', coverageSt
 assert.ok(coverageStart >= 0 && coverageEnd > coverageStart);
 const publishBoard = (rows, job, readerStatus = 'fresh') => {
   let published;
-  vm.runInNewContext(child.slice(coverageStart, coverageEnd), { rows, date, job, readerStatus, readerCoverage: null, now: Date.parse(observedAt),
+  vm.runInNewContext(child.slice(coverageStart, coverageEnd), { rows, date, job, readerStatus, openStatus: null, readerCoverage: null, now: Date.parse(observedAt),
     nbaOpeningMarketCoverage, betReminder: { analysisGameCount: rows.filter(row => row.result?.status === 'ready').length },
     useMemo: callback => callback(), useEffect: callback => callback(), onBoardStateChange: value => { published = value; } });
   return published;
@@ -244,3 +244,13 @@ for (const multi of [false, true]) {
   }
 }
 console.log('NBA indicator PASS: real poll/merge, opening-market board callback and badge coverage, independent completion, outcome/compact parity, missing results, reference/data failures and newer-run/date isolation');
+
+for (const [openStatus, expected] of Object.entries({loading:'preparing',running:'running',error:'failed',
+  empty:'no_open_markets', pending:'idle', partial:'partial', ready:'done'})) {
+  const next = '2026-10-15';
+  const status = nbaLeagueIndicator(next, oldJob, olderBatch, false, {date:next, openStatus,
+    openGameCount:2, analysisGameCount:openStatus === 'partial' ? 1 : 2});
+  assert.equal(status.status, expected);
+  assert.doesNotMatch(status.label, /今日/);
+}
+console.log('PASS NBA verified open-scope tab badges supersede stale day-specific jobs');

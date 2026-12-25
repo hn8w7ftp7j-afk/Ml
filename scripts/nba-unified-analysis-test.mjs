@@ -147,13 +147,14 @@ assert.deepEqual(
 );
 assert.equal(publications.at(-1).league, 'CPBL');
 const page = read('app/page.js');
-assert.ok(page.includes('NbaMainWorkspace active={nbaSelected}'));
+assert.match(page, /<NbaMainWorkspace\b[^>]*active=\{nbaSelected\}/);
+assert.match(page, /<NbaMainWorkspace\b[^>]*openScope=\{openBoards\.scope\('NBA'\)\}/);
 assert.ok(!page.includes('<NbaEntry/>'));
 assert.ok(page.includes('ANALYSIS_LEAGUE_IDS.map(async id'));
 assert.ok(read('app/nba/page.js').includes("redirect('/?sport=NBA')"));
 // Execute the actual client state initializer: taipeiDate requires an explicit timestamp.
 const nbaWorkspace = read('app/nba/main-workspace.js');
-const dateInitializer = nbaWorkspace.match(/const \[date, setDate\] = useState\((.*)\);/)[1];
+const dateInitializer = nbaWorkspace.match(/const \[selectedDate, setDate\] = useState\((.*)\);/)[1];
 const { taipeiDate } = await import('../lib/nba/identity.js');
 const initializedDate = vm.runInNewContext(dateInitializer, { taipeiDate, Date })();
 assert.match(initializedDate, /^\d{4}-\d{2}-\d{2}$/);

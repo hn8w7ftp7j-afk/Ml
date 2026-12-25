@@ -4,6 +4,7 @@ import { soccerSqlFixture } from './helpers/soccer-sql-fixture.mjs';
 const fixture=await soccerSqlFixture();
 process.env.DATABASE_URL='postgres://fixture.invalid/workspace-api';delete process.env.DATABASE_V2_URL;
 const {GET:board}=await import('../app/api/soccer/analysis-board/route.js');
+const {GET:tasks}=await import('../app/api/soccer/analysis-tasks/route.js');
 const {GET,POST}=await import('../app/api/soccer/bet-records/route.js');
 process.env.APP_PASSWORD='synthetic-football-workspace';process.env.SESSION_SECRET='synthetic-football-secret';
 const cookie=`mlb_session=${await createSessionToken()}`;let calls=0;
@@ -12,6 +13,10 @@ const request=(method,path,body={},auth=true,origin='http://localhost')=>new Req
 const originalNow=Date.now;
 try{
 for(const handler of [board,GET])assert.equal((await handler(request('GET','analysis-board?league=epl&date=2026-10-20',{},false))).status,401);
+assert.equal((await tasks(request('GET','analysis-tasks?league=epl&date=2026-10-20&openOnly=1',{},false))).status,401);
+for(const option of ['openOnly=0','openOnly=1&openOnly=1','openOnly=1&upcoming=1','openOnly=1&league=ucl','openOnly=1&date=2026-10-22']){
+  assert.equal((await tasks(request('GET',`analysis-tasks?league=epl&date=2026-10-20&${option}`))).status,400);
+}
 assert.equal((await POST(request('POST','bet-records',{},false))).status,401);
 assert.equal((await POST(request('POST','bet-records',{},true,'https://foreign.invalid'))).status,403);
 for(const query of ['league=nba&date=2026-10-20','league=epl&date=2026-02-30','league=epl&date=2026-10-20&through=2026-11-20']){

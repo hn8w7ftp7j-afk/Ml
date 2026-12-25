@@ -318,6 +318,45 @@ await test('default markets ignores stale URL dates and shows both sides of midn
     h.unmount();
   }
 });
+await test('both open-only buttons ignore a selected historical date and reload market heads after the batch', async () => {
+  for (const league of ['EPL', 'UCL']) {
+    const calls = [];
+    const props = {
+      embedded: true, selectedLeague: league,
+      openScope: { dates: ['2026-11-22', '2026-11-23'], revision: 0, busy: false, analyze: (...args) => calls.push([league, ...args]) },
+      onAnalyzeAll: (...args) => calls.push(['all', ...args]),
+    };
+    const h = harness(props, `?sport=${league}&date=2026-10-01&view=schedule`, Date.parse('2026-11-22T15:00:00Z'));
+    h.render();
+    h.control('soccerLeagueAnalyzeButton').props.onClick(); h.render();
+    assert.deepEqual(calls, [[league]]);
+    assert.equal(h.requests[0].options.signal.aborted, true);
+    assert.equal(h.history.at(-1).url, `/?sport=${league}&view=markets`);
+    assert.doesNotMatch(h.html(), /type="date"/);
+    const board = { ...response(league, '2026-11-22'), view: 'markets', readerDates: ['2026-11-22', '2026-11-23'] };
+    const first = { ...board.games[0], startTime: '2026-11-22T15:30:00Z', readerMarketFresh: true };
+    const second = { ...first, id: `soccer:${league.toLowerCase()}:102`, date: '2026-11-23', startTime: '2026-11-22T17:00:00Z' };
+    const stale = { ...second, id: `soccer:${league.toLowerCase()}:103`, readerMarketFresh: false };
+    h.render({ ...props, requestedScope: { view: 'markets' } });
+    h.requests.at(-1).respond({ ...board, games: [first, second, stale] }); await h.settle();
+    assert.deepEqual(h.provider().props.games, [first, second]);
+    assert.equal(h.provider().props.openMode, true); assert.equal(h.provider().props.batchRequest, null);
+    assert.match(h.html(), /23:30/); assert.match(h.html(), /01:00/); assert.match(h.html(), /另有 1 場待更新/);
+    h.control('allLeagueAnalyzeButton').props.onClick(); h.render();
+    assert.deepEqual(calls, [[league], ['all']]);
+    h.render({ ...props, openScope: { ...props.openScope, busy: true, revision: 1 } });
+    assert.equal(h.requests.length, 2, 'a different job finishing cannot interrupt the current board');
+    assert.equal(h.provider().props.openRevision, 0);
+    assert.equal(h.control('soccerLeagueAnalyzeButton').props.disabled, true);
+    assert.equal(h.control('allLeagueAnalyzeButton').props.disabled, true);
+    h.render({ ...props, openScope: { ...props.openScope, revision: 1 } });
+    assert.equal(h.provider().props.openRevision, 1);
+    assert.equal(h.requests.length, 3);
+    h.requests.at(-1).respond({ ...board, games: [second] }); await h.settle();
+    assert.deepEqual(h.provider().props.games, [second]);
+    h.unmount();
+  }
+});
 await test('cross-date responses reject malformed Reader dates instead of fetching arbitrary dates',async()=>{
   const h=harness({embedded:true},'?sport=EPL',Date.parse('2026-11-22T15:00:00Z'));h.render();
   h.requests[0].respond({...response('EPL','2026-11-22'),view:'markets',readerDates:['2026-02-30']});await h.settle();

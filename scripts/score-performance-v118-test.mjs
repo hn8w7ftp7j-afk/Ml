@@ -108,7 +108,7 @@ const scoreUiEnd = page.indexOf('function diagnosticVerdict', scoreUiStart);
 const scoreUi = page.slice(scoreUiStart, scoreUiEnd);
 assert.ok(scoreUiStart > 0 && scoreUiEnd > scoreUiStart);
 assert.doesNotMatch(scoreUi, /requestJSON|fetch\(|method:\s*['"]POST|setBets|refreshSettlements|onCancel/, '分數績效元件必須保持純讀取，不得呼叫寫入、取消或結算');
-assert.match(page, />今日盤口<[\s\S]*>影子排名<[\s\S]*>下注紀錄<[\s\S]*>分數績效<[\s\S]*>績效統計<[\s\S]*>設定</, '主頁籤順序必須符合產品規格');
+assert.match(page, />已開盤口<[\s\S]*>影子排名<[\s\S]*>下注紀錄<[\s\S]*>分數績效<[\s\S]*>績效統計<[\s\S]*>設定</, '主頁籤順序必須符合產品規格');
 assert.match(css, /\.scorePerformancePanel\s*\{[\s\S]*overflow:\s*hidden/, '分數績效面板不得擴張整個頁面寬度');
 assert.match(css, /@media \(max-width: 720px\)[\s\S]*\.scoreMatrixDesktop\s*\{[\s\S]*display:\s*none[\s\S]*\.scoreMatrixMobile\s*\{[\s\S]*display:\s*grid/, '手機矩陣必須改用卡片版，不得依賴橫向表格捲動');
 

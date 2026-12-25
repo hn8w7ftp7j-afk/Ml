@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import React from 'react';
+import { validDate } from '../lib/nba/identity.js';
+import { nbaOpenRow } from '../lib/nba/analysis-ui-policy.js';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
 import { NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaCupFinalLabel } from '../lib/nba/labels.js';
@@ -37,7 +39,7 @@ const result = { ...analyzeNbaOpening(game, quote), league: 'NBA', gameId: game.
 const row = { game, quote, canAnalyze: true, observedAt: at, pageActivityAt: at, result, jobState: 'ready' };
 const original = JSON.stringify(result);
 let stateOverrides = {}, stateIndex = 0;
-const scope = { React, nbaRowCanWaitForReader, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
+const scope = { React, validDate, nbaOpenRow, nbaRowCanWaitForReader, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
   taipeiDate: () => date, dynamic: () => () => null,
   useState: initial => { const index = stateIndex++; return [Object.hasOwn(stateOverrides, index)
     ? stateOverrides[index] : typeof initial === 'function' ? initial() : initial, () => {}]; },
@@ -47,7 +49,7 @@ const scope = { React, nbaRowCanWaitForReader, NBA_TEAM_LABELS, nbaGameCompetiti
   NbaBetRecordButton: ({ entry, allowNew = true }) => React.createElement('button', { 'data-test': 'record',
     'data-line': entry.line, 'data-side': entry.side, 'data-line-side': entry.lineSide, 'data-water': entry.water,
     'data-allow-new': allowNew, 'data-analysis-revision': entry.analysisRevision }, '紀錄實際下注'),
-  NbaBetRecordProvider: ({ children }) => React.createElement(React.Fragment, null, children),
+  NbaBetRecordProviders: ({ children }) => React.createElement(React.Fragment, null, children),
   NbaBetRecords: () => null, NbaShadowRanking: () => null, AnalysisNotificationControl: () => null, AllLeagueProgress: () => null,
 };
 vm.createContext(scope); vm.runInContext(compiled.code, scope);
@@ -157,6 +159,31 @@ const renderMain = (readOnly, props = {}, job = null, overrides = {}) => {
     onBusyChange: () => {}, onDateChange: () => {}, onAnalyzeAll: () => {} }));
 };
 const readonlyMain = renderMain(true), normalMain = renderMain(false);
+const secondDate = '2026-10-30';
+const displayed = [date, secondDate].map((day, index) => ({
+  ...row, game: { ...game, id: 'nba:espn:game:40190988' + (index + 1), sourceId: '40190988' + (index + 1), taipeiDate: day,
+    startTime: index ? '2026-10-29T23:00:00.000Z' : game.startTime },
+  quote: { ...quote, league: 'NBA', marketStatus: 'open', boardDate: day, away: game.away, home: game.home },
+  result: null, jobState: null,
+}));
+const allDays = renderMain(false, { openScope: { dates: [date, secondDate] } }, null, { 1: displayed });
+assert.doesNotMatch(allDays, /type="date"|跟隨最新盤日|今日盤口/);
+assert.match(allDays, /10\/29\s+07:00/);
+assert.match(allDays, /10\/30\s+07:00/);
+assert.equal((allDays.match(/data-nba-game=/g) || []).length, 2);
+const tomorrowScope = { dates: [secondDate] };
+const onlyNextDay = renderMain(false, { openScope: tomorrowScope }, null, { 1: displayed, 7: displayed[1].game.sourceId });
+assert.equal((onlyNextDay.match(/data-nba-game=/g) || []).length, 1);
+assert.match(onlyNextDay, /<button class="primary giant">分析全部 NBA<\/button>/);
+assert.match(onlyNextDay, /<button class="primary">只分析這一場<\/button>/);
+assert.match(renderMain(false, { openScope: tomorrowScope }, null, { 1: displayed }),
+  /<button class="primary" disabled="">只分析這一場<\/button>/, 'a previous-day selection does not follow a different matchup');
+assert.match(renderMain(false, { openScope: { dates: [], loading: true } }), /正在搜尋 NBA 賽前盤口/);
+assert.match(renderMain(false, { openScope: { ...tomorrowScope, busy: true, analyzing: true } }),
+  /<button class="primary giant" disabled="">分析中…<\/button>/);
+assert.match(renderMain(false, { openScope: { dates: [], error: '讀取失敗' } }), /role="alert">讀取失敗</);
+assert.match(renderMain(false, { openScope: { dates: [] } }, null, { 1: displayed }), /目前尚未讀到可核對的 NBA 賽前盤口/);
+assert.match(renderMain(false, { openScope: { dates: [date] } }, null, { 2: 'records' }), /紀錄日期（台灣）<input type="date"/);
 assert.match(readonlyMain, /<button class="primary giant" disabled="">分析全部 NBA<\/button>/);
 assert.match(readonlyMain, /<button class="primary" disabled="">只分析這一場<\/button>/);
 assert.match(readonlyMain, /已保存分析｜賽程暫時無法核對/);
@@ -195,7 +222,7 @@ const endLoad = source.indexOf('\n  useEffect(() => { if (trackBoard', startLoad
 const loadSource = source.slice(startLoad, endLoad);
 const state = { rows: [row], readOnly: false, reader: 'fresh', error: '' };
 let response = Object.assign(Error('schedule unavailable'), { code: 'NBA_SCHEDULE_UNAVAILABLE' });
-const ctx = { requestRevision: { current: 0 }, dateRef: { current: date }, explicitDate: { current: false }, jobRef: { current: null },
+const ctx = { openScopeRef: { current: null }, requestRevision: { current: 0 }, dateRef: { current: date }, explicitDate: { current: false }, jobRef: { current: null },
   sameNbaAnalysisGame, nbaAnalysisMatchesGame,
   setLoading: () => {}, setError: value => { state.error = value; }, setReadOnlyBoard: value => { state.readOnly = value; },
   setReaderStatus: value => { state.reader = value; }, setReaderCoverage: () => {}, setRows: value => { state.rows = typeof value === 'function' ? value(state.rows) : value; },
@@ -447,19 +474,22 @@ const priorAnalysis = boardWith({ ...freshRow, result: { ...direct.result, obser
 assert.deepEqual((await waitScenario(priorAnalysis, { initial: initialFresh })).answer.tasks, priorAnalysis.tasks,
   'a recently generated score on a prior capture does not fulfill the new capture request');
 console.log('PASS NBA stale and fresh-repeat requests: exact fixture, distinct observation and page time, unchanged/moved line, deadline, cancellation and prior analysis guard');
-for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loading_stale', 'leave_loading_fresh', 'fresh_single', 'fresh_repeat', 'fresh_repeat_timeout', 'initial_fresh']) {
+for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loading_stale', 'leave_loading_fresh', 'fresh_single', 'fresh_other_day', 'fresh_repeat', 'fresh_repeat_timeout', 'initial_fresh']) {
   let reads = 0, submissions = 0, waiting = false;
   const posted = [], messages = [], readerWait = { current: null }, dateRef = { current: date };
+  const differentScope = ending === 'fresh_other_day';
+  if (differentScope) dateRef.current = '2026-10-28';
   const action = {
     operation: { current: false }, busy: false, setStarting() {}, setProgress() {}, setError(message) { if (message) throw Error(message); },
     setMessage: value => messages.push(value), dateRef, readerWait, setWaitingForReader(value) { waiting = value; },
     notification: { current: null }, prepareNbaNotification() {}, setRows() {}, jobRef: { current: null },
     load: async (value, options) => {
       reads++; assert.equal(value, date);
+      if (differentScope) assert.equal(options.selectedGame, game);
       if (reads === 1) {
         assert.equal(options.signal, readerWait.current.signal, 'scope cancellation must include the first pending board request');
         if (ending.startsWith('leave_loading_')) readerWait.current.abort();
-        return ending === 'leave_loading_fresh' ? freshBoard : ending === 'fresh_single' || ending === 'initial_fresh' ? boardWith({ ...freshRow, observedAt: at, pageActivityAt: at }, 'fresh') : ending.startsWith('fresh_repeat') ? initialFresh : staleBoard;
+        return ending === 'leave_loading_fresh' ? freshBoard : ending === 'fresh_single' || differentScope || ending === 'initial_fresh' ? boardWith({ ...freshRow, observedAt: at, pageActivityAt: at }, 'fresh') : ending.startsWith('fresh_repeat') ? initialFresh : staleBoard;
       }
       assert.equal(waiting, true); assert.equal(options.followLatest, false);
       assert.ok(options.signal instanceof AbortSignal);
@@ -481,12 +511,12 @@ for (const ending of ['success', 'cancel', 'timeout', 'changed_date', 'leave_loa
     },
   };
   vm.createContext(action); vm.runInContext(actionSource + '\nglobalThis.submit=start;', action);
-  await action.submit(ending === 'fresh_single' ? game.sourceId : '');
+  await action.submit(ending === 'fresh_single' || differentScope ? game.sourceId : '', differentScope ? game : null);
   if (ending.startsWith('leave_loading_') || ending === 'initial_fresh') {
     assert.equal(reads, 1);
     assert.doesNotMatch(messages.join(' '), /最多 75 秒/);
   } else assert.match(messages.join(' '), /最多 75 秒/);
-  assert.equal(submissions, ['success', 'fresh_single', 'fresh_repeat', 'initial_fresh'].includes(ending) ? 1 : 0, ending);
+  assert.equal(submissions, ['success', 'fresh_single', 'fresh_other_day', 'fresh_repeat', 'initial_fresh'].includes(ending) ? 1 : 0, ending);
   if (submissions) assert.deepEqual(posted[0], { league: 'NBA', date, tasks: ending === 'initial_fresh' ? boardWith({ ...freshRow, observedAt: at, pageActivityAt: at }, 'fresh').tasks : freshBoard.tasks });
   assert.equal(waiting, false); assert.equal(readerWait.current, null); assert.equal(action.operation.current, false);
 }

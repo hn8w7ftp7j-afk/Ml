@@ -41,12 +41,14 @@ const ctx = vm.createContext({
 });
 vm.runInContext(['selectSoccer', 'selectNba', 'selectBaseball'].map(handler).join('\n'), ctx);
 ctx.selectSoccer('EPL'); assert.equal(selected, 'EPL'); assert.equal(nba, false);
-assert.equal(writes.at(-1), '/?sport=EPL&date=2026-10-20&runId=workflow-navigation-101');
+assert.equal(writes.at(-1), '/?sport=EPL&view=markets');
+assert.equal(entries.EPL.view, 'markets'); assert.equal(entries.EPL.date, undefined);
 scopes.EPL = { date: '2026-10-25', view: 'standings', runId: '' };
-ctx.selectSoccer('UCL'); assert.equal(writes.at(-1), '/?sport=UCL&date=2026-10-22&runId=workflow-navigation-101');
-ctx.selectSoccer('EPL'); assert.equal(writes.at(-1), '/?sport=EPL&date=2026-10-25&view=standings', 'returning to a league retains its manual date/view');
+ctx.selectSoccer('UCL'); assert.equal(writes.at(-1), '/?sport=UCL&view=markets');
+ctx.selectSoccer('EPL'); assert.equal(writes.at(-1), '/?sport=EPL&view=markets', 'returning to a league opens all markets regardless of the prior manual day');
 ctx.selectSoccer('EPL', { date: '2026-10-20', runId: 'workflow-navigation-101' });
 assert.equal(entries.EPL.date, '2026-10-20'); assert.equal(entries.EPL.view, 'schedule'); assert.match(writes.at(-1), /view=schedule/); assert.match(writes.at(-1), /runId=workflow-navigation-101/);
+ctx.selectSoccer('EPL'); assert.equal(entries.EPL.date, undefined); assert.equal(entries.EPL.runId, undefined);
 ctx.selectNba(); assert.equal(nba, true); assert.equal(selected, ''); assert.equal(writes.at(-1), '/?sport=NBA&date=2026-10-21');
 ctx.selectBaseball('KBO'); assert.equal(nba, false); assert.equal(selected, ''); assert.equal(baseball, 'KBO');
 assert.equal(writes.at(-1), '/?league=KBO&date=2026-10-23');

@@ -81,7 +81,7 @@ const reminderStart = page.indexOf('const leagueReminderBoards = useMemo');
 const reminderEnd = page.indexOf('const rankingLayoutRevision = useMemo', reminderStart);
 assert.ok(reminderStart >= 0 && reminderEnd > reminderStart);
 const reminders = page.slice(reminderStart, reminderEnd);
-assert.match(reminders, /analysisItemMatchesScope\(item, \{ league: id, date: scopeDate \}\)/,
+assert.match(reminders, /analysisItemMatchesScope\(item, \{ league: id, date: item.scopeDate \|\| scopeDate \}\)/,
   'every reminder board must exclude other league/date analysis rows');
 assert.match(reminders, /buildBetOrderEntries\(buildShadowRanking\(scope\.board, id, clockNow, \{\}\)\)/,
   'active and inactive league badges must use the same scope-filtered candidate source');
