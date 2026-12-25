@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.80';
+const VERSION = '2.1.81';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -939,40 +939,55 @@ function staleNbaDocument(scan, saved, now) {
     row.issues.length === 1 && row.issues[0] === 'stale-nba-source-update');
 }
 
+// A selected tab can be an idle display. Every document must independently
+// confirm inactivity; silence, an unrelated frame or old content code veto it.
+async function unattendedNbaTab(tab, frames) {
+  if (!frames.length || frames.some(frame => !frame.documentId ||
+    !['tai888', 'inherited'].includes(frameSourceKind(frame.url)))) return false;
+  const replies = await Promise.all(frames.map(frame =>
+    messageFrame(tab.id, frame.frameId, 'TAI888_NBA_IDLE_CHECK', frame.documentId).catch(() => null)));
+  return replies.every(reply => reply?.ok === true && reply.readerVersion === VERSION && reply.unattended === true);
+}
+
 async function repairSilentNbaDocument(tabs, scan, now = Date.now()) {
   const store = chrome.storage.session;
-  if (!store) return;
+  if (!store) return 'NO_RECEIPT';
   const saved = (await store.get(NBA_DOCUMENT_RECEIPT))[NBA_DOCUMENT_RECEIPT];
-  if (!saved) return;
+  if (!saved) return 'NO_RECEIPT';
   const tab = tabs.find(item => item.id === saved.tabId), document = scan.documents.get(saved.tabId);
   const key = await nbaDocumentKey(tab, document?.frames, saved.frameId);
   if (!key || key !== saved.key || now < saved.confirmedAt || now - saved.confirmedAt > NBA_DOCUMENT_MAX_AGE
     || !onlyNbaInTab(scan, saved.tabId)
     || (document.anyAnswer && !scan.candidates.some(item => item.tabId === saved.tabId && item.frameId === saved.frameId && item.parsed.league === 'NBA'))) {
     await store.remove(NBA_DOCUMENT_RECEIPT);
-    return;
+    return 'SOURCE_CHANGED';
   }
-  if (saved.attemptedAt != null) return;
+  if (saved.attemptedAt != null) return 'ATTEMPTED';
   const stale = document.sourceFramesReplied && staleNbaDocument(scan, saved, now);
-  if (tab.active !== false || tab.status !== 'complete' || tab.discarded || tab.pendingUrl
+  const selected = tab.active === true && stale;
+  if ((tab.active !== false && !selected) || tab.status !== 'complete' || tab.discarded || tab.pendingUrl
     || (!stale && (document.anyAnswer || scan.candidates.some(item => item.parsed.league === 'NBA')))) {
     if (saved.firstMiss != null) await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: null } });
-    return;
+    return 'NOT_ELIGIBLE';
   }
   if (!stale && saved.firstMiss == null) {
     await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: now } });
     return;
   }
   if (!stale && now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return;
-  // Consume the single attempt before touching the tab so a worker restart
-  // or an interrupted reload cannot request another refresh of this document.
-  await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, attemptedAt: now } });
+  if (selected && !await unattendedNbaTab(tab, document.frames)) return 'PROTECTED';
   const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
-  if (await nbaDocumentKey(tab, frames, saved.frameId) !== key) return;
+  if (await nbaDocumentKey(tab, frames, saved.frameId) !== key) return 'SOURCE_CHANGED';
   const current = await chrome.tabs.get(tab.id);
-  if (current.id !== tab.id || current.url !== tab.url || current.active !== false
-    || current.discarded || current.status !== 'complete' || current.pendingUrl) return;
-  await chrome.tabs.reload(tab.id);
+  if (current.id !== tab.id || current.url !== tab.url || current.active !== tab.active
+    || current.discarded || current.status !== 'complete' || current.pendingUrl) return 'SOURCE_CHANGED';
+  // A refused preflight must not spend this document's single reload.
+  await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, attemptedAt: now } });
+  const finalTab = await chrome.tabs.get(tab.id);
+  if (finalTab.url !== tab.url || finalTab.active !== tab.active || finalTab.status !== 'complete'
+    || finalTab.pendingUrl || finalTab.discarded) return 'SOURCE_CHANGED';
+  await chrome.tabs.reload(tab.id, { bypassCache: true });
+  return 'REQUESTED';
 }
 
 async function pair(password, deviceName) {
@@ -1040,6 +1055,7 @@ async function performSync(reason, preferredTabId, foregroundRequest) {
         for (const league of LEAGUES) {
           const status = stored.readerStatuses?.[league];
           if (status) leagues[league] = { state: status.state, errorCode: status.diagnosticCode || '',
+            ...(league === 'NBA' && status.sourceRecovery ? { sourceRecovery: status.sourceRecovery } : {}),
             issues: status.diagnosticIssues || [], rawGameCount: status.rawGameCount || 0,
             marketCount: status.marketCount || 0, boards: context.leagues[league] || [],
             ...(status.conflictRecovery ? { conflictRecovery: status.conflictRecovery } : {}),
@@ -1075,7 +1091,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
   let scan = await collectCandidates(tabs);
   if ((scan.silentTabIds.length || scan.partialTabs?.length) && await recoverTabs(tabs, scan.silentTabIds,
     { force: reason === 'manual', partialTabs: scan.partialTabs })) scan = await collectCandidates(tabs);
-  if (!manual) await repairSilentNbaDocument(tabs, scan).catch(() => {});
+  const nbaRecovery = !manual && await repairSilentNbaDocument(tabs, scan).catch(() => 'FAILED');
   if (manual) context.foreground = focusChanged ? { state: 'CHANGED' } : describeForegroundScan(focusedBefore, await activeInWindow(target), tabs, scan, outsideReason);
   context.silentTabCount = scan.silentTabIds.length;
   context.frameScan = scan.frameScan;
@@ -1135,6 +1151,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
         && ['stale-nba-source-update','missing-nba-source-update','future-nba-source-update'].includes(sourceIssue)
         && selection.assessed.every(item => item.issues.length === 1 && item.issues[0] === sourceIssue);
       statuses[league] = { ok: false, state: 'error', league, diagnosticCode: onlySourceIssue ? sourceIssue : selection.error,
+        ...(onlySourceIssue && sourceIssue === 'stale-nba-source-update' && nbaRecovery ? { sourceRecovery: nbaRecovery } : {}),
         diagnosticIssues: selection.assessed?.flatMap(item => item.issues || []),
         ...(conflictRecovery ? { conflictRecovery } : {}),
         message: conflictRecovery?.state === 'WAITING_FOR_MATCH'
@@ -1145,6 +1162,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
           ? `${LABELS[league]}來源盤口仍不一致；已嘗試重新整理，已停止上傳並自動回報來源差異。${league === 'NBA' ? '冷卻後會在有限次數內重試。' : '請只保留一個相同日期與期間的標準盤來源。'}`
           : conflictRecovery?.state === 'EXHAUSTED'
           ? `NBA 來源盤口仍不一致，已達本次衝突的自動重整上限；已停止上傳並回報差異，請只保留一個正確的 NBA 標準盤來源。`
+          : onlySourceIssue && sourceIssue === 'stale-nba-source-update' && nbaRecovery === 'REQUESTED'
+          ? 'NBA 原盤未確認更新，已要求重整。等待新盤確認後才恢復上傳。'
           : league === 'NBA' && selection.assessed?.some(item => item.issues.some(issue => issue.endsWith('-nba-source-update')))
           ? 'NBA 原盤未確認更新，已暫停上傳。請在原盤分頁按「修復讀取」或重新整理，再同步。'
           : `${LABELS[league]}已讀取，但檢查未通過${detail ? `：${detail}` : ''}`, readerVersion: VERSION };

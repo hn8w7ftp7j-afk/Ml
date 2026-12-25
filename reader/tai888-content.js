@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.80';
+  const READER_VERSION = '2.1.81';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -298,7 +298,10 @@
     if (row.closest?.('form,[contenteditable="true"]') || row.querySelector?.('form,input,textarea,select,[contenteditable="true"]')) return null;
     const label = cell => textRows(cell).map(line => line.text).join(' ');
     const oddEven = /^(?:單 \d\.\d{3} 雙|雙 \d\.\d{3} 單) \d\.\d{3}$/;
-    if (!/^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(cells[0]))) return null;
+    // Match the parser's one- or two-digit dates and hours, also when
+    // checking earlier game rows between this quote and its heading.
+    const gameTime = /^(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01]) (?:[01]?\d|2[0-3]):[0-5]\d\b/;
+    if (!gameTime.test(label(cells[0]))) return null;
 
     // Require the actual heading and header in this physical table. Stop at
     // any intervening non-event row, including a new period or league.
@@ -308,7 +311,7 @@
       const prior = siblings[i];
       if (!visible(prior)) return null;
       const columns = rowCellElements(prior);
-      if (columns.length >= 6 && /^\d{2}-\d{2} \d{2}:\d{2}\b/.test(label(columns[0]))) continue;
+      if (columns.length >= 6 && gameTime.test(label(columns[0]))) continue;
       if (!header && [6, 8, 9].includes(columns.length) && normalizer?.isNbaQuoteHeader?.(columns.map(cell => ({ text: label(cell) })))) {
         header = columns;
       } else if (!nba && columns.length <= 1 && globalThis.Tai888LeagueRegistry?.standardMarker(label(prior), 'NBA')) {
@@ -322,11 +325,26 @@
     const compact = header.length === 6;
     const half = compact ? all.slice(4) : count >= 8 ? all.slice(-3, -1) : [];
     if (!boxed && all.filter(cell => !half.includes(cell)).some((cell, i) => cell !== cells[i])) return null;
+    let vacantParity = false;
     if (compact) {
       if (half.some(cell => oddEven.test(label(cell)))) return null;
-    } else if (!oddEven.test(label(cells[4])) || !oddEven.test(label(cells.at(-1)))
-      || cells.length === 7 && !/^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))
-      || cells.length === 8 && /^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))) return null;
+    } else {
+      if (cells.length === 7 && !/^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))
+        || cells.length === 8 && /^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))) return null;
+      // Parity prices can be absent while spread and total cells update.
+      // Only a complete, fixed grid proves their positions without both
+      // anchors. Keep the original guards for packed and boxless layouts.
+      for (const cell of [cells[4], cells.at(-1)]) {
+        if (oddEven.test(label(cell))) continue;
+        if (clean(cell.textContent || '')) return null;
+        vacantParity = true;
+      }
+      if (vacantParity && (!boxed || count !== header.length || hasExplicitMarketLock(row)
+        || all.some((cell, i) => {
+          const box = cell.getBoundingClientRect(), column = header[i].getBoundingClientRect();
+          return cell !== cells[i] || box.left !== column.left || box.right !== column.right;
+        }))) return null;
+    }
     const rowBox = row.getBoundingClientRect(), boxes = new Map();
     const teamRows = normalizer?.nbaTeamRows?.(textRows(cells[1]));
     if (teamRows?.length !== 2 || teamRows.filter(team => team.homeMarked).length !== 1) return null;
@@ -356,8 +374,11 @@
     const changedNodes = [];
     function quoteRows(cell, inColumn) {
       const changed = [];
+      const slot = vacantParity && cell.getBoundingClientRect();
       const rows = textRows(cell, { checkRect: (rect, parent, node) => {
         if ((inColumn && !inColumn(rect)) || !painted(rect, parent)) return false;
+        if (slot && (rect.left < slot.left || rect.left + rect.width > slot.right
+          || rect.top < slot.top || rect.top + rect.height > slot.bottom)) return true;
         if (nbaEvidence && /\d/.test(node.nodeValue)) {
           if (nbaEvidence.targets) {
             for (let current = node; current; current = current.parentElement) {
@@ -1096,7 +1117,33 @@
     notifyBackground({ type: 'TAI888_FRAME_READY', reason });
   }
 
+  // Chrome also reports the selected tab of an unattended window as active.
+  // Keep only an in-memory idle clock. Never inspect keys or form contents.
+  let lastInteraction = Date.now();
+  let edited = false;
+  for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'focus', 'touchstart',
+    'click', 'beforeinput', 'input', 'change', 'submit']) {
+    addEventListener(type, event => {
+      if (!event.isTrusted) return;
+      lastInteraction = Date.now();
+      if (['beforeinput', 'input', 'change', 'submit'].includes(type)) edited = true;
+    }, { capture: true, passive: true });
+  }
+
+  function unattendedDocument() {
+    if (edited || Date.now() - lastInteraction < 180_000 || document.readyState !== 'complete'
+      || document.fullscreenElement || document.pictureInPictureElement
+      || document.activeElement?.matches?.('input,textarea,select,[contenteditable],[role="textbox"]')) return false;
+    return !Array.from(document.querySelectorAll(
+      'dialog[open],[aria-modal="true"],[role="dialog"],[role="alertdialog"],textarea,input:not([type="hidden"]):not([type="button"]):not([type="radio"]):not([type="checkbox"]),[contenteditable="true"],[role="textbox"]'
+    )).some(visible);
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === 'TAI888_NBA_IDLE_CHECK') {
+      sendResponse({ ok: true, readerVersion: READER_VERSION, unattended: unattendedDocument() });
+      return;
+    }
     if (message?.type === 'TAI888_READER_PING') {
       sendResponse({ ok: true, readerVersion: READER_VERSION, readyState: document.readyState, visible: document.visibilityState === 'visible', frameUrl: currentTai888PageUrl() });
       return;

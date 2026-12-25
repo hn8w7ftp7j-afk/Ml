@@ -96,6 +96,7 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
   for (const node of [root, ...root.descendants()]) node.ownerDocument = document;
 
   const messages = [];
+  const listeners = {};
   let handler, response, observer, debounce;
   const resources = [];
   const context = vm.createContext({
@@ -108,7 +109,8 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
     MutationObserver: class { constructor(fn) { observer = fn; } observe() {} disconnect() {} },
     chrome: { runtime: { id: 'fixture', sendMessage: async message => { messages.push(message); return {}; },
       onMessage: { addListener(fn) { handler = fn; } } } },
-    addEventListener() {}, setInterval() {}, setTimeout(fn) { debounce = fn; }, clearTimeout() { debounce = null; },
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    setInterval() {}, setTimeout(fn) { debounce = fn; }, clearTimeout() { debounce = null; },
   });
   for (const script of modules) script.runInContext(context);
   const league = mode === 'baseball' ? 'MLB' : 'NBA';
@@ -127,7 +129,33 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
   const raw = messages.find(m => m.evidence?.league === league)?.evidence;
   const cells = raw.tables.flatMap(t => t.rows).find(row => row.cells[0]?.pair[0] === '12-15').cells;
   const game = live && parseTai888Capture(live, new Date(at)).games[0];
-  return { cells, game, scan, mutate, resources, live, nodes, table };
+  function unattended() {
+    handler({ type: 'TAI888_NBA_IDLE_CHECK' }, {}, result => { response = result; });
+    assert.deepEqual(Object.keys(response).sort(), ['ok', 'readerVersion', 'unattended']);
+    assert.equal(response.readerVersion, manifest.version);
+    return response.unattended;
+  }
+  return { cells, game, scan, mutate, resources, live, nodes, table, document, listeners, unattended };
+}
+
+{
+  const { document, listeners, unattended, table } = capture('wide-header', true, { boxed: true, full: true });
+  document.readyState = 'complete';
+  document.querySelectorAll = () => [];
+  clock += 179_999;
+  assert.equal(unattended(), false);
+  clock++;
+  assert.equal(unattended(), true);
+  listeners.pointerdown[0]({ isTrusted: true });
+  assert.equal(unattended(), false);
+  clock += 180_001;
+  assert.equal(unattended(), true);
+  document.querySelectorAll = () => [table];
+  assert.equal(unattended(), false, 'visible prompt or input protects selected document');
+  document.querySelectorAll = () => [];
+  listeners.input[0]({ isTrusted: true });
+  clock += 180_001;
+  assert.equal(unattended(), false, 'editing permanently protects this selected document');
 }
 
 for (const moneyline of [true, false]) {
@@ -294,5 +322,62 @@ for (const headerSize of [6, 8, 9]) {
     const ignored = other.mutate({ type: 'childList', target: market, addedNodes: [market.children[0]] });
     assert.equal(ignored?.nbaSourceUpdatedAt, live.nbaSourceUpdatedAt);
   }
+}
+// A vacant parity slot must not hide an actual price change in a complete,
+// geometrically aligned standard board. No other mutation can renew it.
+for (const headerSize of [8, 9]) {
+  for (const absent of ['full', 'half', 'both']) {
+    const timeOrigin = at - 7200000;
+    const { table, mutate, nodes, scan } = capture('ordinary', true, { boxed: true, full: true, headerSize, timeOrigin });
+    const row = table.children.at(-1);
+    if (absent !== 'half') row.children[4].children = [];
+    if (absent !== 'full') row.children.at(-1).children = [];
+    assertSource(scan(), timeOrigin, 'DOCUMENT_LOAD');
+    const change = (cell, price) => {
+      const fragment = cell.children[0].fragments[0];
+      fragment.text = price;
+      return mutate({ type: 'characterData', target: nodes.get(fragment) });
+    };
+    const total = row.children[3];
+    const fullAt = clock, full = change(total, '237平');
+    assertSource(full, fullAt, 'NBA_MARKET_CHANGE');
+    assert.equal(snapshot(full).games[0].fullTotal.line, '237平');
+    const halfAt = clock, half = change(row.children.at(-2), '114平');
+    assertSource(half, halfAt, 'NBA_MARKET_CHANGE');
+    assert.equal(snapshot(half).games[0].firstHalfTotal.line, '114平');
+    clock += 181000;
+    assertSource(scan(), halfAt, 'NBA_MARKET_CHANGE');
+    assertSource(mutate({ type: 'childList', target: row, addedNodes: [row.children[0]] }), halfAt, 'NBA_MARKET_CHANGE');
+    total.children[0].color = 'transparent';
+    change(total, '238平');
+    total.children[0].color = '';
+    assertSource(scan(), halfAt, 'NBA_MARKET_CHANGE');
+  }
+}
+for (const mode of ['misaligned', 'bad-parity', 'wrong-header', 'period', 'short-row', 'off-column']) {
+  const timeOrigin = at - 7200000;
+  const { table, mutate, nodes } = capture(mode, mode !== 'short-row', { boxed: true, full: true, timeOrigin });
+  const row = table.children.at(-1);
+  if (mode === 'bad-parity') row.children[4].children[0].fragments[0].text = '第一節';
+  else row.children[4].children = [];
+  if (mode === 'misaligned') row.children.at(-1).left -= 160;
+  const fragment = row.children[3].children[0].fragments[0];
+  fragment.text = '237平';
+  if (mode === 'off-column') fragment.left += 160;
+  const changed = mutate({ type: 'characterData', target: nodes.get(fragment) });
+  assert.equal(changed?.nbaSourceUpdatedAt, new Date(timeOrigin).toISOString(), mode);
+}
+{
+  const timeOrigin = at - 7200000;
+  const { table, mutate, nodes, scan } = capture('ordinary', true, { boxed: true, full: true, timeOrigin });
+  const row = table.children.at(-1);
+  row.children[0].children[0].fragments[0].text = '12-5';
+  row.children[0].children[1].fragments[0].text = '8:05';
+  assertSource(scan(), timeOrigin, 'DOCUMENT_LOAD');
+  const stamp = clock, fragment = row.children[3].children[0].fragments[0];
+  fragment.text = '237平';
+  const changed = mutate({ type: 'characterData', target: nodes.get(fragment) });
+  assertSource(changed, stamp, 'NBA_MARKET_CHANGE');
+  assert.equal(parseTai888Capture(changed, new Date(clock)).games[0].boardTime, '08:05');
 }
 console.log('NBA full and half painted quotes, archive and independent source activity regression passed');

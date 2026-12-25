@@ -149,7 +149,7 @@ import { exhaustedRequestRetryError } from '../lib/request-retry-error.js';
 import { prepareLeagueReaderPreflight } from '../lib/all-league-reader-preflight.js';
 
 const VERSION = APP_VERSION;
-const READER_DOWNLOAD_PATH = '/downloads/Tai888-Reader-v2.1.80-EPL-UCL.zip';
+const READER_DOWNLOAD_PATH = '/downloads/Tai888-Reader-v2.1.81-EPL-UCL.zip';
 const STORAGE = 'sports-positive-ev-v10-0-0';
 const BET_BACKUP_STORAGE = 'sports-positive-ev-bets-backup-v2';
 const BET_CLOUD_MIGRATION_STORAGE = 'sports-positive-ev-bets-cloud-migrated-v1';
@@ -2074,9 +2074,13 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState({ active: false, done: 0, total: 0, label: '' });
   const [allLeagueRun, setAllLeagueRun] = useState(null);
+  const [showSavedRun, setShowSavedRun] = useState(false);
   const allLeagueRunRef = useRef(allLeagueRun);
   allLeagueRunRef.current = allLeagueRun;
-  const nbaIndicator = nbaLeagueIndicator(nbaDate, nbaIndicatorJob, allLeagueRun?.leagues?.NBA ? {
+  // One matching league can restore a receipt spanning several different days.
+  // Only a running job belongs on the live board. Keep the full receipt for history.
+  const allLeagueRunning = ['preparing', 'running'].includes(String(allLeagueRun?.state || ''));
+  const nbaIndicator = nbaLeagueIndicator(nbaDate, nbaIndicatorJob, allLeagueRunning && allLeagueRun?.leagues?.NBA ? {
     ...allLeagueRun.leagues.NBA, runId: allLeagueRun.runId, startedAt: allLeagueRun.startedAt,
   } : null, nbaRunning, nbaBoardState);
   const onNbaBatchProgress = useCallback(batch => {
@@ -2187,7 +2191,6 @@ export default function Home() {
   const allLeaguePrechecked = analysisLeagueIdsForRun(allLeagueRun).filter(id => !['idle', 'preparing'].includes(
     String(allLeagueRun?.leagues?.[id]?.status || 'idle'),
   )).length;
-  const allLeagueRunning = ['preparing', 'running'].includes(String(allLeagueRun?.state || ''));
   const baseballScopeBusy = allLeaguePreparing || (allLeagueRunning && !baseballScopeReadyForIndependentRun(allLeagueRun, league, date));
   const cloudLedgerActionState = cloudLedgerBusy && !betQueueActive ? 'loading' : cloudLedgerStatus.state;
   const activeLeagueBatchStatus = allLeagueBoardDate(allLeagueRun, league) === date
@@ -5441,7 +5444,7 @@ export default function Home() {
         const config = leagueConfig(id);
         const scopeDate = leagueReminderBoards[id].date;
         const independentStatus = independentRunsRef.current.get(`${id}:${scopeDate}`);
-        const batchStatus = allLeagueBoardDate(allLeagueRun, id) === scopeDate
+        const batchStatus = allLeagueRunning && allLeagueBoardDate(allLeagueRun, id) === scopeDate
           ? allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]).status || 'idle'
           : 'idle';
         return <button key={id} className={!nbaSelected && !soccerSelected && league === id ? 'active' : ''} onClick={() => selectBaseball(id)} aria-pressed={!nbaSelected && !soccerSelected && league === id}>
@@ -5450,7 +5453,7 @@ export default function Home() {
       })}
       <button type="button" className={nbaSelected ? 'active' : ''} onClick={selectNba} aria-pressed={nbaSelected}><span className={`leagueDot batch-${nbaIndicator.status}`}/><b>NBA</b><small>籃球{nbaIndicator.label ? `｜${nbaIndicator.label}` : ''}</small><LeagueBetBadge summary={leagueBetStatuses.NBA}/></button>
       {MAIN_SOCCER_LEAGUES.map(id => {
-        const batch = allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]);
+        const batch = allLeagueRunning ? allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]) : null;
         const scopeDate = soccerScopes[id]?.date || batch?.boardDate || taipeiDate();
         const batchStatus = batch?.boardDate === scopeDate ? batch?.status || 'idle' : 'idle';
         return <button type="button" key={id} className={soccerSelected === id ? 'active' : ''} aria-pressed={soccerSelected === id} onClick={() => selectSoccer(id)}>
@@ -5464,7 +5467,7 @@ export default function Home() {
     <OpenBoardProgress boards={openBoards}/>
     <NbaMainWorkspace openScope={openBoards.scope('NBA')} active={nbaSelected} allRun={allLeagueRun} preparedScope={nbaPreparedScope} notificationJob={nbaNotificationJob} onAnalyzeAll={analyzeAllOpen} otherBusy={openBoards.busy || busy || soccerRunning || allLeaguePreparing || allLeagueRunning} onBusyChange={setNbaRunning} onDateChange={onNbaDateChange} onBatchProgress={onNbaBatchProgress} onJobChange={setNbaIndicatorJob} onBoardStateChange={setNbaBoardState} onHighScoreStatusChange={setNbaBetStatus} allLeagueBetStatuses={leagueBetStatuses} onSelectSoccer={selectSoccer}/>
     {soccerSelected && (allLeaguePreparing || allLeagueRunning) && notice && <div className="noticeBox" role="status">{notice}</div>}
-    {soccerSelected && <AllLeagueProgress run={allLeagueRun} betStatuses={leagueBetStatuses} onSelectSoccer={selectSoccer}/>}
+    {soccerSelected && allLeagueRunning && <AllLeagueProgress run={allLeagueRun} betStatuses={leagueBetStatuses} onSelectSoccer={selectSoccer}/>}
     {MAIN_SOCCER_LEAGUES.map(id => <SoccerMainWorkspace key={id} openScope={openBoards.scope(id)} trackBetStatus={storageReady} active={soccerSelected === id} embedded selectedLeague={id} requestedScope={soccerEntryScopes[id]} allRun={allLeagueRun} onAnalyzeAll={analyzeAllOpen} otherBusy={openBoards.busy || busy || nbaRunning || soccerRunning || allLeaguePreparing || allLeagueRunning} onScopeChange={onSoccerScopeChange} onBusyChange={onSoccerBusyChange} onHighScoreStatusChange={onSoccerHighScoreStatusChange} onSelectSoccer={selectSoccer} allLeagueBetStatuses={leagueBetStatuses}/>)}
     <div hidden={nbaSelected || Boolean(soccerSelected)}>
     <nav className="mainTabs">
@@ -5519,19 +5522,19 @@ export default function Home() {
           </select></label>
           <button className="primary" disabled={analysisBusy || !openSelection} onClick={() => startWithCompletionNotification(() => recheckReaderItem(openSelection))}>只分析這一場</button>
           <button className="secondary" disabled={analysisBusy} onClick={async () => { await resumeSavedAnalysis(); await baseballScope.refresh(); }}>載入先前分析（不重算）</button>
-          <a className="secondary readerDownload" href={READER_DOWNLOAD_PATH} download>下載 Reader v2.1.80</a>
+          <a className="secondary readerDownload" href={READER_DOWNLOAD_PATH} download>下載 Reader v2.1.81</a>
           <details className="details"><summary>Reader更新紀錄（本分頁）</summary><pre>{JSON.stringify(readerTrace.filter(row => row.league === league), null, 2)}</pre></details>
         </div>
         <div className={'providerState ' + (activeBoard.length ? 'ready' : 'missing')}>
           <strong>{openBaseball.loading || baseballScope.loading ? '正在核對盤口…' : activeBoard.length ? '盤口已同步｜已開盤 ' + activeBoard.length + ' 場' : '尚無有效盤口'}</strong>
           <span>{baseballScope.error || openBaseball.error || '列出所有日期已讀到的賽前盤口，依台灣開賽時間排序。'}</span>
         </div>
-        {allLeagueRunContainsDate(allLeagueRun, date) && <div className="allLeagueState" aria-live="polite"><div><strong>全部聯盟工作｜已結束 {allLeagueProgress.terminal}/{allLeagueProgress.total}</strong><span>{allLeagueAnalysisOutcomeText(allLeagueProgress)}</span><span>{allLeagueRunning ? allLeagueLivePhase(allLeagueProgress) : '保存的工作結果'}｜{localTime(allLeagueRun?.completedAt || allLeagueRun?.startedAt)}｜不代表 Reader 即時狀態</span><span>目前聯盟：{activeLeague.id}｜盤日 {date}｜{allLeagueStatusLabel(activeLeagueBatchStatus)}</span></div><div className="allLeaguePills">{analysisLeagueIdsForRun(allLeagueRun).map(id => {
+        {allLeagueRunning && allLeagueRunContainsDate(allLeagueRun, date) && <div className="allLeagueState" aria-live="polite"><div><strong>全部聯盟工作｜已結束 {allLeagueProgress.terminal}/{allLeagueProgress.total}</strong><span>{allLeagueAnalysisOutcomeText(allLeagueProgress)}</span><span>{allLeagueRunning ? allLeagueLivePhase(allLeagueProgress) : '保存的工作結果'}｜{localTime(allLeagueRun?.completedAt || allLeagueRun?.startedAt)}｜不代表 Reader 即時狀態</span><span>目前聯盟：{activeLeague.id}｜盤日 {date}｜{allLeagueStatusLabel(activeLeagueBatchStatus)}</span></div><div className="allLeaguePills">{analysisLeagueIdsForRun(allLeagueRun).map(id => {
           const state = allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]);
           return <span className={`batch-${state.status || 'idle'}`} title={state.message || ''} key={id}>{id} {state.boardDate || '—'}｜{allLeagueStatusLabel(state.status, state)}<LeagueBetBadge summary={leagueBetStatuses[id]?.date === state.boardDate ? leagueBetStatuses[id] : null}/>{id === 'NHL' && state.boardDate && <a href={nhlAnalysisResultHref(state.boardDate, allLeagueRun?.runId || '')}>查看 NHL</a>}{isSoccerAnalysisLeague(id) && state.boardDate && <a href={soccerAnalysisResultHref(id, state.boardDate, allLeagueRun?.runId || '')} onClick={event => { if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); selectSoccer(id, { date: state.boardDate, runId: allLeagueRun?.runId || '' }); }}>查看{id === 'EPL' ? '英超' : '歐冠'}</a>}{state.status === 'preparing' && state.message?.startsWith('等待Reader') && <small>{state.message}</small>}</span>;
         })}</div>{analysisLeagueIdsForRun(allLeagueRun).some(id => ['failed', 'waiting_reader'].includes(allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]).status)) && <div className="allLeagueErrors">{analysisLeagueIdsForRun(allLeagueRun).filter(id => ['failed', 'waiting_reader'].includes(allLeagueStateForDisplay(allLeagueRun?.leagues?.[id]).status)).map(id => <small key={id}>{id} {allLeagueRun.leagues[id].boardDate || '—'}：{allLeagueStateForDisplay(allLeagueRun.leagues[id]).message || '分析失敗'}</small>)}</div>}</div>}
       </section>
-      {allLeagueRunContainsDate(allLeagueRun, date) && LEAGUE_IDS.filter(id => allLeagueRun?.leagues?.[id]?.status === 'result_pending').map(id => <div className="noticeBox" role="status" key={`pending-${id}`}>{id}：{allLeagueRun.leagues[id].message || '結果待載入，請切至此聯盟按「載入先前分析（不重算）」。'}</div>)}
+      {allLeagueRunning && allLeagueRunContainsDate(allLeagueRun, date) && LEAGUE_IDS.filter(id => allLeagueRun?.leagues?.[id]?.status === 'result_pending').map(id => <div className="noticeBox" role="status" key={`pending-${id}`}>{id}：{allLeagueRun.leagues[id].message || '結果待載入，請切至此聯盟按「載入先前分析（不重算）」。'}</div>)}
       {!analysisEnabled && <LeagueSetupPanel config={activeLeague}/>}
 
       {analysisEnabled && !activeBoard.length && <section className="emptyBoard"><div>⚾</div><h2>{openBaseball.loading || baseballScope.loading ? '正在讀取盤口' : '目前沒有可核對的賽前盤口'}</h2><p>Reader 讀到新盤口後會自動列出。</p></section>}
@@ -5592,5 +5595,9 @@ export default function Home() {
     {tab === 'settings' && <section className="panel"><div className="panelHead"><h2>{activeLeague.label}｜設定</h2><span className={`state ${activeLeague.status}`}>{nbaSelected ? '全場大小分析｜模型驗證中' : activeLeague.statusLabel}</span></div><div className="settingsGrid"><label>每筆實際下注金額<input type="number" value={settings.unitValue} min="100" step="100" onChange={event => setSettings(value => ({ ...value, unitValue: Number(event.target.value) || 10000 }))}/></label></div><div className="settingsNote"><b>模型：{activeLeague.modelFamily}</b><br/>每場正反方向、讓分大小、全場與上半場共用一份PIT凍結聯合比分分布；Tai888只提供待評估的成交盤口與水位，不改寫模型概率。前台固定以S分數為主，W與R是模型估計，不是實際收益率；Tai888差距、外部市場方向與極高EV只作WARNING，不改原始S。全場大分正常保留於分析與候選順序，仍依原有門檻與 QA 判定；資料、合約、比分分布、正反鏡像與逐腿結算等實質QA錯誤仍會BLOCK。此金額只供實際下注帳本紀錄；帳本仍依台灣信用盤逐腿結算與每萬退150規則計算。</div></section>}
 
     </div>
+    {allLeagueRun && !allLeagueRunning && <details className="panel" onToggle={event => setShowSavedRun(event.currentTarget.open)}>
+      <summary>上次全部聯盟分析紀錄｜{localTime(allLeagueRun.completedAt || allLeagueRun.startedAt)}</summary>
+      {showSavedRun && <AllLeagueProgress run={allLeagueRun} onSelectSoccer={selectSoccer}/>}
+    </details>}
   </main>;
 }

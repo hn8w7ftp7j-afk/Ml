@@ -51,7 +51,7 @@ for(const kind of ['invalid-result','wrong-run','transport','completed']) {
   const game = { id:'nba:espn:game:401999001' };
   const batch={runId:kind==='wrong-run'?'another-run':handle.runId,results:[{task:{game}}]};
   let rechecks=0, rows;
-  const context=vm.createContext({job:handle,dateRef:{current:handle.date},rowsRef:{current:[]},current:()=>true,
+  const context=vm.createContext({job:handle,openScopeRef:{current:null},dateRef:{current:handle.date},rowsRef:{current:[]},current:()=>true,
     api:async()=>{if(kind==='transport')throw Error('temporary transport');return{status:'completed',result:batch};},
     mergeNbaAnalysisResults:()=>{if(kind==='invalid-result')throw Error('NBA 跨季例行賽分析無效');return [{game,canAnalyze:true,quote:{fullRunline:{line:'1-25'}}}];},
     load:async(date,options)=>{assert.equal(date,handle.date);assert.equal(options.followLatest,false);rechecks++;

@@ -87,7 +87,7 @@ async function polling(states) {
   const job = { date, runId: 'run-nba-indicator-fixture', status: 'running' };
   const jobRef = { current: job }, rowsRef = { current: [] };
   let cleanup;
-  const scope = { job, jobRef, rowsRef, dateRef: { current: date }, reconnectRevision: 0,
+  const scope = { job, jobRef, rowsRef, openScopeRef: { current: null }, datesKey: undefined, dateRef: { current: date }, reconnectRevision: 0,
     validNbaJob, mergeNbaAnalysisResults, nbaBatchFinished, summarizeNbaBatchOutcome,
     nbaCompletionSummary: () => 'fixture summary',
     api: async () => states.shift(), load: async () => {}, store: () => {},

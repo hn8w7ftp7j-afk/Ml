@@ -50,7 +50,8 @@ const scope = { React, validDate, nbaOpenRow, nbaRowCanWaitForReader, NBA_TEAM_L
     'data-line': entry.line, 'data-side': entry.side, 'data-line-side': entry.lineSide, 'data-water': entry.water,
     'data-allow-new': allowNew, 'data-analysis-revision': entry.analysisRevision }, '紀錄實際下注'),
   NbaBetRecordProviders: ({ children }) => React.createElement(React.Fragment, null, children),
-  NbaBetRecords: () => null, NbaShadowRanking: () => null, AnalysisNotificationControl: () => null, AllLeagueProgress: () => null,
+  NbaBetRecords: () => null, NbaShadowRanking: () => null, AnalysisNotificationControl: () => null,
+  AllLeagueProgress: ({ run }) => run ? React.createElement('span', null, '分析批次 ' + run.runId) : null,
 };
 vm.createContext(scope); vm.runInContext(compiled.code, scope);
 const card = value => renderToStaticMarkup(React.createElement(scope.Card, { row: value, now, busy: false, onAnalyze: () => {} }));
@@ -178,6 +179,31 @@ const expiredScope = renderMain(false, { openScope: { dates:[date] } }, null, {
 assert.match(expiredScope, /盤口已過期｜最後讀盤.*02:30/);
 assert.match(expiredScope, /等待 Reader 更新 NBA 盤口/);
 assert.doesNotMatch(expiredScope, /data-test="record"|紀錄實際下注/);
+// A saved mixed-day job previously put outdated no-game pills and two identical
+// summaries above a green expired notice followed by a second failure notice.
+const previousRun = { state: 'completed', runId: 'previous-batch', leagues: { NBA: { boardDate: '2026-10-27', total: 0 }, EPL: { boardDate: date } } };
+const oldReceipt = { status: 'completed', date: '2026-10-27', runId: 'old-nba-receipt' };
+const staleObserved = '2026-10-28T20:38:00.000Z';
+const failure = { at: '2026-10-28T21:02:00.000Z', code: 'stale-nba-source-update', message: 'NBA 原盤已超過 3 分鐘沒有確認更新。在 Tai888 美籃標準盤開啟 Reader，按「修復讀取」。' };
+const staleState = { 1: [], 6: 'NBA 已處理 10/10 場', 9: { summary: 'NBA 已處理 10/10 場' }, 12: 'stale',
+  14: { boardDate: date, staleDays: [{ date, observedAt: staleObserved }] },
+  15: { boardDate: date, observedAt: staleObserved, failure } };
+const staleProps = { openScope: { dates:[date] }, allRun: previousRun };
+const staleFailure = renderMain(false, staleProps, oldReceipt, staleState);
+assert.doesNotMatch(staleFailure, /previous-batch|NBA 已處理|立即同步一次|data-test="record"/);
+assert.match(staleFailure, /role="alert" aria-label="NBA 盤口已過期".*最後讀盤.*04:38.*最近 NBA 同步失敗.*05:02.*修復讀取/);
+assert.equal((staleFailure.match(/href="\/reader-diagnostics"/g) || []).length, 1);
+assert.equal((staleFailure.match(/按「修復讀取」/g) || []).length, 1);
+for (const mismatch of [{ boardDate: secondDate }, { observedAt: at }]) {
+  const changed = renderMain(false, staleProps, oldReceipt, { ...staleState, 15: { ...staleState[15], ...mismatch } });
+  assert.doesNotMatch(changed, /最近 NBA 同步失敗|超過 3 分鐘/);
+  assert.match(changed, /最後讀盤.*04:38/);
+}
+const liveRun = renderMain(false, { ...staleProps, allRun: { ...previousRun, state:'running' } }, oldReceipt, staleState);
+assert.match(liveRun, /分析批次 previous-batch/);
+const recoveredScope = renderMain(false, staleProps, oldReceipt, { ...staleState, 1: displayed, 12: 'fresh', 14: { boardDate:date, staleDays:[] } });
+assert.doesNotMatch(recoveredScope, /盤口已過期|同步失敗|修復讀取|NBA 已處理/);
+assert.match(recoveredScope, /盤口已同步/);
 const onlyNextDay = renderMain(false, { openScope: tomorrowScope }, null, { 1: displayed, 7: displayed[1].game.sourceId });
 assert.equal((onlyNextDay.match(/data-nba-game=/g) || []).length, 1);
 assert.match(onlyNextDay, /<button class="primary giant">分析全部 NBA<\/button>/);
@@ -200,8 +226,8 @@ assert.match(normalMain, /<button class="primary giant">分析全部 NBA<\/butto
 assert.match(normalMain, /<button class="primary">只分析這一場<\/button>/);
 assert.match(normalMain, /data-test="record"/);
 const updateMain = renderMain(false, {}, null, { 12: 'stale', 14: { boardDate: date, readerUpdateRequired: true } });
-assert.match(updateMain, /來源行情.*下載 Reader v2\.1\.80/);
-assert.match(updateMain, /href="\/downloads\/Tai888-Reader-v2\.1\.80-EPL-UCL.zip"/);
+assert.match(updateMain, /來源行情.*下載 Reader v2\.1\.81/);
+assert.match(updateMain, /href="\/downloads\/Tai888-Reader-v2\.1\.81-EPL-UCL.zip"/);
 assert.doesNotMatch(updateMain, /請同步 Reader|最後收到 NBA 盤口/);
 
 // The global batch can be running another league after this NBA result loaded.

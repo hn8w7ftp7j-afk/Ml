@@ -207,7 +207,11 @@ export function sanitizeDiagnosticReport(input) {
     if (!row || !STATES.has(row.state)) continue;
     const authority = ['NBA', 'EPL', 'UCL'].includes(league) ? authorityEvidence(row.authority, league) : null;
     const conflictRecovery = ['NBA', 'EPL', 'UCL'].includes(league) ? sanitizeConflictRecovery(row.conflictRecovery, league) : null;
+    const sourceRecovery = league === 'NBA' && row.state === 'error' && row.errorCode === 'stale-nba-source-update'
+      && ['NO_RECEIPT','SOURCE_CHANGED','ATTEMPTED','NOT_ELIGIBLE','PROTECTED','REQUESTED','FAILED'].includes(row.sourceRecovery)
+      ? row.sourceRecovery : null;
     leagues[league] = { state: row.state, errorCode: row.errorCode ? diagnosticCode(row.errorCode) : '',
+      ...(sourceRecovery ? { sourceRecovery } : {}),
       issues: codes(row.issues), rawGameCount: diagnosticCount(row.rawGameCount), marketCount: diagnosticCount(row.marketCount),
       boards: (Array.isArray(row.boards) ? row.boards : []).slice(0, 2).map(board => ({
         diagnostics: counts(board?.diagnostics, league), parsedGameCount: diagnosticCount(board?.parsedGameCount),

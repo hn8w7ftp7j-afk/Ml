@@ -453,3 +453,60 @@ for (const variant of ['replay', 'newSourceTime', 'otherDate', 'otherDocument', 
   assert.equal(saved.nbaSourceUpdatedAt, env.sourceTime);
 }
 console.log('PASS explicit NBA repair for an expired or rejected source, with source, date, focus and live receipt guards');
+
+// The selected tab in a dedicated Reader window stays active even when
+// unattended. Every frame has to explicitly agree on the same document.
+for (const variant of ['idle', 'interacting', 'unreachable', 'version', 'switched', 'changed', 'noReceipt', 'mixed', 'conflict']) {
+  const flow = activeNbaWorker({ mixed: variant === 'mixed' });
+  const { worker, env } = flow;
+  const send = worker.chrome.tabs.sendMessage;
+  const checked = new Set();
+  worker.chrome.tabs.sendMessage = async (id, message, target) => {
+    if (message.type !== 'TAI888_NBA_IDLE_CHECK') return send(id, message, target);
+    assert.equal(id, sourceTab.id);
+    checked.add(target.documentId);
+    if (target.documentId === 'source-top') {
+      if (variant === 'unreachable') throw Error('no answer');
+      if (variant === 'version') return { ok: true, readerVersion: '2.1.80', unattended: true };
+      if (variant === 'switched') env.atLastCheck = { active: false };
+      if (variant === 'changed') env.frames[0].documentId = 'new-top';
+      if (variant === 'interacting') return { ok: true, readerVersion: version, unattended: false };
+    }
+    return { ok: true, readerVersion: version, unattended: true };
+  };
+  if (variant !== 'noReceipt') await tick(flow, 0);
+  env.sourceTime = new Date(clock - 181_000).toISOString();
+  env.conflict = variant === 'conflict';
+  flow.uploads.length = 0;
+  await tick(flow, 0);
+  assert.equal(flow.state.readerStatuses.NBA.ok, false, variant);
+  assert.equal(flow.uploads.length, 0);
+  assert.deepEqual(env.reloaded, variant === 'idle' ? [sourceTab.id] : [], variant);
+  if (variant === 'idle') {
+    assert.deepEqual([...checked].sort(), ['source-odds', 'source-top']);
+    assert.equal(flow.state.readerStatuses.NBA.sourceRecovery, 'REQUESTED');
+    await tick(flow, 1000);
+    assert.deepEqual(env.reloaded, [sourceTab.id]);
+    assert.equal(flow.state.readerStatuses.NBA.sourceRecovery, 'ATTEMPTED');
+    assert.equal(flow.uploads.length, 0);
+    env.frames[0].documentId = 'reloaded-top';
+    env.sourceTime = new Date(clock).toISOString();
+    await tick(flow, 1000);
+    assert.equal(flow.state.readerStatuses.NBA.ok, true);
+    assert.equal(flow.state.readerStatuses.NBA.sourceRecovery, undefined);
+    assert.equal(flow.uploads.length, 1);
+    assert.equal(flow.uploads[0].input.nbaSourceUpdatedAt, env.sourceTime);
+  } else if (['interacting', 'unreachable', 'version'].includes(variant)) {
+    assert.equal(flow.state.readerStatuses.NBA.sourceRecovery, 'PROTECTED');
+    assert.equal(env.session[recoveryKey].attemptedAt, null);
+  }
+}
+const { DIAGNOSTIC_SCHEMA, sanitizeDiagnosticReport } = await import('../reader/diagnostic-schema.js');
+for (const code of ['PROTECTED', 'REQUESTED', 'FAILED', 'private-value']) {
+  const row = { state: 'error', errorCode: 'stale-nba-source-update', sourceRecovery: code };
+  const report = sanitizeDiagnosticReport({ schema: DIAGNOSTIC_SCHEMA, readerVersion: version,
+    reportId: 'a4779c06-4c0b-4fe0-91e3-84307247f481', createdAt: at, leagues: { NBA: row, EPL: row } });
+  assert.equal(report.leagues.NBA.sourceRecovery, code === 'private-value' ? undefined : code);
+  assert.equal(report.leagues.EPL.sourceRecovery, undefined);
+}
+console.log('PASS selected NBA source: verified unattended document only, no stale upload, durable single attempt, diagnostic isolation and new receipt');
