@@ -208,6 +208,30 @@ def main():
             assert worker.url.startswith("chrome-extension://") and worker.url.endswith("/background.js"), worker.url
             stage("read installed manifest")
             assert worker.evaluate("chrome.runtime.getManifest().version") == version
+            # Reading the manifest can succeed while onInstalled is still
+            # registering alarms and reloading previously open Tai888 tabs.
+            # Keep the fixture URL out of that startup scan. Require a stable
+            # installation in this fresh profile before starting navigation.
+            stage("wait for installed Reader configuration and all four alarms")
+            assert worker.evaluate("""async () => {
+              const expected = ['tai888-reader-auto-sync', 'tai888-reader-diagnostic-retry',
+                'tai888-reader-market-archive-retry', 'tai888-reader-seen-retry'];
+              const deadline = performance.now() + 15000;
+              let readySince = null;
+              while (performance.now() < deadline) {
+                const config = await chrome.storage.local.get(['deviceId', 'autoEnabled']);
+                const alarms = await chrome.alarms.getAll();
+                const ready = config.deviceId && config.autoEnabled === true
+                  && expected.every(name => alarms.some(a => a.name === name));
+                if (!ready) readySince = null;
+                else {
+                  readySince ??= performance.now();
+                  if (performance.now() - readySince >= 300) return true;
+                }
+                await new Promise(resolve => setTimeout(resolve, 50));
+              }
+              return false;
+            }"""), "Reader install did not finish initializing the fresh Chromium profile"
             # Use the persistent profile's blank page for the first fixture.
             # Creating a second target during extension startup can hang in
             # Chromium before the fixture has even made a request.
