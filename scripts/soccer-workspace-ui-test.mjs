@@ -140,6 +140,15 @@ ledger.records=[];assert.match(renderToStaticMarkup(recordCtx.SoccerRecordButton
 let selfCheckedAction;ledger.mutate=action=>{selfCheckedAction=action;};
 recordCtx.SoccerRecordButton({game,result,quote}).props.children[1].props.onClick();
 assert.equal(selfCheckedAction.identityUnverifiedAcknowledged,true,'legacy records require explicit self-check acknowledgment');
+{
+  const otherDay = { ...game, date:'2026-10-23', id:'soccer:epl:130' };
+  recordCtx.SoccerRecordButton({game:otherDay,result,quote}).props.children[1].props.onClick();
+  assert.equal(selfCheckedAction.date,otherDay.date,'recording a later fixture uses its own day, not the ledger anchor');
+  assert.equal(selfCheckedAction.gameId,otherDay.id);
+  ledger.dateLabel = '2026-10-20、2026-10-23';
+  assert.match(renderToStaticMarkup(recordCtx.SoccerBetRecords()), /2026-10-20、2026-10-23/);
+  delete ledger.dateLabel;
+}
 assert.equal(selfCheckedAction.alreadyPlaced,true,'recording never places the bet');
 assert.equal(recordCtx.SoccerRecordButton({game,result,quote:{...quote,period:null}}),null);
 {

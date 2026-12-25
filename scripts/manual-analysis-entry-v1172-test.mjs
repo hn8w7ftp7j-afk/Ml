@@ -13,12 +13,12 @@ assert.doesNotMatch(
 );
 assert.match(
   page,
-  /onClick=\{\(\) => startWithCompletionNotification\(\(\) => oneClickAnalyze\(\)\)\}/,
+  /onClick=\{\(\) => startWithCompletionNotification\(baseballScope.analyze\)\}/,
   'single-league analysis must remain a manual button action',
 );
 assert.match(
   page,
-  /onClick=\{\(\) => startWithCompletionNotification\(\(\) => oneClickAnalyzeAll\(\)\)\}/,
+  /onClick=\{\(\) => startWithCompletionNotification\(analyzeAllOpen\)\}/,
   'all-league analysis must remain a manual button action',
 );
 assert.match(

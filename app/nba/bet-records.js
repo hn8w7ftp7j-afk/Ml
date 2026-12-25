@@ -6,6 +6,7 @@ import { NbaBetAnalysisEvidence } from './bet-analysis-evidence.js';
 import { NbaGivingScoreLookup } from './giving-score-lookup.js';
 import { summarizeHighScoreBets } from '../../lib/league-bet-status.js';
 const Ledger = createContext(null);
+const noRecords = [];
 export function useNbaBetLedger() {
   return useContext(Ledger);
 }
@@ -19,6 +20,69 @@ async function request(url, options = {}) {
   const result = await response.json();
   if (!response.ok || result.ok !== true) throw Object.assign(new Error(result.error || '永久紀錄讀寫失敗。'), { status: response.status });
   return result;
+}
+function useNbaReminder({ date, records, ledgerStatus, attempts, candidates, analysisReady,
+  boardReady, quotesCurrent, onHighScoreStatusChange, byDate = false }) {
+  const confirmedKeys = new Set(records.filter(record => record.status !== 'CANCELLED').map(key));
+  const candidateKey = candidate => key({ date: byDate ? candidate.game.taipeiDate : date, gameId: candidate.game.id, marketKey: candidate.marketKey, side: candidate.side });
+  const awaitingReceipt = candidates.some(candidate => attempts.has(candidateKey(candidate)));
+  const summary = summarizeHighScoreBets(candidates, {
+    analysisReady: boardReady && analysisReady,
+    ledgerReady: ledgerStatus === 'ready' && !awaitingReceipt,
+    isRecorded: candidate => confirmedKeys.has(candidateKey(candidate)),
+  });
+  if (summary.total > 0 && !quotesCurrent && ['unbet', 'all_bet'].includes(summary.state)) summary.label += '｜盤口待更新';
+  const callback = useRef(onHighScoreStatusChange); callback.current = onHighScoreStatusChange;
+  const published = useRef('');
+  useEffect(() => {
+    const next = { league: 'NBA', date, ...summary };
+    const signature = JSON.stringify(next);
+    if (!callback.current || published.current === signature) return;
+    published.current = signature; callback.current(next);
+  }, [date, summary.state, summary.label, summary.total, summary.unbet, summary.recorded]);
+}
+
+// Each open date has its own existing durable ledger, retry journal and write
+// lock. Only the read view spans dates. The history tab uses its own day.
+function LedgerSnapshot({ publish }) {
+  const ledger = useNbaBetLedger();
+  useEffect(() => {
+    publish(ledger.date, ledger);
+  }, [publish, ledger.date, ledger.status, ledger.records, ledger.pending, ledger.failed,
+    ledger.error, ledger.settlementNotice]);
+  useEffect(() => () => publish(ledger.date, null), [publish, ledger.date]);
+  return null;
+}
+function NbaOpenLedgers({ date, openDates, archiveDate, active, children, ...reminder }) {
+  const [snapshots, setSnapshots] = useState(new Map());
+  const publish = useCallback((day, value) => setSnapshots(previous => {
+    const next = new Map(previous);
+    if (value) next.set(day, value);
+    else next.delete(day);
+    return next;
+  }), []);
+  const days = [...new Set([...openDates, ...(archiveDate ? [archiveDate] : [])])];
+  const byDate = new Map(days.map(day => [day, snapshots.get(day)]));
+  const ledgers = openDates.map(day => byDate.get(day)).filter(Boolean);
+  const records = ledgers.flatMap(ledger => ledger.records);
+  const attempts = new Map(ledgers.flatMap(ledger => [...ledger.attempts]));
+  const status = ledgers.some(ledger => ledger.status === 'failed') ? 'failed'
+    : ledgers.length === openDates.length && ledgers.every(ledger => ledger.status === 'ready') ? 'ready' : 'loading';
+  useNbaReminder({ ...reminder, date, records, ledgerStatus: status, attempts, byDate: true });
+  return <>
+    {days.map(day => <NbaBetRecordProvider key={day} active={active} date={day}>
+      <LedgerSnapshot publish={publish}/>
+    </NbaBetRecordProvider>)}
+    <Ledger.Provider value={{ date: archiveDate || date, byDate, records, attempts, status,
+      load: () => Promise.all(ledgers.map(ledger => ledger.load())),
+      pending: new Set(ledgers.flatMap(ledger => [...ledger.pending])),
+      settling: ledgers.some(ledger => ledger.settling) }}>
+      {children}
+    </Ledger.Provider>
+  </>;
+}
+export function NbaBetRecordProviders(props) {
+  return Array.isArray(props.openDates) ? <NbaOpenLedgers {...props}/> : <NbaBetRecordProvider {...props}/>;
 }
 export function NbaBetRecordProvider({ date, active, candidates = [], analysisReady = true, boardReady = true, quotesCurrent = true, onHighScoreStatusChange, children }) {
   const [records, setRecords] = useState([]), [status, setStatus] = useState('loading');
@@ -80,23 +144,9 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [load]);
-  const confirmedKeys = new Set(records.filter(record => record.date === date && record.status !== 'CANCELLED').map(key));
-  const candidateKey = candidate => key({ date, gameId: candidate.game.id, marketKey: candidate.marketKey, side: candidate.side });
-  const awaitingReceipt = candidates.some(candidate => attempts.current.has(candidateKey(candidate)));
-  const summary = summarizeHighScoreBets(candidates, {
-    analysisReady: boardReady && analysisReady,
-    ledgerReady: ledgerStatus === 'ready' && !awaitingReceipt,
-    isRecorded: candidate => confirmedKeys.has(candidateKey(candidate)),
-  });
-  if (summary.total > 0 && !quotesCurrent && ['unbet', 'all_bet'].includes(summary.state)) summary.label += '｜盤口待更新';
-  const callback = useRef(onHighScoreStatusChange); callback.current = onHighScoreStatusChange;
-  const published = useRef('');
-  useEffect(() => {
-    const next = { league: 'NBA', date, ...summary };
-    const signature = JSON.stringify(next);
-    if (!callback.current || published.current === signature) return;
-    published.current = signature; callback.current(next);
-  }, [date, summary.state, summary.label, summary.total, summary.unbet, summary.recorded]);
+  const currentRecords = recordsDate === date ? records : noRecords;
+  useNbaReminder({ date, records: currentRecords, ledgerStatus, attempts: attempts.current,
+    candidates, analysisReady, boardReady, quotesCurrent, onHighScoreStatusChange });
   async function save(entry) {
     const payload = { date, gameId: entry.game.id, marketKey: entry.marketKey, side: entry.side,
       away: entry.away, home: entry.home, startTime: entry.game.startTime,
@@ -168,12 +218,14 @@ export function NbaBetRecordProvider({ date, active, candidates = [], analysisRe
     }
     finally { finishWrite(identity); }
   }
-  return <Ledger.Provider value={{ date, records: recordsDate === date ? records : [], status: ledgerStatus, error, load, save, changeStatus, pending, failed, attempts: attempts.current, settle, settling, settlementNotice }}>
+  return <Ledger.Provider value={{ date, records: currentRecords, status: ledgerStatus, error, load, save, changeStatus, pending, failed, attempts: attempts.current, settle, settling, settlementNotice }}>
     {error && active && <div className="errorBox" role="alert">{error}</div>}{children}
   </Ledger.Provider>;
 }
 export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false }) {
-  const ledger = useNbaBetLedger();
+  const scope = useNbaBetLedger();
+  const ledger = scope.byDate ? scope.byDate.get(entry.game.taipeiDate || entry.date) : scope;
+  if (!ledger) return <span role="status">帳本同步中…</span>;
   const identity = key({ ...entry, gameId: entry.game.id, date: ledger.date });
   const recorded = ledger.records.find(row => key(row) === identity);
   const saving = ledger.pending.has(identity);
@@ -211,7 +263,9 @@ export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false })
   </div>;
 }
 export function NbaBetRecords() {
-  const ledger = useNbaBetLedger();
+  const scope = useNbaBetLedger();
+  const ledger = scope.byDate ? scope.byDate.get(scope.date) : scope;
+  if (!ledger) return <p role="status">帳本同步中…</p>;
   const stats = nbaManualRecordStats(ledger.records);
   const unresolved = [...ledger.attempts.values()].filter(attempt => attempt.date === ledger.date
     && !ledger.records.some(record => key(record) === key(attempt)));

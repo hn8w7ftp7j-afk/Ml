@@ -31,7 +31,7 @@ assert.equal(packageJson.version, APP_VERSION, 'package and UI release identitie
 assert.equal(packageLock.version, APP_VERSION, 'lockfile release identity must match the package');
 assert.equal(packageLock.packages?.['']?.version, APP_VERSION, 'root lockfile release identity must match the package');
 mustMatch(/scoreBreakdown\?\.rawScore/, 'a QA-blocked formula must remain visible while ranking and betting stay blocked');
-mustMatch(/Reader複核中｜按此排隊分析/, 'manual analysis must stay actionable during an automatic Reader poll');
+mustMatch(/disabled=\{analysisBusy \|\| !analysisEnabled\}.*startWithCompletionNotification\(baseballScope.analyze\)/, 'manual analysis must stay actionable during an automatic Reader poll');
 mustMatch(/queuedAnalysisRef\.current = queued[\s\S]*已排隊，複核完成後會自動開始/, 'a tap during Reader polling must queue analysis and acknowledge the tap');
 mustMatch(/void oneClickAnalyze\('', queuedAnalysis.gamePk\)/, 'only a queued manual click may start analysis, preserving its game scope');
 mustMatch(/className="heroActionStatus" role="status" aria-live="polite"/, 'mobile controls must expose adjacent live progress feedback');
@@ -301,7 +301,7 @@ assert.doesNotMatch(page, /invalidateReaderPriceRow/, 'client time progression m
 assert.doesNotMatch(page, /function betRecordable|function betActionState/, 'page must not retain divergent bet-button gates');
 mustMatch(/const action = evaluateBetAction\(\{[\s\S]*item,[\s\S]*row,[\s\S]*now,[\s\S]*cloudLedgerState: 'ready'/, 'recordBet must re-check the canonical action state at click time');
 mustMatch(/const liveReaderAuthority = \{[\s\S]*fresh: readerStatus\?\.fresh === true[\s\S]*expectedBoardDate: date[\s\S]*payloadHash: readerStatus\?\.payloadHash/, 'all bet buttons must use the live server Reader payload as execution authority');
-mustMatch(/readerAuthority: liveReaderAuthority/, 'recordBet and visible bet actions must reject a stale browser Reader payload');
+mustMatch(/readerAuthority: item.scopeAuthority \|\| liveReaderAuthority/, 'recordBet and visible bet actions must reject a stale browser Reader payload');
 assert.doesNotMatch(page, /pollReaderAndReprice\(\);/, 'entry, Reader timers and bet mutations must never invoke automatic repricing');
 const gameCardGuard = page.slice(page.indexOf('function GameCard'), page.indexOf('function LeagueSetupPanel'));
 assert.doesNotMatch(gameCardGuard, /referenceEvidenceFreshNow/, 'external-reference freshness must not hide model W/R');

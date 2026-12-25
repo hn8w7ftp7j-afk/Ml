@@ -77,19 +77,20 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     && (!game.status || game.status === 'scheduled') && Date.parse(game.startTime) > now).map(row => [row.game.id, row]));
   // A recorded direction can lose its score or its market after a refresh.
   // Its original ticket stays visible separately from qualified model entries.
-  const savedOnly = ledger.records.filter(record => record.date === date && record.status !== 'CANCELLED'
+  const gameDate = game => Array.isArray(date) ? game?.taipeiDate : date;
+  const savedOnly = ledger.records.filter(record => record.date === gameDate(upcoming.get(record.gameId)?.game) && record.status !== 'CANCELLED'
     && (filter === 'all' || record.marketKey === filter) && upcoming.has(record.gameId)
     && !shown.has(`${record.gameId}:${record.marketKey}:${record.side}`));
-  const pendingOnly = [...(ledger.attempts?.values() ?? [])].filter(attempt => attempt.date === date
+  const pendingOnly = [...(ledger.attempts?.values() ?? [])].filter(attempt => attempt.date === gameDate(upcoming.get(attempt.gameId)?.game)
     && (filter === 'all' || attempt.marketKey === filter) && upcoming.has(attempt.gameId)
     && !shown.has(`${attempt.gameId}:${attempt.marketKey}:${attempt.side}`)
-    && !ledger.records.some(row => row.date === date && row.gameId === attempt.gameId
+    && !ledger.records.some(row => row.date === attempt.date && row.gameId === attempt.gameId
       && row.marketKey === attempt.marketKey && row.side === attempt.side));
   const renderEntry = (entry, index) => {
     const locked = entryReadOnly(entry);
     const row = displayRows.find(item => item.game.id === entry.game.id);
     const cup = nbaCupFinalLabel(entry.game);
-    const history = !locked && quoteHistory(row, date);
+    const history = !locked && quoteHistory(row, gameDate(entry.game));
     return <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
       <b>{view === 'order' ? entry.betOrderIndex : entry.score == null ? null : index + 1}</b><strong className={`rankScore nbaRankScore ${entry.observationOnly ? 'researchOnlyScore' : entry.score >= 8.5 ? 'strongest' : ''}`} title="固定 S 分數">{entry.score == null ? '—' : entry.score.toFixed(1)}<small>S 分數</small></strong>
       <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
@@ -117,7 +118,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     <div className="rankingViewTabs" aria-label="NBA 排名盤口篩選">
       {[['all', '全部方向'], ...NBA_RANK_MARKETS].map(([key, label]) => <button key={key} className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
     </div>
-    <p className="rankingMeta">{date}｜{ranking.currentGames} 場分析｜{visibleDirections} 個方向｜{view === 'order' ? '依開賽時間｜非推薦' : scoredDirections === visibleDirections ? '依 S 分數由高到低' : `${scoredDirections} 個已評分｜未評分方向不列名次`}</p>
+    <p className="rankingMeta">{Array.isArray(date) ? '全部開盤' : date}｜{ranking.currentGames} 場分析｜{visibleDirections} 個方向｜{view === 'order' ? '依開賽時間｜非推薦' : scoredDirections === visibleDirections ? '依 S 分數由高到低' : `${scoredDirections} 個已評分｜未評分方向不列名次`}</p>
     {!hasReadOnlyRows && ranking.outdatedGames > 0 && <p className="muted">{ranking.outdatedGames} 場分析已失效，請更新盤口並重新分析。</p>}
     {ranking.pendingGames > 0 && <p className="muted">{ranking.pendingGames} 場待分析。</p>}
     {ledger.status === 'ready' && <button type="button" className="mini secondary" onClick={() => ledger.load()}

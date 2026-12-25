@@ -83,7 +83,7 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
     const {game,record,saving,score}=row;
     return <article className="soccerRankRow" key={record.id||game.id+':'+record.key} data-soccer-receipt={saving?'pending':record.id}>
       <div/><div className="soccerRankScore">{Number.isFinite(score)?score.toFixed(1):'—'}<small>{saving?'送出時 S':'原注 S'}</small></div>
-      <div className="soccerRankBody">{view!=='order'&&<h3>{matchTitle(game)}</h3>}
+      <div className="soccerRankBody">{view!=='order'&&<><h3>{matchTitle(game)}</h3><time dateTime={game.startTime}>{time(game.startTime)}（台灣）</time></>}
         <p className="soccerRankSelection">{SOCCER_RANK_MARKETS.find(([key])=>key===row.marketKey)?.[1]}｜{rankingPickLabel(game,record)}</p>
         {saving?<p role="status">正在確認下注｜原盤 {record.line}｜水位 {record.water}</p>:<SoccerSavedDirection ledger={ledger} record={record}/>}
       </div>

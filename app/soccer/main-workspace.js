@@ -40,7 +40,8 @@ function readLocation(search, now = new Date()) {
   };
 }
 function workspaceUrl(location, embedded = false) {
-  const query = new URLSearchParams({ [embedded ? 'sport' : 'league']: location.league, date: location.date });
+  const query = new URLSearchParams({ [embedded ? 'sport' : 'league']: location.league });
+  if (location.view !== 'markets') query.set('date', location.date);
   query.set('view', location.view);
   if (/^[a-zA-Z0-9_:-]{8,300}$/.test(location.runId||'')) query.set('runId', location.runId);
   return `${embedded ? '/' : '/soccer'}?${query}`;
@@ -135,7 +136,7 @@ function Standings({ board }) {
   return <div className="soccerStandings">{groups.map((group, index) => <section className="panel" key={group.id || group.name || index}><h2>{group.name || '聯賽積分榜'}</h2><div className="soccerTableWrap" tabIndex="0" role="region" aria-label={`${group.name || '聯賽'}積分榜，可左右捲動`}><table className="soccerTable"><thead><tr><th scope="col">排名</th><th scope="col">球隊</th><th scope="col">場</th><th scope="col">勝</th><th scope="col">和</th><th scope="col">敗</th><th scope="col">淨球</th><th scope="col">積分</th></tr></thead><tbody>{(group.rows || []).map((row, rowIndex) => <tr key={row.team?.id || row.id || rowIndex}><td>{row.rank ?? '—'}</td><th scope="row">{teamName(row.team)}</th><td>{row.played ?? '—'}</td><td>{row.won ?? '—'}</td><td>{row.drawn ?? '—'}</td><td>{row.lost ?? '—'}</td><td>{row.goalDifference ?? '—'}</td><td><strong>{row.points ?? '—'}</strong></td></tr>)}</tbody></table></div></section>)}</div>;
 }
 
-export default function SoccerMainWorkspace({ active = true, embedded = false, trackBetStatus = false, selectedLeague = 'EPL', allRun = null, onAnalyzeAll = null, otherBusy = false, onHighScoreStatusChange = null, onBusyChange = null, onScopeChange = null, requestedScope = null }) {
+export default function SoccerMainWorkspace({ active = true, embedded = false, trackBetStatus = false, selectedLeague = 'EPL', allRun = null, openScope = null, onAnalyzeAll = null, otherBusy = false, onHighScoreStatusChange = null, onBusyChange = null, onScopeChange = null, requestedScope = null }) {
   const [location, setLocation] = useState({ league: Object.hasOwn(SOCCER_LEAGUES, selectedLeague) ? selectedLeague : 'EPL', date: '', view: 'markets' });
   const [responses, setResponses] = useState({});
   const [loadingKey, setLoadingKey] = useState('');
@@ -157,6 +158,13 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
   const error = failure?.key === key ? failure.message : '';
   const league = SOCCER_LEAGUES[location.league];
   const trackBoard = active || trackBetStatus;
+  const openMode = Boolean(openScope);
+  const marketView = openMode && location.view === 'markets';
+  // One all-league search may complete many independent jobs. Refresh the
+  // football boards and their per-game journal heads once after that search.
+  const settledRevision = useRef(openScope?.revision);
+  if (!openScope?.busy) settledRevision.current = openScope?.revision;
+  const openRevision = marketView ? settledRevision.current : undefined;
   const batchRow = allRun?.leagues?.[location.league];
 
   // Each unopened league owns its own market board. Never derive its date or
@@ -165,10 +173,10 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     if (active || !trackBetStatus || location.date) return;
     const today = taipeiDate();
     const batchDate = batchRow?.boardDate;
-    const followsBatch = validDate(batchDate) && ['preparing', 'running'].includes(allRun?.state);
+    const followsBatch = !openMode && validDate(batchDate) && ['preparing', 'running'].includes(allRun?.state);
     setLocation({ league: location.league, date: followsBatch ? batchDate : today,
       view: followsBatch && batchDate !== today ? 'schedule' : 'markets' });
-  }, [active, trackBetStatus, location.league, location.date, allRun?.state, batchRow?.boardDate]);
+  }, [active, trackBetStatus, location.league, location.date, allRun?.state, batchRow?.boardDate, openMode]);
 
   useEffect(() => {
     if (!active) return;
@@ -183,7 +191,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       }
       const run = allRun || savedAllRun();
       if (entryRun.current === null) entryRun.current = run?.runId || '';
-      if (!query.has('date')) {
+      if (!openMode && !query.has('date')) {
         const scoped = runLocation(next, run);
         if (scoped) Object.assign(next, scoped);
       }
@@ -194,7 +202,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     const onPopState = () => sync(false);
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [active, embedded, selectedLeague]);
+  }, [active, embedded, selectedLeague, openMode]);
 
   useEffect(() => {
     if (!trackBoard || !location.date) return;
@@ -215,7 +223,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       if (token === generation.current) setLoadingKey('');
     });
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [key, location.date, location.runId, refresh, trackBoard]);
+  }, [key, location.date, location.runId, refresh, trackBoard, openRevision]);
 
   useEffect(() => {
     if (!trackBoard || !location.date || (active && location.view !== 'markets')) return;
@@ -235,7 +243,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
   }, [active, trackBoard, location.view, location.date]);
 
   useEffect(() => {
-    if (!trackBoard || !location.date) return;
+    if (!trackBoard || !location.date || openMode) return;
     const scoped = runLocation(location, allRun);
     if (!scoped) return;
     const scope = `${scoped.runId}:${location.league}`;
@@ -261,22 +269,25 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       window.history.replaceState(null, '', workspaceUrl(next, embedded));
       setLocation(next);
     }
-  }, [active, trackBoard, embedded, location.league, location.date, allRun?.runId, batchRow?.boardDate, allRun?.state]);
+  }, [active, trackBoard, embedded, location.league, location.date, allRun?.runId, batchRow?.boardDate, allRun?.state, openMode]);
 
   useEffect(() => {
     if (!active || !requestedScope || requested.current === requestedScope) return;
     const league = String(requestedScope.league || selectedLeague).toUpperCase();
-    if (!Object.hasOwn(SOCCER_LEAGUES, league) || embedded && league !== selectedLeague || !validDate(requestedScope.date)) return;
+    const view = Object.hasOwn(VIEW_NAMES, requestedScope.view) ? requestedScope.view : openMode ? 'markets' : 'schedule';
+    if (!Object.hasOwn(SOCCER_LEAGUES, league) || embedded && league !== selectedLeague || (view !== 'markets' && !validDate(requestedScope.date))) return;
     requested.current = requestedScope;
-    const view = Object.hasOwn(VIEW_NAMES, requestedScope.view) ? requestedScope.view : 'schedule';
     const next = { league, date: view === 'markets' ? taipeiDate() : requestedScope.date, view };
     if (/^[a-zA-Z0-9_:-]{8,300}$/.test(requestedScope.runId || '')) next.runId = requestedScope.runId;
+    // Reopening the market tab while the same board is loading must not
+    // invalidate its response unless the effect will start a replacement.
+    if (boardKey(next) === boardKey(location) && next.date === location.date && next.runId === location.runId) return;
     manualRun.current = next.runId ? '' : allRun?.runId || '';
     generation.current += 1;
     opened.current = true;
     window.history.replaceState(null, '', workspaceUrl(next, embedded));
     setLocation(next);
-  }, [active, embedded, selectedLeague, requestedScope]);
+  }, [active, embedded, selectedLeague, requestedScope, openMode]);
 
   useEffect(() => {
     if (!trackBoard || !location.date) return;
@@ -295,7 +306,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     if (next.view === 'markets') next = { ...next, date: taipeiDate() };
     if (!validDate(next.date) || boardKey(next) === boardKey(location) && next.runId === location.runId) return;
     next = { ...next };
-    if (next.league !== location.league) {
+    if (!openMode && next.league !== location.league) {
       next = runLocation(next, allRun || savedAllRun()) || next;
     } else if (next.date !== location.date) {
       manualRun.current = allRun?.runId || location.runId || '';
@@ -311,8 +322,15 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     event.preventDefault();
     navigate({ ...location, league: id });
   }
-  function retry() { setRefresh(value => value + 1); }
-  const games = board?.games || [];
+  function retry() {
+    if (marketView && !openScope.busy && openScope.refresh) return openScope.refresh();
+    setRefresh(value => value + 1);
+  }
+  const readerGames = board?.games || [];
+  // Keep expired or unresolved quotes available in the Reader history. Only a
+  // fresh, joined fixture belongs in the open-market rankings and job list.
+  const games = marketView ? readerGames.filter(game => game.readerMarketFresh === true
+    && game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()) : readerGames;
   const readerDates = board?.readerDates || [];
   const analysisTargets = [...new Map(games.filter(game => game.league === location.league.toLowerCase()
     && game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()).map(game => [game.id, game])).values()];
@@ -320,12 +338,25 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     && allRun.runId === location.runId && settledLeague?.runId === location.runId
     && settledLeague.league === location.league && settledLeague.date === batchRow?.boardDate
     && (location.view === 'markets' || location.date === settledLeague.date);
-  const leagueBusy = batchSettledHere ? settledLeague.busy : otherBusy;
-  const canAnalyzeLeague = active && Boolean(board) && !busy && !error && !leagueBusy
-    && location.view !== 'standings' && analysisTargets.length > 0;
+  const leagueBusy = openMode ? Boolean(openScope.busy || otherBusy) : batchSettledHere ? settledLeague.busy : otherBusy;
+  const canAnalyzeLeague = active && !leagueBusy && (openMode ? typeof openScope.analyze === 'function'
+    : Boolean(board) && !busy && !error && location.view !== 'standings' && analysisTargets.length > 0);
+  function showMarkets() {
+    if (!marketView || location.runId) navigate({ league: location.league, view: 'markets' });
+  }
   function analyzeLeague() {
     if (!canAnalyzeLeague) return;
+    if (openMode) {
+      showMarkets();
+      return openScope.analyze();
+    }
     setLeagueBatchRequest({ id: ++batchSequence.current, scope: key });
+  }
+  function analyzeAll() {
+    if (!openMode) return onAnalyzeAll?.(location.date);
+    if (leagueBusy) return;
+    showMarkets();
+    return onAnalyzeAll?.();
   }
   const dateLabel = location.date || '讀取中';
   const displayCount = location.view === 'standings' ? '積分榜' : `${games.length} 場`;
@@ -333,7 +364,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
 
   const hasReminderBoard = Boolean(board && location.view !== 'standings');
   const boardVerified = hasReminderBoard && board.date === location.date && !error;
-  const batchStatus = allRun?.runId === location.runId && batchRow?.boardDate === location.date ? batchRow?.status : null;
+  const batchStatus = !openMode && allRun?.runId === location.runId && batchRow?.boardDate === location.date ? batchRow?.status : null;
   const batchPending = !batchSettledHere && ['preparing', 'queued', 'running', 'result_pending'].includes(batchStatus);
   const coverageComplete = board?.marketCoverage?.complete !== false;
   useEffect(() => {
@@ -352,12 +383,24 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       <div className="soccerViewNav" aria-label="足球資料檢視">{Object.entries(VIEW_NAMES).map(([view, name]) => <button key={view} type="button" className={location.view === view ? 'active' : ''} aria-pressed={location.view === view} disabled={!location.date} onClick={() => navigate({ ...location, view })}>{name}</button>)}</div>
       <div className="soccerBoardHeading"><p className="soccerAvailability">{location.view === 'markets' ? '已讀到盤口的未開賽場次一次顯示，跨日自動合併，依開賽時間排列。' : '日期與時間皆為台灣時間。'}</p><button type="button" className="secondary soccerRefresh" disabled={!location.date || busy} onClick={retry}>{busy ? '更新中…' : '重新整理'}</button></div>
       {location.view !== 'markets' && <div className="soccerDateControls"><button type="button" className="secondary" aria-label="前一天" disabled={!location.date} onClick={() => navigate({ ...location, date: shiftDate(location.date, -1), view: 'schedule' })}>前一天</button><label htmlFor={dateInputId}>台灣日期<input id={dateInputId} type="date" value={location.date} onChange={event => { if (validDate(event.target.value)) navigate({ ...location, date: event.target.value, view: 'schedule' }); }}/></label><button type="button" className="secondary" aria-label="後一天" disabled={!location.date} onClick={() => navigate({ ...location, date: shiftDate(location.date, 1), view: 'schedule' })}>後一天</button><button type="button" className="secondary" onClick={() => navigate({ ...location, date: taipeiDate(), view: 'schedule' })}>今天</button></div>}
-      {location.date&&<><div className="soccerAnalyzeActions"><button type="button" className="primary soccerLeagueAnalyzeButton" disabled={!canAnalyzeLeague} onClick={analyzeLeague}>{leagueBusy ? '分析工作進行中…' : `一鍵分析${location.league === 'EPL' ? '英超' : '歐冠'}`}</button>{embedded ? <button type="button" className="secondary allLeagueAnalyzeButton" disabled={otherBusy || !onAnalyzeAll} onClick={() => onAnalyzeAll?.(location.date)}>一鍵分析全部聯盟</button> : <a className="secondary allLeagueAnalyzeButton" href={`/?analyzeAll=1&date=${encodeURIComponent(location.date)}`}>一鍵分析全部聯盟</a>}</div><p className="soccerAvailability">{location.view === 'standings' ? '切回全部盤口或賽程，即可分析本聯盟。' : busy ? '正在讀取本聯盟賽程…' : error ? '請先重新整理賽程，再分析本聯盟。' : analysisTargets.length ? `${location.view === 'markets' ? '全部已讀盤口（跨日）' : location.view === 'upcoming' ? '目前近期賽程' : `${location.date}（台灣時間）`}｜僅分析${league.name}未開賽 ${analysisTargets.length} 場` : '目前沒有可分析的未開賽賽事。'}</p></>}
+      {location.date && <>
+        <div className="soccerAnalyzeActions">
+          <button type="button" className="primary soccerLeagueAnalyzeButton" disabled={!canAnalyzeLeague} onClick={analyzeLeague}>{leagueBusy ? '分析工作進行中…' : `一鍵分析${location.league === 'EPL' ? '英超' : '歐冠'}`}</button>
+          {embedded ? <button type="button" className="secondary allLeagueAnalyzeButton" disabled={otherBusy || openScope?.busy || !onAnalyzeAll} onClick={analyzeAll}>一鍵分析全部聯盟</button>
+            : <a className="secondary allLeagueAnalyzeButton" href="/?analyzeAll=1">一鍵分析全部聯盟</a>}
+        </div>
+        {openMode ? <p className="soccerAvailability" role="status">
+          {openScope.loading ? '正在尋找已開盤口…' : '一鍵分析會重新尋找所有日期的未開賽盤口。'}
+          {marketView && board && !busy && !error && ` 目前${league.name}有 ${games.length} 場已核對的新盤。`}
+          {marketView && readerGames.length > games.length && ` 另有 ${readerGames.length - games.length} 場待更新或待核對，請見原盤明細。`}
+        </p> : <p className="soccerAvailability">{location.view === 'standings' ? '切回全部盤口或賽程，即可分析本聯盟。' : busy ? '正在讀取本聯盟賽程…' : error ? '請先重新整理賽程，再分析本聯盟。' : analysisTargets.length ? `${location.view === 'markets' ? '全部已讀盤口（跨日）' : location.view === 'upcoming' ? '目前近期賽程' : `${location.date}（台灣時間）`}｜僅分析${league.name}未開賽 ${analysisTargets.length} 場` : '目前沒有可分析的未開賽賽事。'}</p>}
+        {openScope?.error && <p className="soccerAnalysisWarning" role="alert">{openScope.error}</p>}
+      </>}
       <p className="soccerAvailability">依現有資料預測・完整模型誤差尚未驗證</p>
       <details className="soccerDetails soccerUsageDetails"><summary>分析說明與模型驗證狀態</summary><p className="soccerAvailability">依現有資料預測；缺項已標示。有效原盤可計算預測 S 與模型情境 R，沿用既定派彩、退水及評分公式；完整模型誤差尚未驗證。未同步原盤時，可先分析賽事，再使用手動盤口試算。<Link prefetch={false} href="/soccer/specification">分析規格 2.2</Link></p>{board && <SoccerSystemReadiness value={board.scoringSystemReadiness} league={location.league.toLowerCase()}/>}</details>
     </section>
     {active && <>
-      <SoccerReaderBoards league={location.league} date={location.date} games={games} view={location.view} readerDates={readerDates}/>
+      <SoccerReaderBoards league={location.league} date={location.date} games={readerGames} openRevision={openRevision} view={location.view} readerDates={readerDates}/>
       <details className="panel soccerDetails soccerSourceDetails" onToggle={event => {
         if (event.target === event.currentTarget && event.currentTarget.open) setHistoryRequested(true);
       }}>
@@ -377,7 +420,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       {board?.cohortPersistence?.persisted===false&&<p className="soccerAnalysisWarning" role="status">賽程紀錄暫未保存，統計範圍尚未確認。</p>}
       {busy && !board && <div className="panel soccerLoading" role="status">正在取得{league.name}資料…</div>}
       {board && location.view === 'standings' && <><p className="soccerAvailability">目前賽季積分，不回推所選日期。</p><Standings board={board}/></>}
-      {board && location.view !== 'standings' && <SoccerAnalysisProvider key={`${key}:${location.runId || ''}`} reminderOnly={!active} reminderReady={boardVerified && batchStatus !== 'failed'} batchPending={batchPending} coverageComplete={coverageComplete} games={games} runId={location.runId||''} runDate={allRun?.runId===location.runId?batchRow?.boardDate:undefined} league={location.league.toLowerCase()} date={location.date} batchScope={key} batchRequest={leagueBatchRequest} onHighScoreStatusChange={onHighScoreStatusChange} onBusyChange={onBusyChange} onLeagueSettled={setSettledLeague} externalBusy={leagueBusy}>{active && <><div className="soccerGames">{games.map(game => <MatchCard key={game.id} game={game} showDate={location.view === 'upcoming' || location.view === 'markets'}/>)}</div>{!games.length&&<section className="emptyBoard soccerEmpty"><h2>{location.view === 'markets' ? '目前尚無已配對的未開賽盤口' : location.view === 'upcoming' ? '來源未列出近期賽事' : '來源未列出當日賽事'}</h2><p>{location.view === 'markets' ? '收到新盤口後會自動更新；尚未配對的原盤可在上方原盤明細查閱。' : location.view === 'upcoming' ? '來源在目前查詢範圍沒有列出賽事，完整賽程仍未確認。' : `本次來源未列出 ${dateLabel}（台灣時間）的${league.name}賽事，完整賽程仍未確認。`}</p>{location.view === 'markets' && <a className="secondary" href={`/market-line-history?rawLeague=${location.league}&boardDate=${location.date}`}>查看{league.name}已保存的歷史盤口</a>}{location.view === 'schedule' && <button type="button" className="primary" onClick={() => navigate({ ...location, view: 'upcoming' })}>查看近期賽程</button>}</section>}</>}</SoccerAnalysisProvider>}
+      {board && location.view !== 'standings' && <SoccerAnalysisProvider key={`${key}:${location.runId || ''}`} openMode={openMode} openRevision={openRevision} reminderOnly={!active} reminderReady={boardVerified && batchStatus !== 'failed'} batchPending={batchPending} coverageComplete={coverageComplete} games={games} runId={openMode ? '' : location.runId||''} runDate={!openMode && allRun?.runId===location.runId?batchRow?.boardDate:undefined} league={location.league.toLowerCase()} date={location.date} batchScope={key} batchRequest={leagueBatchRequest} onHighScoreStatusChange={onHighScoreStatusChange} onBusyChange={onBusyChange} onLeagueSettled={setSettledLeague} externalBusy={leagueBusy}>{active && <><div className="soccerGames">{games.map(game => <MatchCard key={game.id} game={game} showDate={location.view === 'upcoming' || location.view === 'markets'}/>)}</div>{!games.length&&<section className="emptyBoard soccerEmpty"><h2>{location.view === 'markets' ? '目前尚無已配對的未開賽盤口' : location.view === 'upcoming' ? '來源未列出近期賽事' : '來源未列出當日賽事'}</h2><p>{location.view === 'markets' ? '收到新盤口後會自動更新；尚未配對的原盤可在上方原盤明細查閱。' : location.view === 'upcoming' ? '來源在目前查詢範圍沒有列出賽事，完整賽程仍未確認。' : `本次來源未列出 ${dateLabel}（台灣時間）的${league.name}賽事，完整賽程仍未確認。`}</p>{location.view === 'markets' && <a className="secondary" href={`/market-line-history?rawLeague=${location.league}&boardDate=${location.date}`}>查看{league.name}已保存的歷史盤口</a>}{location.view === 'schedule' && <button type="button" className="primary" onClick={() => navigate({ ...location, view: 'upcoming' })}>查看近期賽程</button>}</section>}</>}</SoccerAnalysisProvider>}
     </section>
   </WorkspaceElement>;
 }

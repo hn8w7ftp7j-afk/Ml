@@ -205,7 +205,7 @@ export function SoccerRunHistory({runs=[]}){
   const messages={SOCCER_SOURCE_UNAVAILABLE:'資料來源暫時無法讀取',SOCCER_SOURCE_TIMEOUT:'資料來源讀取逾時',SOCCER_SCHEDULE_UNAVAILABLE:'賽程資料暫時無法核對',SOCCER_GAME_NOT_FOUND:'無法核對同場賽事',NOT_A_PREMATCH_SNAPSHOT:'並非賽前資料，不補算賽前機率'};
   return runs.length?<div className="soccerRunHistory"><h4>最近分析嘗試</h4>{runs.map(run=><div className="soccerSavedVersion" key={run.analysisRunId}><p>{clock(run.startedAt)}｜分析：{analysisLabels[run.analysisStatus]||'狀態待確認'}｜篩選：{run.analysisStatus==='COMPLETED'&&run.selectionResult==='RESEARCH_SHADOW'?'研究中':'尚無結果'}</p>{run.qaFlag&&<p className="soccerAvailability">{qaLabels[run.qaFlag]||'檢核狀態待確認'}</p>}{run.reasons?.length>0&&<p className="soccerAvailability">{[...new Set(run.reasons.map(code=>reasons[code]||messages[code]||(/[\u3400-\u9fff]/.test(code)?code:'來源或資料條件仍待核對')))].join('；')}</p>}</div>)}</div>:null;
 }
-export function SoccerAnalysisProvider({games,children,league=games[0]?.league,date=games[0]?.date||'',runId='',runDate='',onHighScoreStatusChange,onBusyChange,onLeagueSettled,externalBusy=false,batchRequest=null,batchScope='',coverageComplete=true,reminderOnly=false,reminderReady=true,batchPending=false}){
+export function SoccerAnalysisProvider({games,children,openMode=false,openRevision,league=games[0]?.league,date=games[0]?.date||'',runId='',runDate='',onHighScoreStatusChange,onBusyChange,onLeagueSettled,externalBusy=false,batchRequest=null,batchScope='',coverageComplete=true,reminderOnly=false,reminderReady=true,batchPending=false}){
   const [states,setStates]=useState({}),[batch,setBatch]=useState(false),[,setClockTick]=useState(0);
   const queue=useRef([]),active=useRef(0),pending=useRef(new Map()),controllers=useRef(new Set()),alive=useRef(true);
   const batchFlight=useRef(false),seenBatchRequests=useRef(new Set()),currentBatchScope=useRef(batchScope);currentBatchScope.current=batchScope;
@@ -387,6 +387,9 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
       }}
     }
     function discover(){
+      // Open-market jobs span independent days and are tracked by the parent.
+      // A stored single-day run must not override their new saved heads.
+      if(openMode)return null;
       let saved=null;try{if(typeof window!=='undefined')saved=JSON.parse(window.localStorage.getItem(SOCCER_ALL_LEAGUE_STORAGE)||'null');}catch{}
       return findSoccerBackgroundJob(gamesRef.current,runId,saved,date,runDate);
     }
@@ -457,7 +460,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
     if(typeof window!=='undefined'){window.addEventListener('focus',onFocus);window.addEventListener('storage',onStorage);}
     if(typeof document!=='undefined')document.addEventListener('visibilitychange',onVisible);
     return()=>{stopped=true;refreshSaved.current=null;refreshSavedGames.current=null;clearTimeout(historyTimer);clearTimeout(pollTimer);for(const controller of reads)controller.abort();if(typeof window!=='undefined'){window.removeEventListener('focus',onFocus);window.removeEventListener('storage',onStorage);}if(typeof document!=='undefined')document.removeEventListener('visibilitychange',onVisible);};
-  },[recoveryScope,runId,runDate,date]);
+  },[recoveryScope,runId,runDate,date,openMode,openRevision]);
   useEffect(()=>{
     let polling=false,cancelled=false,recheckNeeded=false;const mountedAt=Date.now(),lastAttempts=new Map(),fastWindows=new Map(),statusReads=new Set(),forcedIds=new Set();
     const refreshClockBoundary=()=>{if(Object.entries(latestStates.current).some(([id,state])=>soccerResearchIsCurrent(state)!==Boolean(displayedCurrent.current[id]))||gamesRef.current.some(game=>soccerAnalysisPresentation(latestStates.current[game.id],Date.now(),game).analysisStatus!==displayedLifecycle.current[game.id]))setClockTick(value=>value+1);};
@@ -606,11 +609,11 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
     try{await Promise.all(targets.map(game=>run(game,true)));}finally{batchFlight.current=false;if(alive.current)setBatch(false);}
   }
   useEffect(()=>{
-    if(!Number.isSafeInteger(batchRequest?.id)||batchRequest.id<=0||seenBatchRequests.current.has(batchRequest.id))return;
+    if(openMode||!Number.isSafeInteger(batchRequest?.id)||batchRequest.id<=0||seenBatchRequests.current.has(batchRequest.id))return;
     seenBatchRequests.current.add(batchRequest.id);
     if(!batchScope||batchRequest.scope!==batchScope||currentBatchScope.current!==batchScope)return;
     void runAll();
-  },[batchRequest?.id,batchRequest?.scope,batchScope]);
+  },[batchRequest?.id,batchRequest?.scope,batchScope,openMode]);
   const targets=batchTargets(),available=targets.length>0;
   const failedReads=targets.filter(game=>savedReadStatus(game,states[game.id])==='RECOVERY_FAILED');
   const readProgress={total:targets.length,loaded:targets.filter(game=>!savedReadStatus(game,states[game.id])).length,failed:failedReads.length};
@@ -639,7 +642,7 @@ export function SoccerAnalysisProvider({games,children,league=games[0]?.league,d
   const displayStates=Object.fromEntries(Object.entries(states).filter(([id,state])=>!scopes.has(id)||!savedScope(state)||savedScope(state)===scopes.get(id)));
   const workspaceStates=Object.fromEntries(Object.entries(displayStates).map(([id,state])=>[id,state.data?{...state,data:{...state.data,publishedCurrent:soccerResearchIsCurrent(state)}}:state]));
   const counts=soccerAnalysisCounts(games,workspaceStates);
-  return <Context.Provider value={{states:displayStates,run,externalBusy}}>{!reminderOnly&&<><div className="soccerAnalysisToolbar"><button type="button" className="primary soccerLeagueAnalyzeButton" disabled={busy||externalBusy||!available} onClick={runAll}>{busy?`${batchLeagueName}分析中…`:`一鍵分析${batchLeagueName}（${targets.length} 場）`}</button><button type="button" className="secondary" onClick={()=>refreshSaved.current?.()}>載入已保存分析</button><span>{available?`僅分析本頁${batchLeagueName}未開賽賽事，不包含其他聯盟。`:'目前沒有可分析的未開賽賽事。'}</span><span>依現有資料預測・缺項已標示</span><a href="/soccer/specification">分析規格 2.2</a></div>{background?.message&&<p className="soccerAvailability" role="status">{background.message}</p>}{background?.error&&<p className="soccerAnalysisWarning" role="alert">{background.error}；可按「載入已保存分析」重試。</p>}<div className="soccerAnalysisSummary" role="status" aria-live="polite"><strong>{readIncomplete?`已載回 ${readProgress.loaded}/${readProgress.total} 場`:`評分達標 ${counts.candidates} 場`}</strong>{readIncomplete&&counts.candidates>0&&<span>已載回資料有 {counts.candidates} 場評分達標</span>}<span>本頁範圍 {counts.total} 場</span>{counts.restoring>0&&<span>讀取已保存分析 {counts.restoring}</span>}{counts.recoveryFailed>0&&<span>已保存分析讀取失敗 {counts.recoveryFailed}</span>}<span>待分析／重核 {counts.waiting}</span><span>處理中 {counts.processing}</span><span>比分研究完成 {counts.completed}</span>{counts.historical>0&&<span>已開賽／歷史 {counts.historical}</span>}<span>資料不足 {counts.insufficient}</span><span>失敗 {counts.failed}</span><span>研究中 {counts.research}</span></div></>}<SoccerWorkspace reminderReady={reminderReady} coverageComplete={coverageComplete} reminderOnly={reminderOnly} games={games} states={workspaceStates} readProgress={readProgress} onRetryReads={retryReads} run={run} league={league} date={date} analysisReady={!batchPending&&!batch&&background?.status!=='running'} onHighScoreStatusChange={onHighScoreStatusChange} externalBusy={externalBusy}>{children}</SoccerWorkspace></Context.Provider>;
+  return <Context.Provider value={{states:displayStates,run,externalBusy}}>{!reminderOnly&&<><div className="soccerAnalysisToolbar">{!openMode&&<button type="button" className="primary soccerLeagueAnalyzeButton" disabled={busy||externalBusy||!available} onClick={runAll}>{busy?`${batchLeagueName}分析中…`:`一鍵分析${batchLeagueName}（${targets.length} 場）`}</button>}<button type="button" className="secondary" onClick={()=>refreshSaved.current?.()}>載入已保存分析</button>{!openMode&&<span>{available?`僅分析本頁${batchLeagueName}未開賽賽事，不包含其他聯盟。`:'目前沒有可分析的未開賽賽事。'}</span>}<span>依現有資料預測・缺項已標示</span><a href="/soccer/specification">分析規格 2.2</a></div>{background?.message&&<p className="soccerAvailability" role="status">{background.message}</p>}{background?.error&&<p className="soccerAnalysisWarning" role="alert">{background.error}；可按「載入已保存分析」重試。</p>}<div className="soccerAnalysisSummary" role="status" aria-live="polite"><strong>{readIncomplete?`已載回 ${readProgress.loaded}/${readProgress.total} 場`:`評分達標 ${counts.candidates} 場`}</strong>{readIncomplete&&counts.candidates>0&&<span>已載回資料有 {counts.candidates} 場評分達標</span>}<span>本頁範圍 {counts.total} 場</span>{counts.restoring>0&&<span>讀取已保存分析 {counts.restoring}</span>}{counts.recoveryFailed>0&&<span>已保存分析讀取失敗 {counts.recoveryFailed}</span>}<span>待分析／重核 {counts.waiting}</span><span>處理中 {counts.processing}</span><span>比分研究完成 {counts.completed}</span>{counts.historical>0&&<span>已開賽／歷史 {counts.historical}</span>}<span>資料不足 {counts.insufficient}</span><span>失敗 {counts.failed}</span><span>研究中 {counts.research}</span></div></>}<SoccerWorkspace reminderReady={reminderReady} coverageComplete={coverageComplete} reminderOnly={reminderOnly} games={games} states={workspaceStates} readProgress={readProgress} onRetryReads={retryReads} run={run} league={league} date={date} analysisReady={!batchPending&&!batch&&background?.status!=='running'} onHighScoreStatusChange={onHighScoreStatusChange} externalBusy={externalBusy}>{children}</SoccerWorkspace></Context.Provider>;
 }
 const emptyHistory={entries:[],runs:[],loading:false,error:'',loaded:false};
 const waitingHistoryReads=[];

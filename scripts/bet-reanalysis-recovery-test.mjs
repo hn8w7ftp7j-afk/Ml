@@ -216,7 +216,7 @@ assert.doesNotMatch(evaluateBetAction({ item: reanalysed, row: newRow, now, clou
 const scopeStart = page.indexOf('  const recordedScopeBets = useMemo(');
 const scopeEnd = page.indexOf('\n\n  function getBetState(', scopeStart);
 assert.ok(scopeStart > 0 && scopeEnd > scopeStart);
-const scopeContext = vm.createContext({ date, visibleBets: [savedBet,
+const scopeContext = vm.createContext({ date, activeBoard:[{scopeDate:date,game:{gamePk:savedBet.gamePk}}], visibleBets: [savedBet,
   { ...savedBet, id: 'cancelled', status: 'CANCELLED' },
   { ...savedBet, id: 'other-day', date: '2026-10-01' }], useMemo: fn => fn(), Date });
 vm.runInContext(page.slice(scopeStart, scopeEnd) + '\nglobalThis.scope = recordedScopeBets;', scopeContext);

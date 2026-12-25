@@ -519,7 +519,7 @@ clock = initialNow;
 let boardRows = [initialRow], readCount = 0, refresh, disposed = false, heldResponse;
 const boardScope = {
   sameNbaAnalysisGame, nbaAnalysisMatchesGame,
-  trackBoard: true, busy: true, operation: { current: false }, requestRevision: { current: 0 },
+  trackBoard: true, busy: true, operation: { current: false }, openScopeRef: { current: null }, requestRevision: { current: 0 },
   dateRef: { current: boardDate }, explicitDate: { current: false }, jobRef: { current: { status: 'completed' } },
   setLoading: () => {}, setError: message => assert.equal(message, ''), setReaderStatus: () => {}, setReadOnlyBoard: () => {}, setReaderCoverage: () => {},
   setDate: () => { throw Error('Read-only quote refresh must not change this board date'); }, onDateChange: () => {},
@@ -644,3 +644,29 @@ console.log('NBA busy quote refresh PASS: delayed all-league completion, advanci
   dispose(); assert.equal(events.size, 0);
   console.log('NBA foreground refresh PASS: 120.5 vs 120平, delayed responses, failures, recovery, focus, bfcache and online');
 }
+
+// On a combined board, a second-day click must use the corresponding daily
+// journal even while the archive is showing another date.
+const primary = mount({date, active:true}), otherDate = '2026-10-20', other = mount({date:otherDate, active:true});
+for (const daily of [primary, other]) {
+  await daily.flush();
+  await daily.respond(daily.requests.shift(), {ok:true, records:[]});
+}
+const secondEntry = { ...entry, game:{ ...game, taipeiDate:otherDate } };
+const byDate = new Map([[date, primary.ledger()], [otherDate, other.ledger()]]);
+primary.ledger().byDate = byDate;
+assert.match(primary.actionText({entry:{...entry, game:{...game, taipeiDate:'2026-10-21'}}}), /帳本同步中/);
+const multiSaving = primary.button({entry:secondEntry}).props.onClick();
+await other.flush();
+assert.equal(primary.requests.length, 0);
+const write = other.requests.shift();
+assert.equal(JSON.parse(write.options.body).date, otherDate);
+const secondReceipt = {...record,date:otherDate};
+await other.respond(write, {ok:true,record:secondReceipt,persistence:'durable_database'});
+await multiSaving;
+byDate.set(otherDate, other.ledger());
+assert.match(primary.actionText({entry:{...secondEntry,line:'119.5'}}), /原下注盤口.*115平/);
+assert.equal(primary.button({entry:secondEntry}).props.children, '取消下注');
+assert.equal(primary.button({entry:{...entry, game:{...game, taipeiDate:date}}}).props.children, '紀錄實際下注');
+primary.unmount(); other.unmount();
+console.log('PASS NBA cross-day record routing preserves the original ticket and blocks missing ledgers');
