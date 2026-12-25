@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { soccerSqlFixture } from './helpers/soccer-sql-fixture.mjs';
 import { soccerPredictionLiveFixture } from './helpers/soccer-prediction-live-fixture.mjs';
 import { normalizeSoccerPrematch } from '../lib/soccer/prematch.js';
@@ -34,8 +35,10 @@ try {
   raw.header.date = f.start;
   raw.header.competitions[0].date = f.start;
   raw.header.competitions[0].status = { type: { state: 'pre', completed: false, name: 'STATUS_SCHEDULED' } };
+  // Keep a past .123 timestamp for the PostgreSQL millisecond round-trip.
+  const pastObservation = () => Math.floor(Date.now() / 1000) * 1000 - 877;
   function currentEvidence() {
-    const now = Math.floor(Date.now() / 1000) * 1000 - 877; // Actual past observation ending .123, retained by PostgreSQL Date values.
+    const now = pastObservation();
     return normalizeSoccerPrematch(raw, f.game, {
       provider: 'ESPN', url: `https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/summary?event=${f.game.sourceId}`,
       requestedAt: new Date(now).toISOString(), fetchedAt: new Date(now).toISOString(),
@@ -72,9 +75,13 @@ try {
   const releaseQueue = () => query("UPDATE sports_soccer_reader_analysis_queue_v1 SET retry_at=clock_timestamp()-interval '1 second',lease_until=NULL WHERE league=$1 AND board_date=$2::date", [f.league, f.date]);
   const releaseRefresh = () => query(`UPDATE sports_soccer_reader_current_refresh_v1 SET retry_at=clock_timestamp()-interval '1 second',lease_until=clock_timestamp()-interval '1 second' WHERE ${headWhere}`, scopeValues);
   let lastObservationAt = f.now;
-  async function heartbeat() {
-    const now = Math.floor(Date.now() / 1000) * 1000 - 877;
-    assert.ok(now > lastObservationAt, 'test work must produce a genuinely later observation without future timestamps');
+  async function heartbeat(after = lastObservationAt) {
+    // Fast runners can otherwise place both provider reads in the same
+    // one-second bucket. Wait for a real clock tick before the next heartbeat.
+    const previous = Math.max(lastObservationAt, after);
+    if (pastObservation() <= previous) await delay(1001 - Date.now() % 1000);
+    const now = pastObservation();
+    assert.ok(now > previous && now <= Date.now(), 'a heartbeat needs a genuinely later observation without future timestamps');
     const payload = structuredClone(f.readerPayload);
     payload.observedAt = new Date(now).toISOString();
     payload.pageActivityAt = payload.observedAt;
@@ -111,7 +118,7 @@ try {
   const firstGeneration = (await readHead()).quote_generation;
 
   // A new receipt is not a new price and does not cause unnecessary analysis.
-  await heartbeat();
+  await heartbeat(Date.parse(first.evidence.source.fetchedAt));
   assert.equal((await candidate()).identity, originalCapture[0].identity);
   assert.equal((await claimSoccerReaderCurrentRefresh(await candidate(), { query })).reason, 'REFRESH_NOT_DUE');
   await enqueue();
