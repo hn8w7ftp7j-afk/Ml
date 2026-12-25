@@ -320,19 +320,22 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
   // Quote reads stay live while model jobs run, so earlier league results do not
   // lose their current-price badge while another league is still analysing.
   useEffect(() => { if (!trackBoard) return; const timer = setInterval(() => { if (!operation.current) void load(dateRef.current); }, 30000); return () => clearInterval(timer); }, [trackBoard]);
+  const staleDays = openDates ? (readerCoverage?.staleDays || []).filter(row => openDates.includes(row.date)) : [];
+  const diagnosticDay = staleDays[0]?.date || date;
+  const diagnosticObserved = staleDays[0]?.observedAt || rowsRef.current[0]?.observedAt;
   useEffect(() => {
-    if (!active || readerStatus !== 'stale') { setReaderFailure(null); return; }
+    if (!active || readerStatus !== 'stale' || !diagnosticObserved) { setReaderFailure(null); return; }
     setReaderFailure(null);
     let cancelled = false;
     const read = async () => {
       try {
-        const data = await api(`/api/nba/reader?date=${encodeURIComponent(date)}&diagnostic=1`, {}, 15000);
-        if (!cancelled) setReaderFailure(data.boardDate === date && data.observedAt === rowsRef.current[0]?.observedAt ? data.failure : null);
+        const data = await api(`/api/nba/reader?date=${encodeURIComponent(diagnosticDay)}&diagnostic=1`, {}, 15000);
+        if (!cancelled) setReaderFailure(data.boardDate === diagnosticDay && data.observedAt === diagnosticObserved ? data.failure : null);
       } catch { if (!cancelled) setReaderFailure(null); }
     };
     void read(); const timer = setInterval(read, 30000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [active, readerStatus, date]);
+  }, [active, readerStatus, diagnosticDay, diagnosticObserved]);
   useEffect(() => {
     // Mobile browsers pause timers and can restore an old page from the back/forward cache.
     // Coalesce focus + visibility events without suppressing a second real return.
@@ -490,6 +493,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
   const openStatus = !openScope ? null : openScope.analyzing || running ? 'running'
     : openScope.loading || (!rows.length && loading) ? 'loading'
     : openScope.error || !rows.length && (error || readerCoverage?.errors?.length) ? 'error'
+    : !rows.length && staleDays.length ? 'stale'
     : !rows.length ? 'empty'
     : !betReminder.analysisGameCount ? 'pending'
     : rows.length > betReminder.analysisGameCount || readerCoverage?.status === 'PARTIAL'
@@ -542,13 +546,18 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
         <p>缺資料不代表莊家未開盤。Reader 診斷與原始盤面會自動回傳。</p><a href="/reader-diagnostics">查看自動診斷</a>
       </div>}
       {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.80」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
-      {readerStatus === 'stale' && !readerUpdateRequired && <p className="noticeBox" role="status">最後收到 NBA 盤口 {localTime(rows[0]?.observedAt)}（台灣）。請在配對的裝置開啟 Tai888 美籃讓分＆大小盤，並在 Reader 按「立即同步一次」。</p>}
+      {staleDays.length > 0 && <div className="noticeBox" role="status">
+        {staleDays.map(day => <p key={day.date}>{day.date.slice(5).replace('-', '/')} 的盤口已過期｜最後讀盤 {localTime(day.observedAt)}（台灣）</p>)}
+        <p>這些場次暫不評分。請在讀盤電腦重新整理 Tai888 美籃讓分＆大小盤，按 Reader「立即同步一次」。</p>
+        <a href="/reader-diagnostics">查看同步診斷紀錄</a>
+      </div>}
+      {!openScope && readerStatus === 'stale' && !readerUpdateRequired && <p className="noticeBox" role="status">最後收到 NBA 盤口 {localTime(rows[0]?.observedAt)}（台灣）。請在配對的裝置開啟 Tai888 美籃讓分＆大小盤，並在 Reader 按「立即同步一次」。</p>}
       {readerStatus === 'stale' && readerFailure && <div className="errorBox" role="alert"><strong>最近 NBA 同步失敗｜{localTime(readerFailure.at)}</strong><p>{readerFailure.message}</p><p>這是已保存的同步紀錄；目前盤口仍未取得更新確認。</p><a href="/reader-diagnostics">查看同步診斷紀錄</a></div>}
       {progress && <div className="progressBox" role="status">{progress.summary}</div>}
       {view === 'ranking' && <NbaShadowRanking rows={rows} date={openDates || date} now={now} onAnalyze={analyze} busy={busy} readOnly={readOnlyBoard}/>}
       {view === 'ranking' && <NbaPointsComparison date={date} />}
       {(view === 'ranking' || view === 'records' ? [] : view === 'results' ? rows.filter(row => row.result || row.jobState) : rows).map(row => <NbaGameCard key={row.game.id} row={row} now={now} onAnalyze={analyze} busy={busy}/>)}
-      {!rows.length && <section className="emptyBoard"><div>🏀</div><h2>{openScope?.loading || loading ? '讀取 NBA 賽程與盤口中…' : error || openScope?.error ? 'NBA 賽程核對失敗，請更新盤口重試' : openScope ? '目前尚未讀到可核對的 NBA 賽前盤口' : '此日期沒有 NBA 賽事'}</h2></section>}
+      {!rows.length && <section className="emptyBoard"><div>🏀</div><h2>{openScope?.loading || loading ? '讀取 NBA 賽程與盤口中…' : error || openScope?.error ? 'NBA 賽程核對失敗，請更新盤口重試' : staleDays.length ? '等待 Reader 更新 NBA 盤口' : openScope ? '目前尚未讀到可核對的 NBA 賽前盤口' : '此日期沒有 NBA 賽事'}</h2></section>}
     </>}
     {view === 'records' && <><div className="nbaRecordDate"><label>紀錄日期（台灣）<input type="date" value={openScope ? historyDate || date : date} disabled={busy} onChange={event => openScope ? setHistoryDate(event.target.value) : changeDate(event.target.value)}/></label></div><NbaBetRecords/></>}
     {view === 'data' && <NbaDataWorkspace/>}

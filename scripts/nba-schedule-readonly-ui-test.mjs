@@ -172,6 +172,12 @@ assert.match(allDays, /10\/29\s+07:00/);
 assert.match(allDays, /10\/30\s+07:00/);
 assert.equal((allDays.match(/data-nba-game=/g) || []).length, 2);
 const tomorrowScope = { dates: [secondDate] };
+const expiredScope = renderMain(false, { openScope: { dates:[date] } }, null, {
+  1: [], 12:'stale', 14:{boardDate:date,staleDays:[{date, observedAt:'2026-10-28T18:30:00.000Z'}]},
+});
+assert.match(expiredScope, /盤口已過期｜最後讀盤.*02:30/);
+assert.match(expiredScope, /等待 Reader 更新 NBA 盤口/);
+assert.doesNotMatch(expiredScope, /data-test="record"|紀錄實際下注/);
 const onlyNextDay = renderMain(false, { openScope: tomorrowScope }, null, { 1: displayed, 7: displayed[1].game.sourceId });
 assert.equal((onlyNextDay.match(/data-nba-game=/g) || []).length, 1);
 assert.match(onlyNextDay, /<button class="primary giant">分析全部 NBA<\/button>/);

@@ -182,8 +182,17 @@ for (const invalid of [null, { ...byDay[today], readOnly: true }, { ...byDay[tod
   const partial = await loadNbaOpenBoards({ dates: twoDays, now: () => now,
     loadBoard: async day => { if (day === tomorrow) return byDay[tomorrow]; if (invalid) return invalid; throw Error('outage'); } });
   assert.deepEqual(partial.rows.map(r => r.game.taipeiDate), [tomorrow]);
-  assert.ok(partial.readerCoverage.errors.length);
+  if (invalid?.readerStatus === 'stale') {
+    assert.deepEqual(partial.readerCoverage.staleDays, [{date:today,observedAt:invalid.observedAt}]);
+    assert.equal(partial.readerStatus,'fresh');
+    assert.equal(partial.readerCoverage.status,'PARTIAL');
+  } else assert.ok(partial.readerCoverage.errors.length);
 }
+const staleOpen = await loadNbaOpenBoards({ dates: [today], now: () => now,
+  loadBoard: async day => ({ ...byDay[day], readerStatus:'stale', observedAt:stale.observedAt }) });
+assert.equal(staleOpen.readerStatus, 'stale');
+assert.deepEqual(staleOpen.rows, []);
+assert.deepEqual(staleOpen.readerCoverage.staleDays, [{ date:today, observedAt:stale.observedAt }]);
 const openCtx = vm.createContext({ ...base, setNow() {}, loadNbaOpenBoards: args => loadNbaOpenBoards({ ...args, now: () => now }),
   sameNbaAnalysisGame: (a, b) => a.id === b.id, openScopeRef: { current: { dates: twoDays } },
   dateRef: { current: today }, requestRevision: { current: 0 },
