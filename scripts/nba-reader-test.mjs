@@ -13,7 +13,7 @@ import { createReaderToken } from '../lib/reader-auth-v2.js';
 import { createSessionToken } from '../lib/security.js';
 
 register('./next-route-test-loader.mjs', import.meta.url);
-// Only this route fixture replaces the durable history transport. Keep the
+// Only this route fixture replaces the history/diagnostic transports. Keep the
 // real intake, authorization, board store and public-view code; never weaken
 // the Production helper for an in-memory test. History failure/ordering uses
 // the actual helper in market-line-history-ingest-test.mjs.
@@ -36,6 +36,11 @@ register('data:text/javascript,' + encodeURIComponent(`
     if (context.parentURL?.endsWith('/app/api/nba/reader/route.js')
       && specifier.endsWith('/lib/reader-history-receipt.js')) {
       return { url: ${JSON.stringify(historyFixtureModule)}, shortCircuit: true };
+    }
+    if (context.parentURL?.endsWith('/app/api/nba/reader/route.js')
+      && specifier.endsWith('/lib/reader-diagnostic-store.js')) {
+      return { url: 'data:text/javascript,' + encodeURIComponent('export async function latestNbaQuoteSourceDiagnostic() { return []; }'),
+        shortCircuit: true };
     }
     return nextResolve(specifier, context);
   }
@@ -342,6 +347,9 @@ try {
     const stale = await read();
     assert.equal(stale.status, 'stale'); assert.equal(stale.pageActivityAt, originalAt);
     assert.equal(stale.readerUpdateRequired, true);
+    const legacyDiagnostic = await (await GET(request(null, {}, `date=${laterBoardDate}&diagnostic=1`))).json();
+    assert.equal(legacyDiagnostic.observedAt, currentAt);
+    assert.equal(legacyDiagnostic.nbaSourceUpdatedAt, null, 'legacy activity cannot become a verified source time');
     const pageActivityAt = new Date(now - 30000).toISOString();
     const live = payload({ ...scan, readerVersion: '2.1.79', observedAt: new Date(now).toISOString(),
       pageActivityAt, nbaSourceUpdatedAt: pageActivityAt, nbaSourceUpdateKind: 'NBA_MARKET_CHANGE' });
@@ -354,6 +362,22 @@ try {
     assert.equal(downgrade.status, 426);
     assert.equal((await downgrade.json()).code, 'NBA_READER_UPDATE_REQUIRED');
     assert.deepEqual(await read(), newer);
+  });
+  await test('NBA diagnostic separates a recent scan from a three-minute-old source', async () => {
+    const date = new Date(now + 3 * 86_400_000).toISOString().slice(0, 10);
+    const observedAt = new Date(now - 35_000).toISOString(), source = new Date(now - 181_000).toISOString();
+    const current = payload({ readerVersion: '2.1.81', boardDate: date, games: [game({ boardDate: date })],
+      observedAt, pageActivityAt: source, nbaSourceUpdatedAt: source, nbaSourceUpdateKind: 'NBA_QUOTE_RENDER' });
+    const snapshot = normalizeNbaReaderPayload(current, { deviceId, now: Date.parse(observedAt) });
+    await storeNbaReaderSnapshot(snapshot);
+    assert.equal(nbaReaderPublicView(snapshot, { now: now - 1000 }).status, 'fresh');
+    assert.equal(nbaReaderPublicView(snapshot, { now }).status, 'stale');
+    const query = `date=${date}&diagnostic=1`;
+    assert.equal((await GET(request(null, { cookie: '' }, query))).status, 401);
+    const response = await GET(request(null, {}, query));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, league: 'NBA', boardDate: date, observedAt,
+      nbaSourceUpdatedAt: source, failure: null, executable: false });
   });
   console.log(`NBA Reader intake/store/API: ${checks} checks passed (synthetic history transport, not live DB/Production).`);
 } finally {

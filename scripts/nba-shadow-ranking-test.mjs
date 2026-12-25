@@ -225,6 +225,50 @@ assert.ok(qualifiedKeys.length > 0);
 const recordedEntry = all.entries.find(entry => entry.stableKey === qualifiedKeys[0]);
 const record = {date, id:'record-1', gameId:row.game.id, marketKey:recordedEntry.marketKey, side:recordedEntry.side,
   away:'客隊',home:'主隊',line:recordedEntry.line,water:recordedEntry.water,lineSide:recordedEntry.lineSide,status:'OPEN',stake:10000};
+{
+  // An unchanged scan can be recent while the actual source has expired.
+  const waiting = { ...linkedRow, observedAt: new Date(now + 165000).toISOString(),
+    canAnalyze: false, awaitingQuote: true };
+  const at = now + 180001;
+  const copy = cards => cards.filter(n => ['string', 'number'].includes(typeof n)).join('');
+  const keys = cards => cards.map(n => n?.props?.['data-nba-rank-key']).filter(Boolean);
+  for (const view of ['ranking','order']) {
+    uiView = view;
+    const expected = keys(render([linkedRow],now,[date]));
+    const cards = render([waiting],at,[date]);
+    assert.deepEqual(keys(cards), expected);
+    assert.ok(copy(cards).includes('1 場等待新盤。'));
+    assert.ok(copy(cards).includes(`1 場｜${expected.length} 個方向`));
+    assert.doesNotMatch(copy(cards),/0 場分析|即時分析|目前沒有符合門檻|尚無目前盤口|重新分析|分析盤口｜/);
+    const buttons = cards.filter(n => n?.type === 'BetRecordButton');
+    assert.equal(buttons.length, expected.length);
+    assert.ok(buttons.every(b => b.props.allowNew && b.props.entry.previousAnalysis && b.props.entry.awaitingQuote
+      && b.props.entry.analysisRevision === linkedRow.result.persistence.revision));
+    const stillFresh = {...make(401999002), observedAt:waiting.observedAt, pageActivityAt:waiting.observedAt};
+    const mixedCards = render([stillFresh,waiting],at,[date]);
+    assert.ok(copy(mixedCards).includes('即時分析 1 場'));
+    assert.ok(copy(mixedCards).includes('1 場等待新盤。'));
+    assert.equal(mixedCards.filter(n => n === '重新分析').length, keys(render([stillFresh],at,[date])).length);
+    // A pending arrival cannot be promoted by stale local flags or a future scan.
+    assert.deepEqual(keys(render([{...linkedRow,awaitingQuote:true}],now,[date])),expected);
+    assert.ok(!copy(render([{...linkedRow,awaitingQuote:true}],now,[date])).includes('分析盤口｜'));
+    assert.equal(keys(render([waiting],Date.parse(waiting.game.startTime),[date])).length,0);
+    const noAnalysis = {...waiting, result:null};
+    uiLedger.attempts = new Map([['pending',record]]);
+    const pending = render([noAnalysis],at,[date]);
+    assert.ok(pending.includes('待確認方向'));
+    assert.doesNotMatch(copy(pending),/目前沒有符合門檻|尚無目前盤口/);
+    uiLedger.records = [record];
+    const stored = render([noAnalysis],at,[date]);
+    assert.ok(stored.includes('已下注方向') && !stored.includes('待確認方向'));
+    assert.equal(stored.filter(n => n?.type === 'BetRecordButton').length,1);
+    uiLedger.records = [];
+    delete uiLedger.attempts;
+    const recovered=render([linkedRow],now,[date]);
+    assert.deepEqual(keys(recovered),expected);
+    assert.doesNotMatch(copy(recovered),/等待新盤|上次分析｜歷史盤口/);
+  }
+}
 for (const records of [[], [record], [{...record,status:'CANCELLED'}], [record]]) {
   uiLedger.records = records;
   for (const at of [now, now + 180001]) {

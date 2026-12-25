@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import React from 'react';
 import { validDate } from '../lib/nba/identity.js';
-import { nbaOpenRow } from '../lib/nba/analysis-ui-policy.js';
+import { nbaDisplayRows, nbaOpenRow } from '../lib/nba/analysis-ui-policy.js';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
 import { NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaCupFinalLabel } from '../lib/nba/labels.js';
@@ -39,7 +39,7 @@ const result = { ...analyzeNbaOpening(game, quote), league: 'NBA', gameId: game.
 const row = { game, quote, canAnalyze: true, observedAt: at, pageActivityAt: at, result, jobState: 'ready' };
 const original = JSON.stringify(result);
 let stateOverrides = {}, stateIndex = 0;
-const scope = { React, validDate, nbaOpenRow, nbaRowCanWaitForReader, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
+const scope = { React, validDate, nbaDisplayRows, nbaOpenRow, nbaRowCanWaitForReader, NBA_TEAM_LABELS, nbaGameCompetitionLabel, nbaResultQuoteCurrent, nbaMarketDisplayState, nbaMarketScore, nbaMissingScoreReason, validNbaJob,
   taipeiDate: () => date, dynamic: () => () => null,
   useState: initial => { const index = stateIndex++; return [Object.hasOwn(stateOverrides, index)
     ? stateOverrides[index] : typeof initial === 'function' ? initial() : initial, () => {}]; },
@@ -187,16 +187,17 @@ const staleObserved = '2026-10-28T20:38:00.000Z';
 const failure = { at: '2026-10-28T21:02:00.000Z', code: 'stale-nba-source-update', message: 'NBA 原盤已超過 3 分鐘沒有確認更新。在 Tai888 美籃標準盤開啟 Reader，按「修復讀取」。' };
 const staleState = { 1: [], 6: 'NBA 已處理 10/10 場', 9: { summary: 'NBA 已處理 10/10 場' }, 12: 'stale',
   14: { boardDate: date, staleDays: [{ date, observedAt: staleObserved }] },
-  15: { boardDate: date, observedAt: staleObserved, failure } };
+  15: { boardDate: date, observedAt: staleObserved, nbaSourceUpdatedAt: '2026-10-28T20:35:00.000Z', failure } };
 const staleProps = { openScope: { dates:[date] }, allRun: previousRun };
 const staleFailure = renderMain(false, staleProps, oldReceipt, staleState);
 assert.doesNotMatch(staleFailure, /previous-batch|NBA 已處理|立即同步一次|data-test="record"/);
 assert.match(staleFailure, /role="alert" aria-label="NBA 盤口已過期".*最後讀盤.*04:38.*最近 NBA 同步失敗.*05:02.*修復讀取/);
 assert.equal((staleFailure.match(/href="\/reader-diagnostics"/g) || []).length, 1);
 assert.equal((staleFailure.match(/按「修復讀取」/g) || []).length, 1);
+assert.match(staleFailure, /最後讀盤.*04:38.*原盤最後更新.*04:35.*3 分鐘有效期/);
 for (const mismatch of [{ boardDate: secondDate }, { observedAt: at }]) {
   const changed = renderMain(false, staleProps, oldReceipt, { ...staleState, 15: { ...staleState[15], ...mismatch } });
-  assert.doesNotMatch(changed, /最近 NBA 同步失敗|超過 3 分鐘/);
+  assert.doesNotMatch(changed, /最近 NBA 同步失敗|超過 3 分鐘|原盤最後更新/);
   assert.match(changed, /最後讀盤.*04:38/);
 }
 const liveRun = renderMain(false, { ...staleProps, allRun: { ...previousRun, state:'running' } }, oldReceipt, staleState);
