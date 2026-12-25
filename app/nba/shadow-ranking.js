@@ -41,7 +41,7 @@ function readerMarketText(row, entry, now) {
     || board.boardDate !== row.result.date || board.home?.id !== game.home?.id || board.away?.id !== game.away?.id)
     return '目前 Reader｜本場盤口尚未核對';
   const fresh = at => Date.parse(at) <= now && now - Date.parse(at) < 180000;
-  if (!fresh(row.observedAt) || !fresh(row.pageActivityAt)) return '目前 Reader｜盤口待更新';
+  if (row.awaitingQuote || !fresh(row.observedAt) || !fresh(row.pageActivityAt)) return '目前 Reader｜盤口待更新';
   if (board.marketStatus === 'locked' && board.availabilityEvidence === 'EXPLICIT_SOURCE_LOCK') return '目前 Reader｜來源已鎖盤';
   const quote = board[entry.marketKey];
   if (!quote) return '目前 Reader｜尚未讀到此市場盤口';
@@ -58,12 +58,19 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
   const [view, setView] = useState('ranking');
   const [filter, setFilter] = useState('all');
   const ledger = useNbaBetLedger();
-  const displayRows = readOnly ? rows.map(row => ({ ...row, readOnly: true })) : rows;
-  const ranking = buildNbaShadowRanking(displayRows, date, now, filter);
+  // Keep the game and original analysis in the ledger and history while
+  // polling. A saved price must never re-enter the live ranking on its own.
+  const displayRows = rows.map(row => readOnly ? { ...row, readOnly: true }
+    : row.awaitingQuote ? { ...row, canAnalyze: false } : row);
+  const liveRows = displayRows.filter(row => !row.awaitingQuote);
+  const waitingGames = displayRows.length - liveRows.length;
+  const ranking = buildNbaShadowRanking(liveRows, date, now, filter);
   const previous = buildNbaPreviousRanking(displayRows, date, now, filter);
   const hasOpening = rows.some(row => isNbaOpeningModelVersion(row.result?.modelVersion));
   const groups = buildNbaShadowOrder(ranking.entries);
   const previousGroups = buildNbaShadowOrder(previous.entries);
+  const previousDirections = view === 'order' ? previousGroups.reduce((count, group) => count + group.entries.length, 0) : previous.entries.length;
+  const previousGames = view === 'order' ? previousGroups.length : previous.gameCount;
   const visibleDirections = view === 'order' ? groups.reduce((count, group) => count + group.entries.length, 0) : ranking.entries.length;
   const scoredDirections = ranking.entries.filter(entry => entry.score != null).length;
   const unverified = row => row.readOnly === true || row.scheduleVerified === false;
@@ -106,7 +113,10 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
           {history && <a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a>}
         </details>
         {locked && <NbaBetRecordButton readOnly entry={entry}/>}
-      </div>{!locked && <div className="rankActionStack"><NbaBetRecordButton allowNew={!entry.previousAnalysis || entry.canRecordPrevious} entry={{ ...entry, away: name(entry.game.away), home: name(entry.game.home) }}/><button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button></div>}
+      </div>{!locked && <div className="rankActionStack">
+        <NbaBetRecordButton allowNew={!entry.previousAnalysis || entry.canRecordPrevious} entry={{ ...entry, awaitingQuote: row.awaitingQuote === true, away: name(entry.game.away), home: name(entry.game.home) }}/>
+        {!row.awaitingQuote && <button className="mini secondary" disabled={busy} onClick={() => onAnalyze(entry.game.sourceId)}>重新分析</button>}
+      </div>}
     </div>;
   };
   return <section className="panel nbaShadowRanking" aria-label="NBA 影子排名">
@@ -118,7 +128,8 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     <div className="rankingViewTabs" aria-label="NBA 排名盤口篩選">
       {[['all', '全部方向'], ...NBA_RANK_MARKETS].map(([key, label]) => <button key={key} className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
     </div>
-    <p className="rankingMeta">{Array.isArray(date) ? '全部開盤' : date}｜{ranking.currentGames} 場分析｜{visibleDirections} 個方向｜{view === 'order' ? '依開賽時間｜非推薦' : scoredDirections === visibleDirections ? '依 S 分數由高到低' : `${scoredDirections} 個已評分｜未評分方向不列名次`}</p>
+    {(!waitingGames || liveRows.length > 0) && <p className="rankingMeta">{Array.isArray(date) ? '全部開盤' : date}｜{waitingGames ? `即時分析 ${ranking.currentGames} 場` : `${ranking.currentGames} 場分析`}｜{visibleDirections} 個方向｜{view === 'order' ? '依開賽時間｜非推薦' : scoredDirections === visibleDirections ? '依 S 分數由高到低' : `${scoredDirections} 個已評分｜未評分方向不列名次`}</p>}
+    {waitingGames > 0 && <p className="rankingMeta" role="status">{waitingGames} 場等待新盤。{previousDirections > 0 ? '上次分析與原下注紀錄保留在下方。' : '新盤確認後再更新排名。'}</p>}
     {!hasReadOnlyRows && ranking.outdatedGames > 0 && <p className="muted">{ranking.outdatedGames} 場分析已失效，請更新盤口並重新分析。</p>}
     {ranking.pendingGames > 0 && <p className="muted">{ranking.pendingGames} 場待分析。</p>}
     {ledger.status === 'ready' && <button type="button" className="mini secondary" onClick={() => ledger.load()}
@@ -134,9 +145,9 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
       <div className="betOrderGameHead"><div><span>第 {index + 1} 場</span><strong>{name(group.entries[0].game.away)}（客）@ {name(group.entries[0].game.home)}（主）</strong></div><time>{time(group.gameDate)}（台灣）</time></div>
       {group.entries.map(renderEntry)}
     </div>)}
-    {(view === 'order' ? previousGroups.length : previous.entries.length) > 0 && <section aria-label="NBA 上次分析排名">
+    {previousDirections > 0 && <section aria-label="NBA 上次分析排名">
       <h3>{hasReadOnlyRows ? '已保存分析｜賽程待核對' : '上次分析｜歷史盤口'}</h3>
-      <p className="muted">{previous.gameCount} 場保留上次分析。分數、W／R 和估計勝率均按上次盤口與水位計算。投注狀態依已儲存紀錄顯示。</p>
+      <p className="muted">{previousGames} 場｜{previousDirections} 個方向。分數、W／R 和估計勝率均按上次盤口與水位計算。{hasReadOnlyRows ? '投注狀態依已儲存紀錄顯示。' : '已完成下注且盤口與水位相符時，才按上次分析登記。'}</p>
       {view === 'ranking' ? previous.entries.map(renderEntry) : previousGroups.map((group, index) => <div className="betOrderGame" key={group.key}>
         <div className="betOrderGameHead"><div><span>上次分析第 {index + 1} 場</span><strong>{name(group.entries[0].game.away)}（客）@ {name(group.entries[0].game.home)}（主）</strong></div><time>{time(group.gameDate)}（台灣）</time></div>
         {group.entries.map(renderEntry)}
@@ -150,9 +161,9 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         <NbaBetRecordButton entry={entry} allowNew={false} readOnly={unverified(row)}/>
       </div>;
     })}</section>}
-    {view === 'order' && !groups.length && !previousGroups.length && !savedOnly.length && <div className="emptySmall">目前沒有符合門檻的方向。</div>}
+    {view === 'order' && !waitingGames && !groups.length && !previousGroups.length && !savedOnly.length && !pendingOnly.length && <div className="emptySmall">目前沒有符合門檻的方向。</div>}
     {view === 'order' && <details className="rankingDetails"><summary>順序說明</summary><p>依開賽時間排列；同場依全場讓分、全場大小、上半讓分、上半大小排序，同市場按分數排序。場次編號與方向序號分開顯示。</p></details>}
-    {!ranking.entries.length && !previous.entries.length && !savedOnly.length && <div className="emptySmall">{filter === 'all' ? '尚無目前盤口的分析結果。' : '此盤口尚無有效分析結果。'}</div>}
+    {view === 'ranking' && !waitingGames && !ranking.entries.length && !previous.entries.length && !savedOnly.length && !pendingOnly.length && <div className="emptySmall">{filter === 'all' ? '尚無目前盤口的分析結果。' : '此盤口尚無有效分析結果。'}</div>}
     <details className="rankingDetails"><summary>排序說明</summary>{hasOpening && <p>開季跨季模型的 R 為至少兩個較早例行賽球季的壓力淨額與 W 的最小值；此模型候選門檻為 S ≥ 7.2。既有模型保留各自的原有規則。</p>}<p>全部方向保留大小分與讓分雙邊，包括淨額為負的方向；候選順序僅列通過各模型分數門檻且 W、R 均大於 0 的方向。沿用固定 S 公式，全部方向按 S、W、R 排序。W 是目前模型淨額；R 為各模型的歷史壓力淨額與 W 的最小值，樣本期間與最低樣本數詳見各場分析明細。R 不是統計信賴下限，NBA 評分仍屬影子估計。</p><p>勝率與淨額是模型估計，尚未證實實際下注獲利；每 100 元淨額含 1.5% 退水。</p></details>
   </section>;
 }

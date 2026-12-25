@@ -35,8 +35,11 @@ export async function GET(request) {
     if (diagnostic) {
       const reports = board.status === 'stale' && snapshot?.deviceId
         ? await latestNbaQuoteSourceDiagnostic(snapshot.deviceId, snapshot.observedAt) : [];
+      // A recent scan may contain old prices. The verified public view only
+      // exposes a source clock for a confirmed NBA load, change or render.
       return respond(request, { ok: true, boardDate: date, observedAt: board.observedAt,
-        failure: nbaReaderSyncFailure(reports, { observedAt: board.observedAt, sourceDeviceId: snapshot?.deviceId }) });
+        nbaSourceUpdatedAt: board.nbaSourceUpdatedAt ?? null,
+        failure: nbaReaderSyncFailure(reports, { boardDate: date, observedAt: board.observedAt, sourceDeviceId: snapshot?.deviceId }) });
     }
     return respond(request, { ok: true, ...board });
   } catch (error) {

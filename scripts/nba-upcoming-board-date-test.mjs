@@ -131,10 +131,10 @@ console.log('NBA upcoming board date PASS: stale/missing/fresh Reader, official 
 
 // Open mode must use all discovered dates, with one genuine signed task for
 // each exact Reader board. A failed day cannot substitute today's prices.
-const { loadNbaOpenBoards, nbaOpenRow } = await import('../lib/nba/analysis-ui-policy.js');
+const { loadNbaOpenBoards, nbaOpenRow, nbaDisplayRows } = await import('../lib/nba/analysis-ui-policy.js');
 const { selectOpenTasks } = await import('../lib/open-board-plan.js');
 const { analyzeNbaPreseason } = await import('../lib/nba/preseason-model.js');
-const { buildNbaShadowRanking } = await import('../lib/nba/shadow-ranking.js');
+const { buildNbaShadowRanking, buildNbaPreviousRanking } = await import('../lib/nba/shadow-ranking.js');
 const twoDays = [today, tomorrow];
 function scopedBoard(day, id, startTime, boardTime, line) {
   const fixture = { ...game, id: `nba:espn:game:${id}`, sourceId: String(id), taipeiDate: day, startTime,
@@ -192,6 +192,28 @@ const staleOpen = await loadNbaOpenBoards({ dates: [today], now: () => now,
   loadBoard: async day => ({ ...byDay[day], readerStatus:'stale', observedAt:stale.observedAt }) });
 assert.equal(staleOpen.readerStatus, 'stale');
 assert.deepEqual(staleOpen.rows, []);
+assert.equal(staleOpen.previousRows.length, 1);
+const expired = nbaDisplayRows(multiBoard.rows, twoDays, now + 180001);
+assert.deepEqual(expired.map(row => row.game.taipeiDate), twoDays);
+assert.equal(buildNbaShadowRanking(expired, twoDays, now).entries.length, 0);
+assert.deepEqual(buildNbaPreviousRanking(expired, twoDays, now + 180001).entries.map(e => [e.line, e.water, e.score]),
+  ranked.entries.map(e => [e.line, e.water, e.score]));
+assert.ok(expired.every(r => r.awaitingQuote && r.quote === null && r.canAnalyze === false && !nbaOpenRow(r, twoDays, now)));
+assert.equal(nbaDisplayRows(expired, twoDays, Date.parse(current.game.startTime)).length, 1);
+assert.ok(multiBoard.rows.every(r => r.quote && r.canAnalyze && !r.awaitingQuote));
+const sourceExpired = { ...current, canAnalyze:false, pageActivityAt:stale.observedAt, nbaSourceUpdatedAt:stale.observedAt };
+const refresh = rows => loadNbaOpenBoards({ dates: twoDays, now: () => now,
+  loadBoard: async day => day === today ? { ...byDay[today], rows, readerStatus:'stale' } : byDay[tomorrow] });
+const mixed = await refresh([sourceExpired]);
+assert.deepEqual(mixed.rows.map(r => r.game.taipeiDate), [tomorrow]);
+assert.equal(mixed.previousRows[0].result, current.result);
+assert.deepEqual(mixed.previousRows.map(r => [r.quote,r.canAnalyze,r.awaitingQuote]), [[null,false,true]]);
+assert.equal(buildNbaShadowRanking([...mixed.rows,...mixed.previousRows], twoDays, now).currentGames, 1);
+for (const changed of [[sourceExpired, sourceExpired], ...[
+  { quote: { ...current.quote, marketStatus:'locked' } }, { quote: { ...current.quote, league:'MLB' } },
+  { quote: { ...current.quote, away:current.quote.home } }, { quote: { ...current.quote, boardDate:tomorrow } },
+  { game: { ...current.game, completed:true } }, { scheduleVerified:false }, { readOnly:true },
+].map(patch => [{ ...sourceExpired,...patch }])]) assert.deepEqual((await refresh(changed)).previousRows, []);
 assert.deepEqual(staleOpen.readerCoverage.staleDays, [{ date:today, observedAt:stale.observedAt }]);
 const openCtx = vm.createContext({ ...base, setNow() {}, loadNbaOpenBoards: args => loadNbaOpenBoards({ ...args, now: () => now }),
   sameNbaAnalysisGame: (a, b) => a.id === b.id, openScopeRef: { current: { dates: twoDays } },

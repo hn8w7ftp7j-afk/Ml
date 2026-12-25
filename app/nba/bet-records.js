@@ -233,10 +233,11 @@ export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false })
   const retry = !recorded && ledger.attempts.get(identity);
   const incompleteOriginal = entry.previousAnalysis && (!entry.line || !Number.isFinite(entry.water)
     || entry.water <= 0 || entry.water > 5 || (entry.marketKey.endsWith('Runline') && !['away', 'home'].includes(entry.lineSide)));
-  const missing = !recorded && !retry && (readOnly || !allowNew || incompleteOriginal);
+  const missingRevision = entry.awaitingQuote && (!entry.previousAnalysis || !nbaBetRevisionFields(entry.analysisRevision).analysisRevision);
+  const missing = !recorded && !retry && (readOnly || !allowNew || incompleteOriginal || missingRevision);
   const failed = ledger.failed.has(identity);
   const unavailable = ledger.status !== 'ready';
-  let actionLabel = '紀錄實際下注';
+  let actionLabel = entry.awaitingQuote && entry.previousAnalysis ? '補登已下的原盤' : '紀錄實際下注';
   if (saving) actionLabel = '儲存中…';
   else if (ledger.status === 'loading') actionLabel = '帳本同步中…';
   else if (ledger.status !== 'ready') actionLabel = '帳本待同步';
@@ -247,6 +248,7 @@ export function NbaBetRecordButton({ entry, allowNew = true, readOnly = false })
   return <div className="nbaRecordAction">
     {missing && <span className="nbaReceiptState" role="status">{saving ? '儲存中…' : unavailable ? actionLabel
       : incompleteOriginal ? '原盤口或水位不完整，無法登記'
+      : missingRevision ? '上次分析尚未確認保存，暫不能補登'
       : failed ? '儲存失敗，查無已保存紀錄' : '查無已保存紀錄'}</span>}
     {entry.previousAnalysis && !recorded && !retry && !missing && !saving && !unavailable &&
       <span className="nbaReceiptState">按上次分析登記｜{entry.line}・水位 {entry.water.toFixed(3)}</span>}

@@ -72,5 +72,35 @@ try {
   assert.equal(nbaReaderSyncFailure(withPayload({ ...data, leagues: { NBA: { ...row, rawGameCount: 2 } } }), scope), null);
   assert.equal(nbaReaderSyncFailure(withPayload(data), { ...scope, sourceDeviceId: null }), null);
   assert.deepEqual(await latestNbaQuoteSourceDiagnostic(null, observedAt, { sql }), []);
+  const boardDate = '2026-12-26';
+  const stale = { state: 'error', errorCode: 'stale-nba-source-update', sourceRecovery: 'REQUESTED',
+    authority: { version: 'NBA-AUTHORITY-DIAGNOSTICS-v1', sourceCount: 1,
+      sources: [{ index: 1, dates: [boardDate], periods: ['FT','HT'], gameCount: 3, marketCount: 12 }] } };
+  const id = '00000000-1111-4111-8111-111111111115';
+  const incident = sanitizeDiagnosticReport(sanitizeDiagnosticReport({ schema: DIAGNOSTIC_SCHEMA,
+    readerVersion: '2.1.81', createdAt: stamp(-800), reportId: id, leagues: { NBA: stale } }));
+  await saved(id, device, incident, stamp(-500));
+  const [latest] = await latestNbaQuoteSourceDiagnostic(device, observedAt, { sql });
+  const diagnostic = latest.payload.leagues.NBA;
+  assert.deepEqual(diagnostic.sourceDates, [boardDate]);
+  assert.equal(diagnostic.authority, undefined, 'no raw source details in compact projection');
+  const dated = { ...scope, boardDate };
+  const requested = nbaReaderSyncFailure([latest], dated);
+  assert.equal(requested.sourceRecovery, 'REQUESTED');
+  assert.match(requested.message, /已要求自動重整.*等待新盤/);
+  assert.doesNotMatch(requested.message, /修復讀取/);
+  assert.equal(nbaReaderSyncFailure([latest], { ...dated, boardDate: '2026-12-27' }), null);
+  assert.equal(nbaReaderSyncFailure([latest], { ...dated, sourceDeviceId: 'other' }), null);
+  assert.equal(nbaReaderSyncFailure([latest], scope).sourceRecovery, undefined, 'no unscoped auto recovery claim');
+  for (const code of ['PROTECTED', 'ATTEMPTED', 'FAILED', 'untrusted']) {
+    diagnostic.sourceRecovery = code;
+    const result = nbaReaderSyncFailure([latest], dated);
+    assert.equal(result.sourceRecovery, code === 'untrusted' ? undefined : code);
+    assert.match(result.message, /修復讀取/);
+    assert.doesNotMatch(result.message, /untrusted/);
+  }
+  diagnostic.sourceDates = [];
+  diagnostic.sourceRecovery = 'REQUESTED';
+  assert.equal(nbaReaderSyncFailure([latest], dated).sourceRecovery, undefined);
   console.log('PASS NBA stale-board source diagnostic, original device and capture clocks, compact PostgreSQL projection, other-device and late-outbox isolation');
 } finally { await db.close(); }

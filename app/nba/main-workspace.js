@@ -13,7 +13,7 @@ import { NbaBetRecordProviders, NbaBetRecordButton, NbaBetRecords } from './bet-
 import AnalysisNotificationControl from '../analysis-notification-control.js';
 import AllLeagueProgress from '../all-league-progress.js';
 import { backgroundStartWasDefinitivelyRejected } from '../../lib/background-start-request-journal.js';
-import { loadNbaUpcomingBoard, loadNbaOpenBoards, nbaOpenRow, nbaCompletionSummary, nbaNavigationDate } from '../../lib/nba/analysis-ui-policy.js';
+import { loadNbaUpcomingBoard, loadNbaOpenBoards, nbaDisplayRows, nbaOpenRow, nbaCompletionSummary, nbaNavigationDate } from '../../lib/nba/analysis-ui-policy.js';
 import { prepareNbaNotification } from '../../lib/nba/analysis-notification-start.js';
 import { nbaBatchFinished, summarizeNbaBatchOutcome } from '../../lib/nba/analysis-outcome.js';
 import { nbaOpeningMarketCoverage } from '../../lib/nba/league-indicator.js';
@@ -78,6 +78,7 @@ async function api(url, options = {}, timeout = 30000) {
 
 export function NbaGameCard({ row, now, onAnalyze, busy }) {
   const result = row.result;
+  const awaiting = row.awaitingQuote === true;
   const readOnly = nbaRowReadOnly(row);
   const assessment = result?.assessment;
   const prediction = result?.prediction;
@@ -99,14 +100,14 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
   const current = !readOnly && nbaResultQuoteCurrent(row, now);
   const historical = result?.status === 'ready' && !current && row.jobState === 'ready';
   const analysisQuoteTime = result?.source?.quoteObservedAt || result?.observedAt;
-  const canWait = !row.readerUpdateRequired && row.quote?.marketStatus === 'open' && nbaRowCanWaitForReader(row, now);
+  const canWait = !awaiting && !row.readerUpdateRequired && row.quote?.marketStatus === 'open' && nbaRowCanWaitForReader(row, now);
   const canAnalyze = !readOnly && !row.readerUpdateRequired && row.canAnalyze && now - Date.parse(row.observedAt) < 180000
     && now - Date.parse(row.pageActivityAt || row.observedAt) < 180000 && Date.parse(row.game.startTime) > now;
   return <section className="gameCard" data-nba-game={row.game.id}>
     <div className="gameHead"><div><h2>{name(row.game.away)}（客）@ {name(row.game.home)}（主）</h2><p>{localTime(row.game.startTime)}（台灣）｜{row.game.season?.label}｜{nbaGameCompetitionLabel(row.game)}</p></div>
-      <span className={`state ${readOnly || historical || pendingAnalysis || validationPending.length ? 'unopened' : row.jobState === 'ready' ? 'done' : row.jobState === 'insufficient' || row.jobState === 'blocked' ? 'unopened' : row.jobState || 'queued'}`}>{readOnly ? '已保存分析｜賽程待核對' : pendingAnalysis ? hasMarketEstimate ? '部分市場已分析' : '待補分析' : validationPending.length ? estimatedMarkets.length ? '部分市場已分析' : '市場驗證未通過' : noOpeningMarket ? '尚無可分析市場' : historical ? '上次分析' : statusText(row.jobState)}</span></div>
+      <span className={`state ${readOnly || historical || pendingAnalysis || validationPending.length ? 'unopened' : row.jobState === 'ready' ? 'done' : row.jobState === 'insufficient' || row.jobState === 'blocked' ? 'unopened' : row.jobState || 'queued'}`}>{readOnly ? '已保存分析｜賽程待核對' : awaiting ? '等待新盤' : pendingAnalysis ? hasMarketEstimate ? '部分市場已分析' : '待補分析' : validationPending.length ? estimatedMarkets.length ? '部分市場已分析' : '市場驗證未通過' : noOpeningMarket ? '尚無可分析市場' : historical ? '上次分析' : statusText(row.jobState)}</span></div>
     {readOnly && <p className="noticeBox" role="status">以下為已保存分析，目前賽程與盤口尚未核對；僅供查閱，暫不開放重新分析或新增下注紀錄。</p>}
-    <p className="nbaQuoteTime">{row.observedAt ? `盤口 ${localTime(row.observedAt)}` : '盤口待同步'}{result?.generatedAt && `｜分析 ${localTime(result.generatedAt)}`}</p>
+    <p className="nbaQuoteTime">{awaiting ? analysisQuoteTime ? `上次分析盤口 ${localTime(analysisQuoteTime)}` : '盤口待同步' : row.observedAt ? `盤口 ${localTime(row.observedAt)}` : '盤口待同步'}{result?.generatedAt && `｜分析 ${localTime(result.generatedAt)}`}</p>
     {pendingMarkets.length > 0 && <p className="muted">{pendingMarkets.join('、')}待補分析。請按「分析全部 NBA」或本場分析按鈕補齊。</p>}
     {opening && <p className="muted">開季分析｜上一季基準＋本季表現。{estimatedMarkets.length > 0 && `${estimatedMarkets.join('、')}已產生估計。`}{validationPending.length > 0 ? `${validationPending.join('、')}待驗證，暫不計分。` : '未開盤或核對未完成的市場不產生估計。'}</p>}
     {reference && <p className="muted">跨季基準，尚未校正。</p>}
@@ -125,9 +126,9 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
       const marketDisplay = nbaMarketDisplayState(row, key, now);
       const analyzed = marketDisplay.analyzed;
       const live = row.quote?.[key];
-      const market = readOnly ? analyzed || result?.quotes?.[key] : live;
+      const market = readOnly ? analyzed || result?.quotes?.[key] : awaiting ? analyzed : live;
       const total = key.endsWith('Total');
-      const showHistory = !readOnly && analyzed && !marketDisplay.matches;
+      const showHistory = !readOnly && !awaiting && analyzed && !marketDisplay.matches;
       const pointsNote = pointsMarkets.includes(key) && <p className="scoreMeta">
         {key.startsWith('firstHalf') ? '本季校正' : '跨季比分誤差加權'}｜{total ? '預估總分' : '預估分差（主減客）'}
         {' '}{num(modelMarket.pointsAdjustment.baselineQuantity)} → <strong>{num(modelMarket.quantity)}</strong>
@@ -154,10 +155,11 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
         });
       }
       return <div className={`marketBlock actualMarket ${market ? '' : 'nbaUnavailableMarket'}`} key={key}><h3>{label}｜{title(market)}</h3>
-        {readOnly && market ? <p className="muted">以下為保存時的盤口與水位。</p> : marketDisplay.message && <p className="muted">{marketDisplay.message}</p>}
-        {analyzed && (readOnly || marketDisplay.matches) && pointsNote}
+        {awaiting && market ? <p className="muted">上次分析的盤口與水位，僅供核對已下的紀錄。</p> : readOnly && market ? <p className="muted">以下為保存時的盤口與水位。</p> : marketDisplay.message && <p className="muted">{marketDisplay.message}</p>}
+        {analyzed && (readOnly || awaiting || marketDisplay.matches) && pointsNote}
         {modelMarket?.status === 'insufficient' && openingValidationView(modelMarket.validationDiagnostics, key)?.status === 'FAIL' && <NbaMarketValidation diagnostics={modelMarket.validationDiagnostics} market={key}/>}
-        {renderSides(market, { showEstimates: !!analyzed && (readOnly || marketDisplay.matches), showRecord: !readOnly, allowNew: !readOnly })}
+        {renderSides(market, { showEstimates: !!analyzed && (readOnly || awaiting || marketDisplay.matches), showRecord: !readOnly, allowNew: !readOnly && (!awaiting || !!marketDisplay.previousRecord),
+          previousRecord: awaiting ? { ...marketDisplay.previousRecord, awaitingQuote: true } : undefined })}
         {showHistory && <details className="rankingDetails"><summary>上次分析｜{title(analyzed)}</summary>
           <p className="muted">分析盤口時間 {localTime(analysisQuoteTime)}</p>
           {pointsNote}
@@ -165,7 +167,7 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
         </details>}
       </div>;
     })}</div>
-    <button className="secondary" disabled={busy || !(canAnalyze || canWait)} onClick={() => onAnalyze(row.game.sourceId)}>{canWait ? '等新盤後分析這一場' : row.result ? '重新分析這一場' : '分析這一場'}</button>
+    {!awaiting && <button className="secondary" disabled={busy || !(canAnalyze || canWait)} onClick={() => onAnalyze(row.game.sourceId)}>{canWait ? '等新盤後分析這一場' : row.result ? '重新分析這一場' : '分析這一場'}</button>}
     <details className="details"><summary>分析明細</summary>
       {pointsMarkets.length > 0 && <p>各盤口箭頭左側是原始預估，右側是計算機率與 W、R、S 的校正值。
         {pointsMarkets.some(key => key.startsWith('full')) && '全場依較早比賽的比分誤差調整跨季與本季模型的權重。'}
@@ -208,9 +210,13 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
   const openDates = useMemo(() => datesKey === undefined ? null : datesKey.split(',').filter(validDate), [datesKey]);
   // A representative day is kept only for the existing league status indicator.
   const date = openDates ? openDates[0] || taipeiDate(now) : selectedDate;
-  const rows = useMemo(() => openDates ? allRows.filter(row => nbaOpenRow(row, openDates, now)) : allRows, [allRows, openDates, now]);
-  const readerStatus = openDates && !rows.length && loadedReaderStatus === 'fresh' ? 'waiting' : loadedReaderStatus;
-  const ledgerDates = openDates && [...new Set(rows.map(row => row.game.taipeiDate))];
+  // The visible slate owns history and the per-day ledger. Only the live
+  // subset can produce reminders, counts, single-game selections or jobs.
+  const displayRows = useMemo(() => openDates ? nbaDisplayRows(allRows, openDates, now) : allRows, [allRows, openDates, now]);
+  const rows = useMemo(() => openDates ? displayRows.filter(row => !row.awaitingQuote) : displayRows, [displayRows, openDates]);
+  const awaitingRows = displayRows.filter(row => row.awaitingQuote);
+  const readerStatus = openDates && !rows.length && loadedReaderStatus === 'fresh' ? (awaitingRows.length ? 'stale' : 'waiting') : loadedReaderStatus;
+  const ledgerDates = openDates && [...new Set(displayRows.map(row => row.game.taipeiDate))];
   const readerWait = useRef(null);
   // A new selection or incoming job supersedes a pending local click.
   useEffect(() => () => readerWait.current?.abort(), [active, allRun?.runId, notificationJob?.runId]);
@@ -279,7 +285,8 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
       setReaderCoverage(null);
       if (scheduleUnavailable) setReadOnlyBoard(true);
       setRows(current => current.map(row => ({ ...row, reason,
-        ...(scheduleUnavailable ? { readOnly: true, scheduleVerified: false } : {}),
+        ...(scheduleUnavailable ? { readOnly: true, scheduleVerified: false }
+          : scope && (row.canAnalyze || row.awaitingQuote) ? { awaitingQuote: true } : {}),
         canAnalyze: false, quote: null, observedAt: null, pageActivityAt: null })));
     }
     if (recheck) holdQuotes('正在重新核對 Reader 盤口');
@@ -300,10 +307,12 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
       setReaderStatus(board.readerStatus);
       setReadOnlyBoard(board.readOnly === true || board.scheduleStatus === 'unavailable');
       setReaderCoverage({ ...board.readerCoverage, boardDate: scope ? dateRef.current : board.date, readerUpdateRequired: board.readerUpdateRequired === true });
-      setRows(current => board.rows.map(row => {
+      setRows(current => board.rows.concat(scope ? board.previousRows || [] : []).map(row => {
         const previous = current.find(old => sameNbaAnalysisGame(row.game, old.game)
           && (!old.result || nbaAnalysisMatchesGame(row.game, old.result)));
-        const newerSaved = row.result && (!previous?.result || Date.parse(row.result.generatedAt) > Date.parse(previous.result.generatedAt));
+        const newerSaved = row.result && (!previous?.result || Date.parse(row.result.generatedAt) > Date.parse(previous.result.generatedAt)
+          || (row.result.generatedAt && row.result.generatedAt === previous.result.generatedAt
+            && row.result.persistence?.persisted === true && previous.result.persistence?.persisted !== true));
         return previous && !newerSaved ? { ...row, result: previous.result, resultRunId: previous.resultRunId, jobState: previous.jobState, jobError: previous.jobError } : row;
       }));
       return board;
@@ -321,13 +330,20 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
   // lose their current-price badge while another league is still analysing.
   useEffect(() => { if (!trackBoard) return; const timer = setInterval(() => { if (!operation.current) void load(dateRef.current); }, 30000); return () => clearInterval(timer); }, [trackBoard]);
   const staleDays = openDates ? (readerCoverage?.staleDays || []).filter(row => openDates.includes(row.date)) : [];
+  for (const row of awaitingRows) {
+    if (row.observedAt && !staleDays.some(day => day.date === row.game.taipeiDate))
+      staleDays.push({ date: row.game.taipeiDate, observedAt: row.observedAt });
+  }
   const diagnosticDay = staleDays[0]?.date || date;
   const diagnosticObserved = openDates ? staleDays[0]?.observedAt
     : readerStatus === 'stale' ? rowsRef.current[0]?.observedAt : null;
   // Bind a diagnostic to the exact expired capture. A new day or refreshed
   // board must clear the previous warning even before the next effect runs.
-  const readerFailure = diagnosticObserved && readerDiagnostic?.boardDate === diagnosticDay
-    && readerDiagnostic.observedAt === diagnosticObserved ? readerDiagnostic.failure : null;
+  const matchedDiagnostic = diagnosticObserved && readerDiagnostic?.boardDate === diagnosticDay
+    && readerDiagnostic.observedAt === diagnosticObserved ? readerDiagnostic : null;
+  const readerFailure = matchedDiagnostic?.failure;
+  const sourceAt = matchedDiagnostic?.nbaSourceUpdatedAt || awaitingRows.find(row => row.game.taipeiDate === diagnosticDay
+    && row.observedAt === diagnosticObserved && row.nbaSourceUpdatedAt === row.pageActivityAt)?.nbaSourceUpdatedAt;
   useEffect(() => {
     setReaderDiagnostic(null);
     if (!active || !diagnosticObserved) return;
@@ -503,7 +519,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
     : !rows.length && staleDays.length ? 'stale'
     : !rows.length ? 'empty'
     : !betReminder.analysisGameCount ? 'pending'
-    : rows.length > betReminder.analysisGameCount || readerCoverage?.status === 'PARTIAL'
+    : awaitingRows.length || rows.length > betReminder.analysisGameCount || readerCoverage?.status === 'PARTIAL'
       || rows.some(row => row.result?.marketAnalyses && Object.keys(openingMarketLabels).some(key =>
         row.quote?.[key] && row.result.marketAnalyses[key]?.status !== 'ready')) ? 'partial' : 'ready';
   const openingMarketCoverage = useMemo(() => nbaOpeningMarketCoverage(rows, date, job), [rows, date, job]);
@@ -520,7 +536,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
     onBoardStateChange?.({ date, readerStatus, analysisGameCount: betReminder.analysisGameCount, openingMarketCoverage,
       openStatus, openGameCount: rows.length });
   }, [date, readerStatus, betReminder.analysisGameCount, openingMarketCoverage, onBoardStateChange, openStatus, rows.length]);
-  return <NbaBetRecordProviders date={date} openDates={ledgerDates} archiveDate={view === 'records' ? historyDate || date : null} active={active} candidates={betReminder.candidates} quotesCurrent={betReminder.quotesCurrent} analysisReady={!running} boardReady={Boolean(coverage) && !openScope?.analyzing && !openScope?.loading && !openScope?.error && !coverage.errors?.length} onHighScoreStatusChange={onHighScoreStatusChange}><div hidden={!active} aria-label="NBA 主站分析">
+  return <NbaBetRecordProviders date={date} openDates={ledgerDates} archiveDate={view === 'records' ? historyDate || date : null} active={active} candidates={betReminder.candidates} quotesCurrent={betReminder.quotesCurrent && !awaitingRows.length} analysisReady={!running} boardReady={Boolean(coverage) && !openScope?.analyzing && !openScope?.loading && !openScope?.error && !coverage.errors?.length} onHighScoreStatusChange={onHighScoreStatusChange}><div hidden={!active} aria-label="NBA 主站分析">
     <nav className="mainTabs"><button className={view === 'board' ? 'active' : ''} onClick={() => setView('board')}>{openScope ? '全部開盤' : '今日盤口'}</button><button className={view === 'results' ? 'active' : ''} onClick={() => setView('results')}>分析結果</button><button className={view === 'ranking' ? 'active' : ''} onClick={() => setView('ranking')}>影子排名</button><button className={view === 'records' ? 'active' : ''} onClick={() => setView('records')}>下注紀錄</button><button className={view === 'data' ? 'active' : ''} onClick={() => setView('data')}>賽程與球員</button><button className={view === 'validation' ? 'active' : ''} onClick={() => setView('validation')}>模型驗證</button></nav>
     {error && <div className="errorBox" role="alert">{error}{error.includes('登入') && <a href="/login?next=/?sport=NBA">重新登入</a>}<button className="mini" onClick={() => setError('')}>關閉</button></div>}
     {message && (!openScope || !message.startsWith('NBA 已處理') || !openScope.analyzing && rows.some(row => row.resultRunId === job?.runId && job?.runId))
@@ -561,15 +577,16 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
           aria-label="NBA 盤口已過期" style={readerFailure ? undefined : { color: '#ffe5ac', background: '#30281a', borderColor: '#856729' }}>
           {staleDays.map(day => <p key={day.date}>{day.date.slice(5).replace('-', '/')} 的盤口已過期｜最後讀盤 {localTime(day.observedAt)}（台灣）</p>)}
           {!openScope && <p>最後收到 NBA 盤口 {localTime(rows[0]?.observedAt)}（台灣）</p>}
+          {sourceAt && <p>原盤最後更新 {localTime(sourceAt)}（台灣）。Reader 再次掃描不會延長原盤的 3 分鐘有效期。</p>}
           {readerFailure && <strong>最近 NBA 同步失敗｜{localTime(readerFailure.at)}（台灣）</strong>}
           <p>過期盤口暫不評分。{readerFailure?.message || '在 Tai888 美籃標準盤開啟 Reader，按「修復讀取」。'}</p>
           <a href="/reader-diagnostics">查看同步診斷紀錄</a>
         </div>}
       {progress && running && <div className="progressBox" role="status">{progress.summary}</div>}
-      {view === 'ranking' && <NbaShadowRanking rows={rows} date={openDates || date} now={now} onAnalyze={analyze} busy={busy} readOnly={readOnlyBoard}/>}
+      {view === 'ranking' && <NbaShadowRanking rows={displayRows} date={openDates || date} now={now} onAnalyze={analyze} busy={busy} readOnly={readOnlyBoard}/>}
       {view === 'ranking' && <NbaPointsComparison date={date} />}
-      {(view === 'ranking' || view === 'records' ? [] : view === 'results' ? rows.filter(row => row.result || row.jobState) : rows).map(row => <NbaGameCard key={row.game.id} row={row} now={now} onAnalyze={analyze} busy={busy}/>)}
-      {!rows.length && <section className="emptyBoard"><div>🏀</div><h2>{openScope?.loading || loading ? '讀取 NBA 賽程與盤口中…' : error || openScope?.error ? 'NBA 賽程核對失敗，請更新盤口重試' : staleDays.length ? '等待 Reader 更新 NBA 盤口' : openScope ? '目前尚未讀到可核對的 NBA 賽前盤口' : '此日期沒有 NBA 賽事'}</h2></section>}
+      {(view === 'ranking' || view === 'records' ? [] : view === 'results' ? displayRows.filter(row => row.result || row.jobState) : displayRows).map(row => <NbaGameCard key={row.game.id} row={row} now={now} onAnalyze={analyze} busy={busy}/>)}
+      {!displayRows.length && <section className="emptyBoard"><div>🏀</div><h2>{openScope?.loading || loading ? '讀取 NBA 賽程與盤口中…' : error || openScope?.error ? 'NBA 賽程核對失敗，請更新盤口重試' : staleDays.length ? '等待 Reader 更新 NBA 盤口' : openScope ? '目前尚未讀到可核對的 NBA 賽前盤口' : '此日期沒有 NBA 賽事'}</h2></section>}
     </>}
     {view === 'records' && <><div className="nbaRecordDate"><label>紀錄日期（台灣）<input type="date" value={openScope ? historyDate || date : date} disabled={busy} onChange={event => openScope ? setHistoryDate(event.target.value) : changeDate(event.target.value)}/></label></div><NbaBetRecords/></>}
     {view === 'data' && <NbaDataWorkspace/>}
