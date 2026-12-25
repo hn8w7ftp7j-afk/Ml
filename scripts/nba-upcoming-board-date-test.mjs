@@ -170,6 +170,39 @@ assert.ok(ranked.entries.every((e, i, list) => (!i || list[i-1].score >= e.score
 assert.equal(buildNbaShadowRanking(multiBoard.rows, [tomorrow], now).currentGames, 1);
 assert.equal(buildNbaShadowRanking([{ ...multiBoard.rows[0], result: multiBoard.rows[1].result }], twoDays, now).entries.length, 0);
 const current = multiBoard.rows[0];
+// Dec 26: the first read already had a new document compared with the
+// persisted result. A later scan of the old source alone is insufficient.
+const { waitForNbaReader } = await import('../lib/nba/reader-analysis-wait.js');
+const ago = seconds => new Date(now - seconds * 1000).toISOString();
+const priorResult = { ...current.result, game: current.game, observedAt: ago(900), generatedAt: ago(850),
+  source: { quoteObservedAt:ago(900), quotePageActivityAt:ago(940) },
+  persistence: { persisted:true, status:'saved', revision:'c'.repeat(64) } };
+const changedSource = { ...current, result:priorResult, nbaSourceUpdatedAt:ago(101), pageActivityAt:ago(101),
+  nbaSourceUpdateKind:'DOCUMENT_LOAD' };
+const reread = async (row, patch={}, id='') => {
+  const controller = new AbortController();
+  return waitForNbaReader({ ...byDay[today], rows:[row], ...patch }, id, {
+    signal:controller.signal, now:()=>now, delay:async()=>controller.abort(), read:()=>assert.fail('unexpected DB read')
+  });
+};
+for (const kind of ['DOCUMENT_LOAD','NBA_MARKET_CHANGE','NBA_QUOTE_RENDER']) {
+  for (const id of ['',current.game.sourceId]) {
+    const immediate = await reread({ ...changedSource,nbaSourceUpdateKind:kind },{},id);
+    assert.deepEqual(immediate.tasks,byDay[today].tasks);
+  }
+}
+for (const patch of [
+  { result:null }, { result:{ ...priorResult,persistence:null } }, { result:{ ...priorResult,generatedAt:ago(20) } },
+  { result:{ ...priorResult,gameId:'wrong' } }, { result:{ ...priorResult,source:{ ...priorResult.source,quoteObservedAt:ago(30) } } },
+  { nbaSourceUpdateKind:'SCAN' }, { nbaSourceUpdatedAt:null }, { pageActivityAt:ago(1) },
+  { pageActivityAt:ago(181),nbaSourceUpdatedAt:ago(181) }, { nbaSourceUpdatedAt:ago(940), pageActivityAt:ago(940) },
+  { pageActivityAt:ago(-1),nbaSourceUpdatedAt:ago(-1) }, { canAnalyze:false }, { readOnly:true },
+  { result:{ ...priorResult, observedAt:ago(70), source:{quoteObservedAt:ago(70),quotePageActivityAt:ago(101)} } },
+]) assert.equal((await reread({ ...changedSource,...patch })).tasks,undefined);
+for (const patch of [{readerStatus:'stale'}, {readerUpdateRequired:true}, { rows:[changedSource,changedSource] },
+  { tasks:[...byDay[today].tasks,...byDay[today].tasks] }, { tasks:byDay[tomorrow].tasks },
+  { observedAt:ago(1) }, {league:'MLB'}, {date:tomorrow}]) assert.equal((await reread(changedSource,patch)).tasks,undefined);
+console.log('PASS saved NBA analysis uses a verified replacement capture once, never a repeated scan of the same source');
 assert.equal(nbaOpenRow(current, [tomorrow], now), false);
 assert.equal(nbaOpenRow(current, twoDays, now + 180001), false);
 for (const patch of [{ canAnalyze: false }, { readOnly: true }, { quote: null },

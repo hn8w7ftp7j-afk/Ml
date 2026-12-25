@@ -235,6 +235,9 @@ const record = {date, id:'record-1', gameId:row.game.id, marketKey:recordedEntry
   for (const view of ['ranking','order']) {
     uiView = view;
     const expected = keys(render([linkedRow],now,[date]));
+    const repriced = render([{ ...linkedRow, quote: { ...linkedRow.quote, fullTotal: { ...linkedRow.quote.fullTotal, line:'299平' } } }],now,[date]);
+    assert.match(copy(repriced), /目前盤口待重新分析/);
+    assert.doesNotMatch(copy(repriced), /0 場分析/);
     const cards = render([waiting],at,[date]);
     assert.deepEqual(keys(cards), expected);
     assert.ok(copy(cards).includes('1 場等待新盤。'));

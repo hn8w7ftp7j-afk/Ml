@@ -75,6 +75,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
   const scoredDirections = ranking.entries.filter(entry => entry.score != null).length;
   const unverified = row => row.readOnly === true || row.scheduleVerified === false;
   const hasReadOnlyRows = readOnly || rows.some(unverified);
+  const changedOnly = !waitingGames && !hasReadOnlyRows && ranking.currentGames === 0 && ranking.outdatedGames > 0 && previousDirections > 0;
   const entryReadOnly = entry => readOnly || rows.some(row => row.game.id === entry.game.id && unverified(row));
   const shownEntries = view === 'order'
     ? [...groups, ...previousGroups].flatMap(group => group.entries)
@@ -128,9 +129,10 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     <div className="rankingViewTabs" aria-label="NBA 排名盤口篩選">
       {[['all', '全部方向'], ...NBA_RANK_MARKETS].map(([key, label]) => <button key={key} className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
     </div>
-    {(!waitingGames || liveRows.length > 0) && <p className="rankingMeta">{Array.isArray(date) ? '全部開盤' : date}｜{waitingGames ? `即時分析 ${ranking.currentGames} 場` : `${ranking.currentGames} 場分析`}｜{visibleDirections} 個方向｜{view === 'order' ? '依開賽時間｜非推薦' : scoredDirections === visibleDirections ? '依 S 分數由高到低' : `${scoredDirections} 個已評分｜未評分方向不列名次`}</p>}
+    {!changedOnly && (!waitingGames || liveRows.length > 0) && <p className="rankingMeta">{Array.isArray(date) ? '全部開盤' : date}｜{waitingGames ? `即時分析 ${ranking.currentGames} 場` : `${ranking.currentGames} 場分析`}｜{visibleDirections} 個方向｜{view === 'order' ? '依開賽時間｜非推薦' : scoredDirections === visibleDirections ? '依 S 分數由高到低' : `${scoredDirections} 個已評分｜未評分方向不列名次`}</p>}
     {waitingGames > 0 && <p className="rankingMeta" role="status">{waitingGames} 場等待新盤。{previousDirections > 0 ? '上次分析與原下注紀錄保留在下方。' : '新盤確認後再更新排名。'}</p>}
-    {!hasReadOnlyRows && ranking.outdatedGames > 0 && <p className="muted">{ranking.outdatedGames} 場分析已失效，請更新盤口並重新分析。</p>}
+    {changedOnly && <p className="rankingMeta" role="status">目前盤口待重新分析。下方保留上次分析與原下注紀錄。</p>}
+    {!changedOnly && !hasReadOnlyRows && ranking.outdatedGames > 0 && <p className="muted">{ranking.outdatedGames} 場分析已失效，請更新盤口並重新分析。</p>}
     {ranking.pendingGames > 0 && <p className="muted">{ranking.pendingGames} 場待分析。</p>}
     {ledger.status === 'ready' && <button type="button" className="mini secondary" onClick={() => ledger.load()}
       disabled={ledger.settling || ledger.pending?.size > 0}>重新核對紀錄</button>}

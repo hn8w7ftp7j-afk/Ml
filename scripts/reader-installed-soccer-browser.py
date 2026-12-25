@@ -1,8 +1,10 @@
 """Test the downloadable Reader ZIP as a real unpacked extension in full Chromium."""
 import argparse
+from contextlib import nullcontext
 import faulthandler
 import hashlib
 import json
+import re
 from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
@@ -206,7 +208,12 @@ def main():
             assert worker.url.startswith("chrome-extension://") and worker.url.endswith("/background.js"), worker.url
             stage("read installed manifest")
             assert worker.evaluate("chrome.runtime.getManifest().version") == version
-            context.route("**/*", lambda route: route.abort())
+            # Use the persistent profile's blank page for the first fixture.
+            # Creating a second target during extension startup can hang in
+            # Chromium before the fixture has even made a request.
+            stage("prepare blank fixture page")
+            initial_page = next((p for p in context.pages if p.url == "about:blank"), None)
+            context.route(re.compile(r"^https?://"), lambda route: route.abort())
             label = FIXTURE["LABEL"]
             cases = [
                 (label + "<span hidden>(45)</span>", True),
@@ -214,10 +221,13 @@ def main():
             ]
             for heading, expected_game in cases:
                 stage("open EPL fixture" if expected_game else "open corners fixture")
-                with context.new_page() as page:
+                reuse = expected_game and initial_page is not None
+                with (nullcontext(initial_page) if reuse else context.new_page()) as page:
+                    stage("route EPL fixture" if expected_game else "route corners fixture")
                     page.route(URL, lambda route: route.fulfill(
                         content_type="text/html; charset=utf-8", body=FIXTURE["market_board"](heading)))
-                    page.goto(URL)
+                    stage("navigate EPL fixture" if expected_game else "navigate corners fixture")
+                    page.goto(URL, wait_until="domcontentloaded", timeout=15000)
                     stage("capture EPL fixture" if expected_game else "capture corners fixture")
                     result = worker.evaluate(CAPTURE, URL)
                     assert result["ping"]["ok"] and result["ping"]["readerVersion"] == version, result["ping"]
@@ -231,6 +241,10 @@ def main():
                         assert quote[2]["pair"] == ["1.020", "1+50 0.840"] and quote[3]["pair"] == ["大3平 1.040", "小 0.800"], quote
                     else:
                         assert not live, live
+                    if reuse:
+                        stage("clear first fixture")
+                        page.goto("about:blank", timeout=15000)
+                        page.unroute(URL)
             check_embedded_football(context, worker)
             check_embedded_source(context, worker)
             check_nba_price_updates(context, worker)

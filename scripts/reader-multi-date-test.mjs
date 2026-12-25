@@ -228,3 +228,46 @@ watchedSource = { ...completeSource, nbaSourceUpdateKind: 'NBA_QUOTE_RENDER' };
 await vm.runInContext("performSync('manual')", ctx);
 assert.deepEqual(uploads, ['2026-10-09'], 'unchanged prices are accepted on independent source refresh');
 console.log('NBA expired source: active tab preserved, background recovery guarded, no heartbeat renewal, unchanged refresh accepted');
+
+// A scan ACK can be recent while the confirmed quote is about to expire.
+// Exercise the automatic path, where the hash of a same-price redraw is unchanged.
+syncCaptures = structuredClone([todayTab.capture, tomorrowTab.capture]);
+fakeChrome.tabs.sendMessage = async () => ({ ok: true, capture: { readerVersion, captures: syncCaptures } });
+function advanceScan(ms, redraw = false) {
+  now.setTime(+now + ms);
+  for (const source of syncCaptures) {
+    source.observedAt = now.toISOString();
+    if (redraw) {
+      source.nbaSourceUpdatedAt = source.observedAt;
+      source.nbaSourceUpdateKind = 'NBA_QUOTE_RENDER';
+    }
+  }
+  uploads.length = 0;
+}
+syncCaptures[0].nbaSourceUpdatedAt = new Date(+now + 66_000).toISOString();
+advanceScan(170_000);
+await vm.runInContext("performSync('manual')", ctx);
+assert.deepEqual(uploads, ['2026-10-09', '2026-10-10']);
+const beforeRedraw = structuredClone(state.lastSuccessfulSyncAts);
+advanceScan(5_000);
+await vm.runInContext("performSync('alarm')", ctx);
+assert.deepEqual(uploads, [], 'near expiry a scan alone cannot bypass deduplication');
+
+advanceScan(10_000, true);
+const redrawAt = now.toISOString();
+failTomorrow = true;
+await vm.runInContext("performSync('mutation')", ctx);
+assert.deepEqual(uploads, ['2026-10-10'], 'only the 185s source needs a redraw now; the other is 119s old');
+assert.equal(state.readerStatuses.NBA.ok, false);
+assert.deepEqual({ ...state.lastSuccessfulSyncAts }, beforeRedraw, 'a failed redraw must not move the ACK clock');
+failTomorrow = false;
+advanceScan(1_000);
+await vm.runInContext("performSync('alarm')", ctx);
+assert.deepEqual(uploads, ['2026-10-09', '2026-10-10'], 'send the first date before expiry and retry the failed date');
+assert.equal(state.readerStatuses.NBA.ok, true);
+assert.deepEqual([...state.readerStatuses.NBA.dateStatuses].map(row => row.nbaSourceUpdatedAt), [redrawAt, redrawAt],
+  'the ACK tracks the source event, not the next scan');
+advanceScan(2_000, true);
+await vm.runInContext("performSync('mutation')", ctx);
+assert.deepEqual(uploads, [], 'routine same-price redraws of fresh quotes still respect the heartbeat');
+console.log('PASS NBA same-price redraw: dated source expiry, no scan renewal, failed receipt retry and heartbeat');

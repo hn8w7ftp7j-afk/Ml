@@ -6,12 +6,14 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.81';
+const VERSION = '2.1.82';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
 const LABELS = { MLB: '美棒', NPB: '日棒', KBO: '韓棒', CPBL: '中職', NBA: '美籃', NHL: '冰球', EPL:'英超', UCL:'歐冠' };
 const ALARM = 'tai888-reader-auto-sync';
+const AUTO_SYNC_PERIOD_MINUTES = 1;
+const NBA_SOURCE_TTL_MS = 180_000; // Same window as assessBoardCandidate.
 let seenOutbox;
 function getSeenOutbox() { return seenOutbox ||= createSeenCaptureOutbox({storage:chrome.storage.local,
   upload:async (wire,stored) => {
@@ -219,7 +221,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 async function ensureAlarm() {
   const { autoEnabled = true } = await chrome.storage.local.get('autoEnabled');
   await chrome.alarms.clear(ALARM);
-  if (autoEnabled) await chrome.alarms.create(ALARM, { delayInMinutes: .5, periodInMinutes: 1 });
+  if (autoEnabled) await chrome.alarms.create(ALARM, { delayInMinutes: .5, periodInMinutes: AUTO_SYNC_PERIOD_MINUTES });
 }
 async function setAutoEnabled(enabled) {
   await chrome.storage.local.set({ autoEnabled: enabled });
@@ -245,6 +247,14 @@ function readerSaveReceiptMatches(receipt, league, boardDate, payloadHash) {
   return receipt?.version === SAVE_RECEIPT_VERSION && receipt.status === 'CONFIRMED'
     && receipt.league === league && receipt.boardDate === boardDate
     && receipt.payloadHash === payloadHash && /^[a-f0-9]{64}$/.test(payloadHash || '');
+}
+// A same-price render has the same hash. Send its validated source evidence
+// if the last confirmed quote will expire before the next regular scan.
+function needsNbaSourceRefresh(payload, confirmedDay, now) {
+  if (payload.league !== 'NBA') return false;
+  const previous = Date.parse(confirmedDay.nbaSourceUpdatedAt || '');
+  const current = Date.parse(payload.nbaSourceUpdatedAt || '');
+  return current > previous && previous + NBA_SOURCE_TTL_MS <= now + AUTO_SYNC_PERIOD_MINUTES * 60_000;
 }
 function confirmedReaderSaveReceipt(data, payload, payloadHash) {
   const invalid = () => { throw Object.assign(new Error('伺服器未確認盤口永久保存，將自動重試'), { code: 'INVALID_RESPONSE' }); };
@@ -1216,12 +1226,14 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       let archiveSave = null;
       try {
         const payloadHash = await sha(canonicalReaderPayload(payload)); payload.payloadHash = payloadHash;
-        if (shouldSkipSuccessfulPayload({ reason, payloadHash, lastSuccessfulPayloadHash: hashes[syncKey], lastSuccessfulSyncAt: times[syncKey], now: Date.now() })) {
+        const checkedAt = Date.now();
+        if (shouldSkipSuccessfulPayload({ reason, payloadHash, lastSuccessfulPayloadHash: hashes[syncKey], lastSuccessfulSyncAt: times[syncKey], now: checkedAt })) {
           // A skipped day still contributes to the aggregate only if its
           // previously acknowledged receipt is available.
           const receipt = stored.readerStatuses?.[league]?.dateStatuses?.find(item => item.boardDate === payload.boardDate
             && (!soccer || (item.periodsCovered?.length ? item.periodsCovered.join('+') : 'UNKNOWN') === periodKey));
-          if (readerSaveReceiptMatches(receipt?.saveReceipt, league, payload.boardDate, payloadHash)) {
+          if (readerSaveReceiptMatches(receipt?.saveReceipt, league, payload.boardDate, payloadHash)
+            && !needsNbaSourceRefresh(payload, receipt, checkedAt)) {
             accepted.push(receipt); results.push({ league, boardDate: payload.boardDate, ...(soccer ? { periodsCovered } : {}), ok: true, skipped: true }); continue;
           }
         }
@@ -1260,6 +1272,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
         }
         const now = Date.now(); hashes[syncKey] = payloadHash; times[syncKey] = now;
         accepted.push({ boardDate: payload.boardDate, ...(soccer ? { periodsCovered } : {}), archiveQueued: archiveSave?.queued ?? null, ...(archiveWarning ? { archiveWarning } : {}), lastSyncAt: now, saveReceipt, rawGameCount: data.rawGameCount, matchedGameCount: integer(data.matchedGameCount, 40), unopenedGameCount: integer(data.unopenedGameCount, 40),
+          ...(league === 'NBA' ? { nbaSourceUpdatedAt: payload.nbaSourceUpdatedAt } : {}),
           ...(league === 'NBA' && ['openGameCount', 'lockedGameCount', 'unconfirmedGameCount'].every(key => Number.isSafeInteger(data[key]) && data[key] >= 0 && data[key] <= 40)
             ? { openGameCount: data.openGameCount, lockedGameCount: data.lockedGameCount, unconfirmedGameCount: data.unconfirmedGameCount } : {}),
           marketCount: integer(data.marketCount, 160), directionCount: integer(data.directionCount, 320), partialGameCount: integer(data.partialGameCount, 40), executable: soccer ? false : data.executable === true });
