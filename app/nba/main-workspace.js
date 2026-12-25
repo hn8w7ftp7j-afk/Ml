@@ -554,7 +554,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
         <button className="primary" disabled={busy || readOnlyBoard || !rows.some(row => row.game.sourceId === selected)} onClick={() => analyze(selected)}>只分析這一場</button>
         {!openScope && <button className="secondary" disabled={busy || loading} onClick={() => { explicitDate.current = false; onDateChange(dateRef.current, false); void load(); }}>跟隨最新盤日</button>}
         {!openScope && <button className="secondary" disabled={starting || !job} onClick={() => { setDate(job.date); setReconnectRevision(value => value + 1); }}>載入先前分析</button>}
-        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.81-EPL-UCL.zip" download>下載 Reader v2.1.81</a>
+        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.82-EPL-UCL.zip" download>下載 Reader v2.1.82</a>
         </div></details>
         <details className="nbaMoreControls"><summary>完成通知設定</summary><AnalysisNotificationControl ref={notification}/></details>
       </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{openStatus === 'loading' ? '正在搜尋 NBA 賽前盤口' : readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerUpdateRequired ? '盤口待確認，請更新 Reader' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div>
@@ -571,7 +571,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
         {coverage?.missingMarkets?.map(gap => <p key={`${gap.boardDate}:${gap.awayCode}:${gap.homeCode}:${gap.boardTime}`}>{gap.boardDate && `${gap.boardDate.slice(5)} ${gap.boardTime}｜`}{NBA_TEAM_LABELS[gap.awayCode] || gap.awayCode}／{NBA_TEAM_LABELS[gap.homeCode] || gap.homeCode}：未收到{gap.markets.map(key => openingMarketLabels[key]).join('、')}。</p>)}
         <p>缺資料不代表莊家未開盤。Reader 診斷與原始盤面會自動回傳。</p><a href="/reader-diagnostics">查看自動診斷</a>
       </div>}
-      {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.81」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
+      {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.82」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
       {(staleDays.length > 0 || !openScope && readerStatus === 'stale' && !readerUpdateRequired) &&
         <div className={readerFailure ? 'errorBox' : 'noticeBox'} role={readerFailure ? 'alert' : 'status'}
           aria-label="NBA 盤口已過期" style={readerFailure ? undefined : { color: '#ffe5ac', background: '#30281a', borderColor: '#856729' }}>
