@@ -79,7 +79,11 @@ assert.equal(allLeagueStateForDisplay({ status: 'no_open_markets', readerStatus:
 assert.equal(allLeagueStateForDisplay({ status: 'no_games', readerStatus: 'stale' }).status, 'no_games', 'absence of official games is independent from Reader availability');
 assert.equal(allLeagueStatusLabel('waiting_reader'), '等待盤口同步');
 const nbaWorkspace = read('app/nba/main-workspace.js');
-assert.match(nbaWorkspace, /readerStatus === 'stale' && readerFailure && <div className="errorBox" role="alert">/);
+assert.match(nbaWorkspace, /className=\{readerFailure \? 'errorBox' : 'noticeBox'\} role=\{readerFailure \? 'alert' : 'status'\}/);
+assert.match(page, /soccerSelected && allLeagueRunning && <AllLeagueProgress/);
+assert.match(page, /allLeagueRunning && allLeagueRunContainsDate\(allLeagueRun, date\) && <div className="allLeagueState"/);
+assert.match(page, /allLeagueRun && !allLeagueRunning && <details[\s\S]{0,320}showSavedRun && <AllLeagueProgress run=\{allLeagueRun\} onSelectSoccer=/,
+  'completed multi-date receipts are available on demand, separate from current bet badges');
 assert.match(nbaWorkspace, /這是上次分析結果；目前盤口同步狀態請見下方/);
 
 const previous = [{

@@ -41,7 +41,7 @@ try {
   assert.ok(reports.every(r => r.device_id === device && !r.payload.leagues.EPL));
   const scope = { observedAt, sourceDeviceId: device, now: clock };
   for (const [code, expected] of [
-    ['stale-nba-source-update', /超過 3 分鐘/], ['missing-nba-source-update', /無法確認/],
+    ['stale-nba-source-update', /超過 3 分鐘.*Tai888 美籃標準盤.*修復讀取/], ['missing-nba-source-update', /無法確認/],
     ['future-nba-source-update', /超前/], ['NBA_READER_REPLAY', /先後順序/],
     ['NBA_READER_SUPERSEDED', /儲存時/], ['NBA_READER_ACTIVITY_EXPIRED', /過期或超前/],
     ['HTTP_409', /HTTP 409/], ['no-complete-tab', /通過檢查的 NBA 盤面/],
