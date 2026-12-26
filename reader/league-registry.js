@@ -86,6 +86,7 @@
     // or season description. Market columns still determine full-game/half odds.
     // Reject separate period/prop contracts rather than allow-listing seasons.
     if (league === 'NBA') {
+      if (/\bTEAM[\s-]*TOTALS?\b|[隊队]\s*(?:得分|[總总]分|大小)/i.test(suffix)) return false;
       // Tai888 repeats the same events under 「主推過關」 with different
       // contracts. First/last-score races also repeat these event identities.
       // Bound those rows to their own section instead of mixing

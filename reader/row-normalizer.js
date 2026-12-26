@@ -143,8 +143,10 @@
         continue;
       }
       if (columns[definition.key]) continue;
+      // headerLabel canonicalizes complete NBA headers. A substring such as
+      // 上半大小 in a team-total column cannot identify a game total.
       if (expectedLeague === 'NBA' && definition.key.startsWith('first5')
-        && !/^上半/.test(label)) continue;
+        && label !== definition.label) continue;
       const left = number(cell?.left, NaN);
       const right = number(cell?.right, NaN);
       if (!Number.isFinite(left) || !Number.isFinite(right) || right <= left) continue;
@@ -207,6 +209,16 @@
     return { text: clean(lines.join(' ')), lines, rows };
   }
 
+  function markedNbaTotal(cell) {
+    // Prove the column only. The market parser still checks the exact
+    // line, matching repeated lines, water bounds and direction order.
+    const rows = sortedRows(cell);
+    if (rows.length !== 2) return false;
+    const directions = rows.map(({ text }) => /^[大小平\d\s.+/＋－–—−-]+$/.test(text)
+      && /\s\d\.\d{3}$/.test(text) ? text.replace(/[^大小]/g, '') : '');
+    return directions.includes('大') && directions.includes('小');
+  }
+
   function mapRecord(record, profile) {
     const mapped = {};
     for (const definition of DEFINITIONS) {
@@ -227,6 +239,11 @@
           // odd/even anchors. The last anchor is never a half market.
           mapped.first5Runline = empty;
           mapped.first5Total = empty;
+        } else if (cells.length <= 7 && (!text(6) || oddEvenPair(text(6))) && markedNbaTotal(cells[5])) {
+          // Both moneyline and half spread were omitted. Only a labelled
+          // total can occupy this slot, never a pair of bare prices.
+          mapped.first5Runline = empty;
+          mapped.first5Total = cells[5];
         } else if (text(6).includes('大') && text(6).includes('小') && (!text(7) || oddEvenPair(text(7)))) {
           // Only the half total follows the full odd/even column in this
           // header. Its explicit directions survive even if half odd/even is

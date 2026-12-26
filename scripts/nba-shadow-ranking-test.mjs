@@ -141,6 +141,30 @@ assert.ok(staleUi.includes('上次分析｜歷史盤口'));
 assert.ok(!staleUi.includes('尚無目前盤口的分析結果。'));
 assert.equal(staleUi.filter(n=>n?.type==='BetRecordButton').length,8);
 assert.ok(!render([row],now).includes('上次分析｜歷史盤口'));
+{
+  // Synthetic split markets. Check the per-card label even when a phone
+  // has scrolled the section heading out of view. The scan is a day later.
+  const split = make(401999007, {...quotes,
+    fullTotal: {...quotes.fullTotal,line:'214平'}, firstHalfTotal:{...quotes.firstHalfTotal,line:'111平'}});
+  const previousDay = '2026-10-05T13:41:02.263Z';
+  const archived = { ...split, quote:null, awaitingQuote:true, canAnalyze:false,
+    result:{...split.result, source:{quoteObservedAt:previousDay}} };
+  const archivedUi = render([archived],now+180001);
+  for (const [key,label,line,other] of [['fullTotal','全場大小（兩隊合計）','214平','111平'],
+    ['firstHalfTotal','上半大小（兩隊合計）','111平','214平']]) {
+    const card = archivedUi.find(n=>n?.props?.['data-nba-rank-key']===`${split.game.id}:${key}:over`);
+    assert.equal(card.props.children[0].props.children,null);
+    const values = nodes(card);
+    assert.ok(values.includes(label) && values.includes(line) && !values.includes(other));
+    assert.ok(values.some(v=>typeof v==='string' && /^10\/5\s+21:41（台灣）$/.test(v)) && values.includes('歷史 S'));
+    assert.ok(values.includes('目前 Reader｜盤口已過期，等待新盤'));
+  }
+  const rechecking = render([{...archived,observedAt:null,pageActivityAt:null}],now);
+  assert.ok(rechecking.includes('目前 Reader｜等待核對新盤'));
+  assert.ok(!rechecking.includes('目前 Reader｜盤口已過期，等待新盤'));
+  const live = render([split],now);
+  assert.ok(live.includes('S 分數') && !live.includes('歷史 S'));
+}
 const laterRead = new Date(now + 19000).toISOString();
 const unchangedPrice = render([{...row, observedAt:laterRead, pageActivityAt:laterRead}], now + 19000);
 assert.ok(unchangedPrice.includes('Reader 讀盤 ') && unchangedPrice.includes('03:50:19'),
@@ -240,6 +264,8 @@ const record = {date, id:'record-1', gameId:row.game.id, marketKey:recordedEntry
     assert.doesNotMatch(copy(repriced), /0 場分析/);
     const cards = render([waiting],at,[date]);
     assert.deepEqual(keys(cards), expected);
+    assert.equal(cards.filter(n => n === '歷史盤｜不列入即時候選').length,expected.length);
+    assert.ok(cards.filter(n=>n?.props?.['data-nba-rank-key']).every(n=>n.props.children[0].props.children===null));
     assert.ok(copy(cards).includes('1 場等待新盤。'));
     assert.ok(copy(cards).includes(`1 場｜${expected.length} 個方向`));
     assert.doesNotMatch(copy(cards),/0 場分析|即時分析|目前沒有符合門檻|尚無目前盤口|重新分析|分析盤口｜/);

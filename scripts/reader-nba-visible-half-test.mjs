@@ -22,7 +22,8 @@ const columns = [
 ];
 const modules = manifest.content_scripts[0].js.map(name => new vm.Script(fs.readFileSync('reader/' + name, 'utf8'), { filename: name }));
 
-function capture(mode, moneyline = true, { boxed = false, plain = false, full = false, timeOrigin = at, headerSize = 9 } = {}) {
+function capture(mode, moneyline = true, { boxed = false, plain = false, full = false, timeOrigin = at, headerSize = 9,
+  headings = headers, quotes = columns } = {}) {
   // Reuse the DOM/Range harness only. Every original row is replaced.
   clock = at;
   const { document } = desktopDocument('EPL');
@@ -80,11 +81,11 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
       }
     }
   }
-  addRow(100, (mode === 'wide-header' ? wideHeaders : headers).map((h, i) => [mode === 'wrong-header' && i === 6 ? '第一節讓球'
+  addRow(100, (mode === 'wide-header' ? wideHeaders : headings).map((h, i) => [mode === 'wrong-header' && i === 6 ? '第一節讓球'
     : mode === 'split-header' ? h.replace('上半', '上半 場 ') : h]));
   addRow(160, [[mode === 'baseball' ? '聯盟：MLB 美國職棒(1)' : '聯盟：NBA 美國職業籃球(1)']]);
   if (mode === 'period') addRow(220, [['第一節']]);
-  const values = structuredClone(columns);
+  const values = structuredClone(quotes);
   if (full) {
     values[2] = ['7-75 0.950', '0.950'];
     values[3] = ['235+50 大 0.940', '小 0.940'];
@@ -136,6 +137,45 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
     return early ? response.canRenewBackground : response.unattended;
   }
   return { cells, game, scan, mutate, resources, live, nodes, table, document, listeners, unattended };
+}
+
+{
+  // Synthetic visible rows. A packed half total can follow full odd/even
+  // directly when both the moneyline and half spread are absent.
+  const full = [columns[0], ['CHA 黃蜂', '滾球', 'ATL 老鷹[主]', 'grade'], columns[2], ['214平 大 0.940', '小 0.940'], columns[4]];
+  const total = ['111平 大 0.930', '小 0.950'];
+  const read = (quotes, headings = headers) => capture('ordinary', true, { quotes, headings }).game;
+  for (const tail of [[], [columns[8]]]) {
+    const g = read([...full, total, ...tail]);
+    assert.deepEqual([g.awayCode, g.homeCode, g.fullTotal.line, g.firstHalfTotal?.line,
+      g.firstHalfTotal?.overWater, g.firstHalfTotal?.underWater, g.firstHalfRunline],
+      ['CHA', 'ATL', '214平', '111平', 0.93, 0.95, null]);
+  }
+  const reversed = read([...full, [...total].reverse(), columns[8]]).firstHalfTotal;
+  assert.deepEqual([reversed.line, reversed.overWater, reversed.underWater], ['111平', 0.93, 0.95]);
+  for (const rest of [[columns[8]], [columns[5], columns[8]], [total, columns[5]],
+    [['111平 大 0.930', '小'], columns[8]], [['111平 大 0.930', '大 0.950'], columns[8]],
+    [['111平 大 0.930', '112平 小 0.950'], columns[8]], [['主隊 111平 大 0.930', '小 0.950'], columns[8]]]) {
+    const g = read([...full, ...rest]);
+    assert.equal(g.fullTotal.line, '214平');
+    assert.equal(g.firstHalfTotal, null);
+    assert.equal(g.firstHalfRunline, null);
+  }
+  const packed = [...full, total, columns[8]];
+  assert.equal(read(packed, headers.map(h => h === '獨贏' ? '其他' : h)).firstHalfTotal, null);
+  assert.equal(read([...full.slice(0, 4), columns[5], total, columns[8]]).firstHalfTotal, null);
+  for (const label of ['上半大小(主隊)', '上半大小（單隊）', '上半大小 TEAM TOTAL']) {
+    const g = read([...full, columns[5], columns[6], total, columns[8]], headers.map(h => h === '上半大小' ? label : h));
+    assert.equal(g.fullTotal.line, '214平');
+    assert.equal(g.firstHalfTotal, null, label);
+  }
+  const ctx = vm.createContext({});
+  modules[manifest.content_scripts[0].js.indexOf('league-registry.js')].runInContext(ctx);
+  const nba = suffix => ctx.Tai888LeagueRegistry.standardMarker('聯盟：NBA 美國職業籃球 ' + suffix, 'NBA');
+  assert.equal(nba('(1)'), true);
+  for (const suffix of ['TEAM TOTAL', 'Team Totals', 'TEAM-TOTAL', '黃蜂隊得分', '單隊大小', '主推過關']) {
+    assert.equal(nba(suffix), false, suffix);
+  }
 }
 
 {

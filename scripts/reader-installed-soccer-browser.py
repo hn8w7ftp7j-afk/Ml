@@ -139,6 +139,28 @@ def check_nba_price_updates(context, worker):
         after = captured_pairs("hidden NBA price exclusion")
         assert all(not s for s in after[2]["pair"]), after[2]
         assert after[6]["pair"] == ["0.950", "1平 0.950"], after[6]
+        # A nine-column header can have just seven visible cells. The sixth
+        # may be an explicit total or two moneyline prices, never both.
+        page.eval_on_selector("table", """table => {
+            const headers = ['時間','主客隊伍','讓球','大小盤','單雙','獨贏','上半讓球','上半大小','上半單雙'];
+            const pairs = [['12-27','04:35'],['CHA-黃蜂','ATL-老鷹[主]'],['0.950','5.5 0.950'],
+                ['214平 大 0.940','小 0.940'],['單 0.930','雙 0.950'],
+                ['111平 大 0.930','小 0.950'],['單 0.930','雙 0.950']];
+            table.style.width='1170px';
+            table.rows[0].innerHTML=headers.map(h=>'<th>'+h+'</th>').join('');
+            table.rows[1].cells[0].colSpan=9;
+            table.rows[2].innerHTML=pairs.map(pair=>'<td><div>'+pair.join('</div><div>')+'</div></td>').join('');
+        }""")
+        packed = captured_pairs("NBA split 214 full and 111 half totals")
+        assert packed[3]["pair"] == ["214平 大 0.940", "小 0.940"], packed[3]
+        assert not any(packed[6]["pair"]), packed[6]
+        assert packed[7]["pair"] == ["111平 大 0.930", "小 0.950"], packed[7]
+        page.eval_on_selector("table", """table => {
+            table.rows[2].cells[5].innerHTML = '<div>1.770</div><div>0.440</div>';
+        }""")
+        missing = captured_pairs("NBA full total with no half quotes")
+        assert missing[3]["pair"] == packed[3]["pair"]
+        assert not any(missing[6]["pair"] + missing[7]["pair"]), missing[6:8]
 
 
 def check_embedded_football(context, worker):
