@@ -4,6 +4,7 @@ import { ACTIVE_ANALYSIS_LEAGUE_IDS as ids } from '../lib/analysis-leagues.js';
 import { LEAGUE_IDS } from '../lib/leagues.js';
 import { openBoardScopes, selectOpenTasks, packOpenJobs, slateDay } from '../lib/open-board-plan.js';
 import { launchOpenBoards, readOpenJob } from '../lib/open-board-run.js';
+import { loadNbaOpenBoards } from '../lib/nba/analysis-ui-policy.js';
 
 const day = i => slateDay(Date.now() + i * 86400000);
 const a = day(2), b = day(6);
@@ -42,6 +43,46 @@ for (const job of jobs) {
 }
 assert.equal(new Set(restored.map(x=>x.join('-'))).size,8);
 assert.deepEqual(notes,[]);
+// A daily partition stays discoverable after its final tip. It must not
+// obscure tomorrow's valid contracts or request a refresh of a closed day.
+{
+  const today = day(0), at = Date.now();
+  const fixture = (date, startTime) => ({ league:'NBA', id:'nba:espn:game:41', sourceId:'41',
+    taipeiDate:date, status:'scheduled', completed:false, timeConfirmed:true, startTime,
+    away:{id:'A'}, home:{id:'B'} });
+  const past = {...fixture(today, today + 'T00:00:00+08:00'), id:'nba:espn:game:40', sourceId:'40'};
+  const future = fixture(a, a + 'T13:30:00+08:00');
+  const old = {league:'NBA',date:today,readerStatus:'stale',tasks:[],rows:[{game:past}],
+    observedAt:new Date(at-3600000).toISOString()};
+  const fresh = {...board('NBA',a),rows:[{game:future,canAnalyze:true,observedAt:new Date(at).toISOString(),
+    quote:{league:'NBA',boardDate:a,away:future.away,home:future.home,marketStatus:'open',
+      fullTotal:{line:'220平'},fullRunline:{line:'2平'},firstHalfTotal:{line:'110平'},firstHalfRunline:{line:'1平'}}}]};
+  const read = first => loadNbaOpenBoards({dates:[today,a],now:()=>at,
+    loadBoard:async date=>date===today?first:fresh});
+  for (const first of [old,{...old,readerStatus:'fresh'}, {...old,readerUpdateRequired:true},
+    {...old,rows:[{game:{...past,completed:true,status:'final'}}]}]) {
+    const view=await read(first);
+    assert.equal(view.readerStatus,'fresh');
+    assert.deepEqual(view.readerCoverage.staleDays,[]);
+    assert.deepEqual(view.readerCoverage.errors,[]);
+    assert.equal(view.readerCoverage.status,'COMPLETE');
+    assert.equal(view.readerUpdateRequired,false);
+    assert.deepEqual(view.rows,fresh.rows);
+    const issues=[];
+    const launched=await launchOpenBoards({dates:{NBA:[today,a]}},['NBA'],null,{
+      ...deps,issue:x=>issues.push(x),request:async url=>url.endsWith(today)?first:fresh});
+    assert.deepEqual(issues,[]);
+    assert.deepEqual(launched.map(job=>job.scopes),[[{league:'NBA',date:a,count:1}]]);
+  }
+  for(const rows of [[],[{game:past},{game:{...past,timeConfirmed:false}}],[{game:{...past,status:'postponed'}}],
+    [{game:{...past,startTime:'unknown'}}],[{game:past,scheduleVerified:false}],[{game:future}]]) {
+    assert.equal((await read({...old,rows})).readerCoverage.staleDays.length,1);
+  }
+  const beforeTip=await loadNbaOpenBoards({dates:[a],now:()=>at,
+    loadBoard:async()=>({...old,date:a,rows:[{game:future}]})});
+  assert.equal(beforeTip.readerStatus,'stale');
+  assert.deepEqual(beforeTip.readerCoverage.staleDays,[{date:a,observedAt:old.observedAt}]);
+}
 await launchOpenBoards(inventory,['CPBL'],{league:'CPBL',date:b,gamePk:42},deps);
 assert.deepEqual(starts.at(-1),{league:'CPBL',date:b,tasks:[make('CPBL',b)]});
 assert.equal((await launchOpenBoards(inventory,['CPBL'],{league:'CPBL',date:b,gamePk:41},deps)).length,0);

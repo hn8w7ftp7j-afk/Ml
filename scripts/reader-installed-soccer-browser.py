@@ -63,6 +63,21 @@ def check_embedded_source(context, worker):
         popup.route(extension_root + "**", lambda route: route.continue_())
         popup.goto(extension_root + "popup.html")
         assert popup.evaluate("typeof send") == "function", "Packaged popup.js failed to load"
+        # Same 7/8 game split as a full-only board. The popup must distinguish
+        # missing prices, explicit parser failures and complete half markets.
+        def popup_card(markets, half, blocked):
+            return popup.evaluate("""([markets, half, blocked]) => {
+              render({NBA:{ok:true, state:'synced', lastSyncAt:Date.now(), openGameCount:7,
+                unconfirmedGameCount:1, marketCount:markets, localDiagnostic:{openCount:7,
+                  unconfirmedCount:1, marketCount:markets, firstHalfRunlineCount:half,
+                  firstHalfTotalCount:half, halfBlockedCount:blocked}}});
+              return document.getElementById('leagueGrid').textContent;
+            }""", [markets, half, blocked])
+        full_only = popup_card(14, 0, 0)
+        assert "全場已同步｜上半尚未讀到報價" in full_only and "上半大小 0/7" in full_only
+        assert "未通過解析" not in full_only and "全場已同步" not in popup_card(13, 0, 0)
+        assert "1 場上半欄位未通過解析" in popup_card(14, 0, 1)
+        assert "上半大小 7/7" in popup_card(28, 7, 0)
         page.bring_to_front()
         # Use the packaged popup's message function and Chromium's own sender.
         result = popup.evaluate("() => send({type:'GET_READER_DIAGNOSTICS'})")
