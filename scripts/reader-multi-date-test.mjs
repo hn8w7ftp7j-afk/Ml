@@ -271,3 +271,44 @@ advanceScan(2_000, true);
 await vm.runInContext("performSync('mutation')", ctx);
 assert.deepEqual(uploads, [], 'routine same-price redraws of fresh quotes still respect the heartbeat');
 console.log('PASS NBA same-price redraw: dated source expiry, no scan renewal, failed receipt retry and heartbeat');
+
+// A real document reload used to start only *after* expiry. At 119 seconds,
+// one more 60s alarm and a 15s round trip would leave a gap.
+watchedFrames[0].documentId = 'early-nba';
+watched.active = false;
+let canRenewBackground = true;
+syncCaptures = [structuredClone(completeSource)];
+fakeChrome.tabs.sendMessage = async (_id, message) => message.type === 'TAI888_NBA_IDLE_CHECK'
+  ? { ok:true, readerVersion, canRenewBackground, unattended:false }
+  : { ok:true, capture:{readerVersion, captures:syncCaptures, seenCaptureVersion:'READER-SEEN-CAPTURE-v1'} };
+advanceScan(1000,true);
+refreshedTabs.length = 0;
+await vm.runInContext("performSync('manual')", ctx);
+const originalSource = syncCaptures[0].nbaSourceUpdatedAt;
+assert.equal(watchedSession.nbaDocumentRecoveryV1.tabId,88);
+advanceScan(104_999);
+await vm.runInContext("performSync('alarm')", ctx);
+assert.deepEqual(refreshedTabs, [], 'new source does not need a reload');
+advanceScan(14_001);
+watched.active = true;
+await vm.runInContext("performSync('alarm')", ctx);
+watched.active = false;
+canRenewBackground = false;
+await vm.runInContext("performSync('alarm')", ctx);
+canRenewBackground = true;
+await vm.runInContext("performSync('manual')", ctx);
+assert.deepEqual(refreshedTabs, [], 'foreground, unsafe frame or manual request cannot trigger early refresh');
+advanceScan(0);
+await vm.runInContext("performSync('alarm')", ctx);
+await vm.runInContext("performSync('mutation')", ctx);
+assert.deepEqual(refreshedTabs, [88], 'one early refresh of the acknowledged background document');
+assert.deepEqual(uploads, [], 'an early request itself does not renew the quote');
+assert.equal(state.readerStatuses.NBA.dateStatuses[0].nbaSourceUpdatedAt, originalSource);
+watchedFrames[0].documentId = 'confirmed-reload';
+advanceScan(500,true);
+syncCaptures[0].nbaSourceUpdateKind = 'DOCUMENT_LOAD';
+await vm.runInContext("performSync('tab-loaded')", ctx);
+assert.deepEqual(uploads, ['2026-10-09'], 'same-price new document is acknowledged before prior TTL');
+assert.equal(state.readerStatuses.NBA.dateStatuses[0].nbaSourceUpdatedAt,now.toISOString());
+assert.deepEqual(refreshedTabs,[88]);
+console.log('PASS NBA early background renewal: current verified prices only, idle guards, same-price new document');

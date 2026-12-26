@@ -131,7 +131,7 @@ console.log('NBA upcoming board date PASS: stale/missing/fresh Reader, official 
 
 // Open mode must use all discovered dates, with one genuine signed task for
 // each exact Reader board. A failed day cannot substitute today's prices.
-const { loadNbaOpenBoards, nbaOpenRow, nbaDisplayRows } = await import('../lib/nba/analysis-ui-policy.js');
+const { loadNbaOpenBoards, nbaOpenRow, nbaDisplayRows, nbaPendingRecheck } = await import('../lib/nba/analysis-ui-policy.js');
 const { selectOpenTasks } = await import('../lib/open-board-plan.js');
 const { analyzeNbaPreseason } = await import('../lib/nba/preseason-model.js');
 const { buildNbaShadowRanking, buildNbaPreviousRanking } = await import('../lib/nba/shadow-ranking.js');
@@ -248,7 +248,7 @@ for (const changed of [[sourceExpired, sourceExpired], ...[
   { game: { ...current.game, completed:true } }, { scheduleVerified:false }, { readOnly:true },
 ].map(patch => [{ ...sourceExpired,...patch }])]) assert.deepEqual((await refresh(changed)).previousRows, []);
 assert.deepEqual(staleOpen.readerCoverage.staleDays, [{ date:today, observedAt:stale.observedAt }]);
-const openCtx = vm.createContext({ ...base, setNow() {}, loadNbaOpenBoards: args => loadNbaOpenBoards({ ...args, now: () => now }),
+const openCtx = vm.createContext({ ...base, rowsRef:{current:[]}, setNow() {}, loadNbaOpenBoards: args => loadNbaOpenBoards({ ...args, now: () => now }),
   sameNbaAnalysisGame: (a, b) => a.id === b.id, openScopeRef: { current: { dates: twoDays } },
   dateRef: { current: today }, requestRevision: { current: 0 },
   api: async url => byDay[url.split('=')[1]], setRows: update => { openCtx.rows = update([]); } });
@@ -263,3 +263,34 @@ await assert.rejects(openCtx.load(tomorrow, { selectedGame }), /盤口已關閉/
 await openCtx.load(today);
 assert.deepEqual(openCtx.rows.map(row => row.game.taipeiDate), [today]);
 console.log('PASS NBA open mode across midnight, partial lines, day failures, eligibility, ranking and single-game readback');
+
+const awaitingCheck = nbaPendingRecheck(current);
+assert.deepEqual(nbaDisplayRows([awaitingCheck], twoDays, now), [awaitingCheck]);
+assert.equal(awaitingCheck.observedAt,null, 'recheck is not a stale-data event');
+assert.equal(awaitingCheck.result,current.result);
+assert.equal(awaitingCheck.quote,null);
+assert.equal(nbaOpenRow(awaitingCheck,twoDays,now),false);
+assert.equal(buildNbaShadowRanking([awaitingCheck],twoDays,now).entries.length,0);
+assert.equal(buildNbaPreviousRanking([awaitingCheck],twoDays,now).entries.length,
+  buildNbaShadowRanking([current],twoDays,now).entries.length);
+const disrupted = (issue, previous = [awaitingCheck], time = now) => loadNbaOpenBoards({
+  dates: twoDays, previous, now:()=>time, loadBoard: async day => {
+    if (day === tomorrow) return byDay[day];
+    if (issue instanceof Error) throw issue;
+    return issue;
+  },
+});
+for (const error of [new TypeError('network'), Object.assign(Error(), {status:503}), Object.assign(Error(),{name:'TimeoutError'})]) {
+  const held = await disrupted(error);
+  assert.deepEqual(held.rows.map(r=>r.game.taipeiDate),[tomorrow]);
+  assert.deepEqual(held.previousRows.map(r=>[r.game.id,r.canAnalyze,r.quote]),[[current.game.id,false,null]]);
+  assert.deepEqual(held.readerCoverage.staleDays,[]);
+  assert.equal(held.previousRows[0].result,current.result);
+}
+for (const bad of [401,403,409]) assert.deepEqual((await disrupted(Object.assign(Error(),{status:bad}))).previousRows,[]);
+assert.deepEqual((await disrupted(Object.assign(Error(),{status:503,code:'NBA_SCHEDULE_UNAVAILABLE'}))).previousRows,[]);
+assert.deepEqual((await disrupted(new TypeError(),[awaitingCheck],Date.parse(current.game.startTime))).previousRows.map(r => r.game.taipeiDate),[tomorrow],
+  "the first game must drop at tipoff, tomorrow remains as expired history");
+assert.deepEqual((await disrupted({...byDay[today],rows:[]})).previousRows,[]);
+assert.deepEqual((await disrupted(byDay[today])).previousRows,[]);
+console.log('PASS NBA single-game recheck and temporary outage retain only verified history, never a live price');

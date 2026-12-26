@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import { nbaLeagueIndicator, nbaOpeningMarketCoverage } from '../lib/nba/league-indicator.js';
 import { analyzeNbaOpening } from '../lib/nba/opening-model.js';
 import { nbaBatchFinished, summarizeNbaBatchOutcome } from '../lib/nba/analysis-outcome.js';
-import { validNbaJob, mergeNbaAnalysisResults } from '../lib/nba/analysis-job-display.js';
+import { validNbaJob, mergeNbaAnalysisResults, sameNbaAnalysisGame } from '../lib/nba/analysis-job-display.js';
+import { nbaPendingRecheck, nbaDisplayRows, nbaOpenRow } from '../lib/nba/analysis-ui-policy.js';
 import { summarizeAllLeagueBatchResult } from '../lib/all-league-analysis-v117.js';
 const date = '2026-10-14';
 const ready = { ok: true, payload: { status: 'ready' } };
@@ -82,13 +83,13 @@ const entry = (id, status = 'ready') => ({
   payload: { league: 'NBA', date, gameId: game(id).id, observedAt, executable: false, status,
     ...(status === 'ready' ? { modelVersion: 'nba-total-pace-rest-v1', prediction: { home: 110, away: 109, baseTotal: 220, total: 219, correction: -1 }, assessment: { positiveExpectedNet: -3, negativeExpectedNet: 1 } } : {}) },
 });
-async function polling(states) {
+async function polling(states, openRows = null) {
   const jobs = [], publications = [], timers = [], errors = [];
   const job = { date, runId: 'run-nba-indicator-fixture', status: 'running' };
-  const jobRef = { current: job }, rowsRef = { current: [] };
+  const jobRef = { current: job }, rowsRef = { current: openRows || [] };
   let cleanup;
-  const scope = { job, jobRef, rowsRef, openScopeRef: { current: null }, datesKey: undefined, dateRef: { current: date }, reconnectRevision: 0,
-    validNbaJob, mergeNbaAnalysisResults, nbaBatchFinished, summarizeNbaBatchOutcome,
+  const scope = { job, jobRef, rowsRef, openScopeRef: { current: openRows ? { dates: [date] } : null }, datesKey: undefined, dateRef: { current: date }, reconnectRevision: 0,
+    validNbaJob, mergeNbaAnalysisResults, sameNbaAnalysisGame, nbaPendingRecheck, nbaBatchFinished, summarizeNbaBatchOutcome,
     nbaCompletionSummary: () => 'fixture summary',
     api: async () => states.shift(), load: async () => {}, store: () => {},
     setJob: next => { jobs.push(next); jobRef.current = next; },
@@ -108,10 +109,32 @@ const fullBatch = { ...partialBatch, results: [first, second], runningGamePks: [
 const flow = await polling([{ status: 'running', progress: partialBatch }, { status: 'running', progress: fullBatch }]);
 assert.equal(flow.jobs.length, 0);
 await flow.tick();
+assert.deepEqual(flow.errors, []);
 assert.equal(flow.jobs.at(-1).outcome.status, 'done');
 assert.equal(flow.publications.length, 2);
 assert.equal(flow.timers.length, 0, 'finishing NBA must not wait for unrelated leagues');
 flow.cleanup();
+
+// Run the actual completion effect in open mode. Only the analyzed game
+// should become history while waiting for a new board, even across a repricing.
+const openGame = item => {
+  const game = { ...item.task.game, sourceId:item.task.nbaQuery.id, timeConfirmed:true, status:'scheduled' };
+  return { game, observedAt, pageActivityAt:observedAt, canAnalyze:true, quote:{
+    league:'NBA', boardDate:date, marketStatus:'open', home:game.home, away:game.away,
+    fullTotal:{line:'225.5',overWater:.94,underWater:.94} } };
+};
+const openRows = [openGame(first),openGame(second)];
+const openFlow = await polling([{ status:'completed', result:batch([first]) }],openRows);
+assert.deepEqual(openFlow.errors,[]);
+assert.equal(openFlow.jobs.at(-1).outcome.status,'done');
+const visibleRows = nbaDisplayRows(openFlow.rows,[date],Date.parse(observedAt));
+assert.equal(visibleRows.length,2);
+assert.equal(visibleRows[0].quote,null);
+assert.equal(visibleRows[0].awaitingQuote,true);
+assert.equal(visibleRows[0].result.gameId,first.payload.gameId);
+assert.equal(nbaOpenRow(visibleRows[0],[date],Date.parse(observedAt)),false);
+assert.equal(nbaOpenRow(visibleRows[1],[date],Date.parse(observedAt)),true);
+openFlow.cleanup();
 for (const status of ['insufficient', 'blocked']) {
   const run = await polling([{ status: 'completed', result: batch([entry('401999001', status)]) }]);
   assert.equal(run.jobs.at(-1).outcome.status, status === 'insufficient' ? 'insufficient_data' : 'failed');

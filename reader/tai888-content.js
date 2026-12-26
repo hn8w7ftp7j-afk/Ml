@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.83';
+  const READER_VERSION = '2.1.84';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -1120,18 +1120,20 @@
   // Chrome also reports the selected tab of an unattended window as active.
   // Keep only an in-memory idle clock. Never inspect keys or form contents.
   let lastInteraction = Date.now();
+  let interacted = false;
   let edited = false;
   for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'focus', 'touchstart',
     'click', 'beforeinput', 'input', 'change', 'submit']) {
     addEventListener(type, event => {
       if (!event.isTrusted) return;
       lastInteraction = Date.now();
+      interacted = true;
       if (['beforeinput', 'input', 'change', 'submit'].includes(type)) edited = true;
     }, { capture: true, passive: true });
   }
 
-  function unattendedDocument() {
-    if (edited || Date.now() - lastInteraction < 180_000 || document.readyState !== 'complete'
+  function unattendedDocument(background = false) {
+    if (edited || ((!background || interacted) && Date.now() - lastInteraction < 180_000) || document.readyState !== 'complete'
       || document.fullscreenElement || document.pictureInPictureElement
       || document.activeElement?.matches?.('input,textarea,select,[contenteditable],[role="textbox"]')) return false;
     return !Array.from(document.querySelectorAll(
@@ -1141,7 +1143,8 @@
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === 'TAI888_NBA_IDLE_CHECK') {
-      sendResponse({ ok: true, readerVersion: READER_VERSION, unattended: unattendedDocument() });
+      sendResponse({ ok: true, readerVersion: READER_VERSION, unattended: unattendedDocument(),
+        canRenewBackground: document.visibilityState === 'hidden' && unattendedDocument(true) });
       return;
     }
     if (message?.type === 'TAI888_READER_PING') {
