@@ -121,10 +121,11 @@ class Clock extends Date { constructor(...args) { super(...(args.length ? args :
 const event = { addListener() {} };
 const state = { readerToken: 'synthetic-token', deviceId: payload.deviceId, autoEnabled: true };
 const uploads = []; let failTomorrow = true; let syncCaptures = [capture];
+let onMessage, onUpdated;
 const fakeChrome = {
-  runtime: { onInstalled: event, onStartup: event, onMessage: event }, alarms: { onAlarm: event },
+  runtime: { onInstalled: event, onStartup: event, onMessage: { addListener(fn) { onMessage = fn; } } }, alarms: { onAlarm: event },
   storage: { local: { get: async () => structuredClone(state), set: async value => Object.assign(state, value), remove: async key => { delete state[key]; } } },
-  tabs: { onUpdated: event, query: async () => [{ id: 7, active: true }], sendMessage: async () => ({ ok: true, capture: { readerVersion, captures: syncCaptures } }) },
+  tabs: { onUpdated: { addListener(fn) { onUpdated = fn; } }, query: async () => [{ id: 7, active: true }], sendMessage: async () => ({ ok: true, capture: { readerVersion, captures: syncCaptures } }) },
   webNavigation: { getAllFrames: async () => [{ frameId: 0 }] },
 };
 const ctx = { chrome: fakeChrome, parseTai888Capture, canonicalReaderPayload, readerMarketProperties, selectAuthoritativeBoard, shouldSkipSuccessfulPayload, readerPayloadsByDate,
@@ -312,3 +313,73 @@ assert.deepEqual(uploads, ['2026-10-09'], 'same-price new document is acknowledg
 assert.equal(state.readerStatuses.NBA.dateStatuses[0].nbaSourceUpdatedAt,now.toISOString());
 assert.deepEqual(refreshedTabs,[88]);
 console.log('PASS NBA early background renewal: current verified prices only, idle guards, same-price new document');
+
+// Continuous board redraws, even in other tabs, used to push a real NBA
+// quote change back to the next alarm. Drive the actual event listeners.
+const scheduled = new Map();
+ctx.setTimeout = (fn, ms) => { scheduled.set(fn, +now + ms); return fn; };
+ctx.clearTimeout = fn => scheduled.delete(fn);
+async function tick(ms) {
+  const target = +now + ms;
+  while (scheduled.size) {
+    const [fn, at] = [...scheduled].sort((a,b) => a[1] - b[1])[0];
+    if (at > target) break;
+    scheduled.delete(fn);
+    advanceScan(at - +now);
+    fn();
+    await vm.runInContext('running', ctx);
+  }
+  advanceScan(target - +now);
+}
+const nbaSender = { tab: watched, url: watched.url };
+const soccerSender = { tab: { id: 89, active: true, url: 'https://tai888.in/newapp/#/FT' } };
+const notify = (sender, leagues, nbaQuoteChanged = false) =>
+  onMessage({ type: 'TAI888_BOARD_MUTATED', leagues, nbaQuoteChanged }, sender, () => {});
+const ingest = ctx.fetch;
+const sentLines = [];
+ctx.fetch = (url, options) => {
+  sentLines.push(JSON.parse(options.body).games[0].firstHalfRunline.line);
+  return ingest(url, options);
+};
+let reads = 0;
+fakeChrome.tabs.query = async () => { reads++; return [watched]; };
+for (let i = 0; i < 6; i++) {
+  notify(soccerSender, ['EPL'], true);
+  notify({ url: 'https://example.org/' }, ['NBA'], true);
+  notify(nbaSender, ['NBA']);
+  await tick(1000);
+}
+assert.equal(reads, 0, 'ordinary redraws and untrusted flags retain trailing debounce');
+function movePrice(line) {
+  advanceScan(0, true);
+  syncCaptures[0].nbaSourceUpdateKind = 'NBA_MARKET_CHANGE';
+  syncCaptures[0].tables[0].rows[0].cells[4] = cell(['0.940', line + ' 0.940']);
+  notify(nbaSender, ['NBA'], true);
+}
+movePrice('3+50');
+await tick(50);
+movePrice('2');
+await tick(50);
+onMessage({ type: 'TAI888_FRAME_READY' }, soccerSender, () => {});
+onUpdated(89, { status: 'complete' }, soccerSender.tab);
+notify(soccerSender, ['EPL']);
+await tick(900);
+assert.deepEqual(sentLines, ['2'], 'the latest half spread must arrive before the heartbeat despite competing events');
+assert.equal(state.readerStatuses.NBA.ok, true);
+assert.equal(reads, 1, 'other pending notifications should merge into the same scan');
+for (const line of ['2-50', '2', '2-25', '2', '2-50']) {
+  movePrice(line);
+  await tick(500);
+}
+assert.equal(reads, 1, 'a price burst must not run a full scan per change');
+notify(soccerSender, ['EPL']);
+await tick(1000);
+assert.deepEqual(sentLines, ['2', '2-50'], 'the next scan uses the newest line even under continuous updates');
+await tick(4000);
+assert.equal(reads, 2, 'no leftover scan from competing events');
+state.autoEnabled = false;
+movePrice('2');
+await tick(4000);
+assert.equal(reads, 2, 'the priority signal must respect the auto-sync switch');
+assert.deepEqual(sentLines, ['2', '2-50']);
+console.log('PASS NBA change during continuous redraw: bounded worker dispatch, latest quote, coalescing and auto-sync guard');
