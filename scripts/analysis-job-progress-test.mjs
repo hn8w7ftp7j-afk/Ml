@@ -139,3 +139,52 @@ for (const [name, league] of [['analyzeBoardWorkflow', 'EPL'], ['analyzeAllLeagu
   if (final.batches) assert.equal(final.batches[1].total, 0, 'Later leagues continue after a failed soccer game');
 }
 console.log('PASS: EPL/UCL process at most three games, overlap progress with the next game, preserve fixture order and publish exactly one settlement per game');
+
+// A serial NBA run may cross the source expiry boundary after its first
+// success. Exercise both workflow entry points and the real freshness gates.
+const { nbaReaderPublicView } = await import('../lib/nba/reader.js');
+const { nbaReaderDisplayStatus } = await import('../lib/nba/reader-display.js');
+for (const name of ['analyzeBoardWorkflow', 'analyzeAllLeaguesWorkflow']) {
+  const run = new AsyncFunction('saveAnalysisJobProgress', 'createAnalysisJobProgress', 'getWorkflowMetadata',
+    'analyzeNbaJobTask', 'sleep', 'loadNbaReaderSnapshot', 'nbaReaderPublicView', 'nbaReaderDisplayStatus',
+    'input', `${workflowSource}\nreturn ${name}(input);`);
+  for (const mode of ['renewed', 'stale', 'started']) {
+    const now = Date.now(), iso = delta => new Date(now + delta).toISOString();
+    const startTime = iso(mode === 'started' ? -60000 : 3600000);
+    const date = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Taipei'}).format(new Date(startTime));
+    const nba = {league:'NBA', date, tasks:[1,2,3,4].map(gamePk => ({
+      league:'NBA', game:{league:'NBA', gamePk, startTime, gameDate:startTime},
+      nbaQuery:{date, id:String(gamePk), observedAt:iso(-120000)},
+    }))};
+    const calls = [], sleeps = [], reads = [], published = [];
+    const expiry = name === 'analyzeBoardWorkflow' ? 'NBA_ANALYSIS_QUOTE_EXPIRED' : 'NBA_ANALYSIS_EXPIRED_DURING_REQUEST';
+    const analyze = async task => {
+      const pk = task.game.gamePk;
+      const retry = calls.includes(pk);
+      calls.push(pk);
+      const ok = pk === 1 || pk === 4 || (pk === 2 && retry && mode === 'renewed');
+      return {task, ok, blocked:!ok, code:ok ? '' : expiry};
+    };
+    const read = async day => {
+      reads.push(day);
+      // A fresh scan of an expired source cannot release the pending game.
+      const source = iso(mode === 'renewed' && reads.length >= 2 ? -2000 : -240000);
+      return {league:'NBA', boardDate:date, readerVersion:'2.1.81', observedAt:iso(-1000), games:[],
+        pageActivityAt:source, nbaSourceUpdatedAt:source, nbaSourceUpdateKind:'DOCUMENT_LOAD'};
+    };
+    const final = await run(async (_id, value) => { published.push(structuredClone(value)); return true; },
+      createAnalysisJobProgress, () => ({workflowRunId:'run-nba-refresh'}), analyze,
+      async duration => { sleeps.push(duration); }, read, nbaReaderPublicView, nbaReaderDisplayStatus,
+      name === 'analyzeBoardWorkflow' ? nba : {date, batches:[nba]});
+    const result = final.batches?.[0] || final;
+    const attempts = mode === 'renewed' ? 2 : mode === 'stale' ? 7 : 0;
+    assert.deepEqual(sleeps, Array(attempts).fill('10s'), name + ' ' + mode + ': bounded wait once per slate');
+    assert.deepEqual(reads, Array(attempts).fill(date));
+    assert.deepEqual(calls, mode === 'renewed' ? [1,2,2,3,4] : [1,2,3,4]);
+    assert.deepEqual(result.results.map(r => r.task.game.gamePk), [1,2,3,4]);
+    assert.equal(result.completed, mode === 'renewed' ? 3 : 2);
+    assert.equal(result.results[2].code, expiry, 'a later expiry cannot start a second wait');
+    assert.deepEqual(published.at(-1).results, result.results);
+  }
+}
+console.log('PASS: NBA waits once for a verified new source, retries only the expired game and preserves prior results');

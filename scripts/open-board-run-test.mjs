@@ -96,6 +96,18 @@ for (const league of ids) {
   assert.equal(selectOpenTasks({...source,readOnly:true},scope).length,0);
 }
 assert.equal(selectOpenTasks({...board('NBA',b),readerStatus:'stale'},{league:'NBA',date:b}).length,0);
+{
+  const issues=[], job={runId:'partial-nba',scopes:[{league:'NBA',date:a,count:4}]};
+  const result={league:'NBA',date:a,total:4,results:[
+    {ok:true,saved:true}, {ok:true,saved:false}, {ok:true,saved:false,analysisStatus:'reference'},
+    {ok:false,blocked:true,code:'NBA_ANALYSIS_QUOTE_EXPIRED'}]};
+  const summary=await readOpenJob(job,{issue:x=>issues.push(x),
+    request:async()=>({runId:job.runId,status:'completed',result})});
+  assert.equal(summary[0].done,1);
+  assert.match(issues.join(' '),/1 場原盤過期/);
+  assert.match(issues.join(' '),/1 場僅供參考/);
+  assert.match(issues.join(' '),/尚未確認保存/);
+}
 const isolated = await launchOpenBoards(inventory,ids,null,{...deps,prepareBaseball:async (id,date)=>{
   if (id==='MLB' && date===a) throw Error('test outage'); return board(id,date);
 }});
