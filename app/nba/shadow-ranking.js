@@ -12,6 +12,8 @@ const time = value => new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei'
 
 const captureClock = new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const clock = value => Number.isFinite(Date.parse(value)) ? captureClock.format(new Date(value)) : '未確認';
+const originalRead = value => Number.isFinite(Date.parse(value)) ? time(value) + '（台灣）' : '時間未確認';
+const totalLabels = { fullTotal: '全場大小（兩隊合計）', firstHalfTotal: '上半大小（兩隊合計）' };
 function sourceClock(row) {
   // Older readers counted a successful DOM rescan as page activity. It is
   // not evidence that the site itself has refreshed its prices.
@@ -36,6 +38,10 @@ function quoteHistory(row, date) {
 function readerMarketText(row, entry, now) {
   const game = row?.game, board = row?.quote;
   if (row?.readerUpdateRequired) return '目前 Reader｜來源行情未確認，請更新 Reader';
+  if (row?.awaitingQuote && !board && !row.readOnly && row.scheduleVerified !== false) {
+    const expired = [row.observedAt, row.pageActivityAt].some(at => now - Date.parse(at) > 180000);
+    return expired ? '目前 Reader｜盤口已過期，等待新盤' : '目前 Reader｜等待核對新盤';
+  }
   if (row?.readOnly || row?.scheduleVerified === false || game?.status !== 'scheduled' || game.completed
     || !game.timeConfirmed || !(Date.parse(game.startTime) > now) || !board || board.league !== 'NBA'
     || board.boardDate !== row.result.date || board.home?.id !== game.home?.id || board.away?.id !== game.away?.id)
@@ -100,8 +106,15 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     const cup = nbaCupFinalLabel(entry.game);
     const history = !locked && quoteHistory(row, gameDate(entry.game));
     return <div className="rankRow nbaRankRow" key={entry.stableKey} data-nba-rank-key={entry.stableKey}>
-      <b>{view === 'order' ? entry.betOrderIndex : entry.score == null ? null : index + 1}</b><strong className={`rankScore nbaRankScore ${entry.observationOnly ? 'researchOnlyScore' : entry.score >= 8.5 ? 'strongest' : ''}`} title="固定 S 分數">{entry.score == null ? '—' : entry.score.toFixed(1)}<small>S 分數</small></strong>
-      <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span><div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
+      <b>{entry.previousAnalysis ? null : view === 'order' ? entry.betOrderIndex : entry.score == null ? null : index + 1}</b>
+      <strong className={`rankScore nbaRankScore ${entry.previousAnalysis || entry.observationOnly ? 'researchOnlyScore' : entry.score >= 8.5 ? 'strongest' : ''}`}
+        style={entry.previousAnalysis ? { color: '#a6bbcd' } : undefined} title={entry.previousAnalysis ? '原盤 S 分數' : '固定 S 分數'}>
+        {entry.score == null ? '—' : entry.score.toFixed(1)}<small>{entry.previousAnalysis ? '歷史 S' : 'S 分數'}</small>
+      </strong>
+      <div><span>{name(entry.game.away)}（客）@ {name(entry.game.home)}（主）</span>
+        {entry.previousAnalysis && <div className="warningLine">歷史盤｜不列入即時候選</div>}
+        <div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{totalLabels[entry.marketKey] || entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
+        {entry.previousAnalysis && <div className="scoreMeta">原讀盤 {originalRead(entry.observedAt)}</div>}
         {entry.observationOnly && <strong className="warningLine">觀察中｜不列入候選或提醒</strong>}
         <div className="scoreMeta">W {num(entry.expectedNet)}%｜R {entry.robustExpectedNet == null ? '—' : `${num(entry.robustExpectedNet)}%`}</div>
         {entry.score == null && <div className="scoreMeta">{entry.scoreUnavailableReason}</div>}
@@ -109,7 +122,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(row, entry, now)}</div>}
         {!entry.previousAnalysis && <><div className="scoreMeta">Reader 讀盤 {clock(row.observedAt)}（台灣）</div>
           <div className="scoreMeta">{sourceClock(row)}</div></>}
-        <small>{time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {clock(row.result.source?.quoteObservedAt || row.result.observedAt)}（台灣）｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
+        <small>開賽 {time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {clock(row.result.source?.quoteObservedAt || row.result.observedAt)}（台灣）｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
           <p>讀盤時間為 Reader 掃描時間。原盤時間記錄 NBA 頁面最近一次載入、報價重繪或變動，個別盤口可能維持原價。實際盤口或水位不同時，這筆評分不適用。</p>
           {history && <a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a>}
         </details>
@@ -150,8 +163,8 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     {previousDirections > 0 && <section aria-label="NBA 上次分析排名">
       <h3>{hasReadOnlyRows ? '已保存分析｜賽程待核對' : '上次分析｜歷史盤口'}</h3>
       <p className="muted">{previousGames} 場｜{previousDirections} 個方向。分數、W／R 和估計勝率均按上次盤口與水位計算。{hasReadOnlyRows ? '投注狀態依已儲存紀錄顯示。' : '已完成下注且盤口與水位相符時，才按上次分析登記。'}</p>
-      {view === 'ranking' ? previous.entries.map(renderEntry) : previousGroups.map((group, index) => <div className="betOrderGame" key={group.key}>
-        <div className="betOrderGameHead"><div><span>上次分析第 {index + 1} 場</span><strong>{name(group.entries[0].game.away)}（客）@ {name(group.entries[0].game.home)}（主）</strong></div><time>{time(group.gameDate)}（台灣）</time></div>
+      {view === 'ranking' ? previous.entries.map(renderEntry) : previousGroups.map(group => <div className="betOrderGame" key={group.key}>
+        <div className="betOrderGameHead"><div><span>歷史盤口</span><strong>{name(group.entries[0].game.away)}（客）@ {name(group.entries[0].game.home)}（主）</strong></div><time>{time(group.gameDate)}（台灣）</time></div>
         {group.entries.map(renderEntry)}
       </div>)}
     </section>}

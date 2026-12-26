@@ -9,6 +9,7 @@ import { canonicalReaderPayload, parseTai888Capture, readerMarketProperties } fr
 import { assessBoardCandidate, selectAuthoritativeBoard } from '../reader/board-selector.js';
 import { normalizeNbaReaderPayload } from '../lib/nba/reader.js';
 import { deriveNbaRawSeenHistory, reassembleNbaRawSeenBatch } from '../lib/nba/raw-seen-history.js';
+import { buildReaderSeenCapture } from '../lib/reader-seen-capture.js';
 
 const installedReaderVersion = JSON.parse(fs.readFileSync(new URL('../reader/manifest.json', import.meta.url), 'utf8')).version;
 const context = { globalThis: {} };
@@ -140,7 +141,43 @@ const record = (order, top, values) => ({ order, top, bottom: top + 20, text: va
   const parts = JSON.parse(gunzipSync(fs.readFileSync(new URL('./fixtures/nba/nba-seen-pregame-20261108.json.gz', import.meta.url))));
   const { evidence } = reassembleNbaRawSeenBatch(parts);
   const original = deriveNbaRawSeenHistory(parts);
+  assert.equal(original.derivedHash, '366e6cf83dc0bb7689e748fd431e0fe7e3e6dd051b2f79fcf548fb7a0d2aaaca', 'preserve the v2 archive digest');
   const sourceTable = evidence.tables[original.games[0].markets[0].source.tableIndex];
+  // Recompute the single-fragment capture hash for synthetic short rows.
+  // The missing moneyline and half handicap do not change the total's period.
+  function replayArchive(pairs, header = sourceTable.headers) {
+    const rows = [{ cells: pairs.map(pair => ({ pair })) }];
+    const input = { ...evidence, tables: [{ sectionTitle: sourceTable.sectionTitle, headers: header, rows }] };
+    const { readerVersion, observedAt, league } = input;
+    const part = buildReaderSeenCapture({ schema: 'READER-SEEN-CAPTURE-v1', evidence: input },
+      { deviceId: 'nba-history-test', headerVersion: readerVersion });
+    return deriveNbaRawSeenHistory([{ ...part, readerVersion, observedAt, league, receivedAt: observedAt, persistedAt: observedAt }]);
+  }
+  const parity = ['單', '0.930', '雙', '0.950'];
+  const full = [['11-08', '09:05'], ['CHA 黃蜂', 'ATL 老鷹[主]', 'grade'], ['4.5', '0.950', '0.950'],
+    ['214平', '大', '0.940', '小', '0.940'], parity];
+  const half = ['111平', '大', '0.930', '小', '0.960'];
+  for (const tail of [[], [parity], [[]], [[' ', '']]]) {
+    const result = replayArchive([...full, half, ...tail]);
+    assert.equal(result.derivationVersion, 'NBA-RAW-CREDIT-TABLE-HISTORY-v3');
+    assert.deepEqual(result.games[0].markets.map(m => [m.period, m.kind, m.line, m.source.columnIndex]),
+      [['FT', 'HANDICAP', '4.5', 2], ['FT', 'TOTAL', '214平', 3], ['HT', 'TOTAL', '111平', 5]]);
+    const ht = result.games[0].markets[2];
+    assert.deepEqual([ht.overWater, ht.underWater, ht.source.originalHeader, ht.source.originalCell, ht.executable],
+      [0.93, 0.96, '上半大小', half, false]);
+  }
+  for (const tail of [[parity], [['0.500', '1.620'], parity]]) {
+    const result = replayArchive([...full, ...tail]);
+    assert.equal(result.derivationVersion, 'NBA-RAW-CREDIT-TABLE-HISTORY-v2');
+    assert.deepEqual(result.games[0].markets.map(m => m.period), ['FT', 'FT']);
+  }
+  for (const pairs of [
+    [...full.slice(0, 4), [], half, parity], [...full, half.slice(0, 4), parity],
+    [...full, ['111平', '大', '0.930', '大', '0.960']], [...full, half, ['0.500', '1.620']],
+    [...full, half, ['單', '0.930']], [...full, half, half],
+  ]) assert.throws(() => replayArchive(pairs), { code: 'RAW_SEEN_RECOVERY_NO_MARKETS' });
+  assert.throws(() => replayArchive([...full, half], sourceTable.headers.slice(0, 8)),
+    { code: 'RAW_SEEN_RECOVERY_UNSUPPORTED_FORMAT' });
   function sourceRows(cell, index) {
     if (index === 0) return cell.pair;
     const split = index === 1 ? cell.pair.findIndex(value => value.includes('[主]')) : cell.pair.findIndex(value => /^\d\.\d{3}$/.test(value)) + 1;
