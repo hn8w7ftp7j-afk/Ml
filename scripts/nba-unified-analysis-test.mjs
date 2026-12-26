@@ -56,6 +56,12 @@ const payload = { league: 'NBA', modelVersion: 'nba-total-pace-rest-v1', status:
 const fresh = { ...task, nbaQuery: { ...task.nbaQuery, observedAt: new Date(now + 1000).toISOString() } };
 const ready = await analyzeNbaJobTask(task, async query => { assert.deepEqual(query, fresh.nbaQuery); return { ...payload, observedAt: query.observedAt }; }, async () => ({ tasks: [fresh] }));
 assert.equal(ready.ok, true); assert.equal(ready.task.nbaQuery.observedAt, fresh.nbaQuery.observedAt);
+assert.equal(ready.saved, false);
+const savedJob = await analyzeNbaJobTask(task, async (query, options) => {
+  assert.equal(options.expectedGame,task.game);
+  return {...payload, observedAt:query.observedAt, persistence:{persisted:true,status:'saved'}};
+}, async () => ({tasks:[fresh]}));
+assert.equal(savedJob.saved,true);
 const insufficient = await analyzeNbaJobTask(task, async () => ({ ...payload, status: 'insufficient', prediction: null, assessment: null, training: { availableGames: 0 } }), async () => ({ tasks: [task] }));
 assert.equal(insufficient.ok, false); assert.equal(insufficient.status, 422); assert.equal(insufficient.blocked, true);
 // The board may change after a worker has started, not just while it was queued.

@@ -1,6 +1,9 @@
 import { saveAnalysisJobProgress } from '../lib/analysis-job-progress-store.js';
 import { createAnalysisJobProgress } from '../lib/analysis-job-progress.js';
-import { FatalError, RetryableError, getWorkflowMetadata } from 'workflow';
+import { FatalError, RetryableError, getWorkflowMetadata, sleep } from 'workflow';
+import { loadNbaReaderSnapshot } from '../lib/nba/reader-store.js';
+import { nbaReaderPublicView } from '../lib/nba/reader.js';
+import { nbaReaderDisplayStatus } from '../lib/nba/reader-display.js';
 import { completionMessage, saveNotificationResult, sendPush } from '../lib/analysis-push.js';
 import { POST as analyzeRequest } from '../app/api/analyze/route.js';
 import { createBackgroundAnalysisAuthorization } from '../lib/security.js';
@@ -51,6 +54,21 @@ async function analyzeGameStep(task) {
 }
 
 analyzeGameStep.maxRetries = 2;
+
+// Probe the shared source only. A scan or heartbeat cannot refresh an expired
+// page. The normal analysis step still has to match the event and both quotes.
+async function nbaSourceReadyStep(date, after) {
+  'use step';
+  try {
+    const snapshot = await loadNbaReaderSnapshot(date);
+    if (snapshot?.league !== 'NBA' || snapshot.boardDate !== date) return false;
+    const now = Date.now();
+    const board = nbaReaderPublicView(snapshot, { now, boardDate: date });
+    return nbaReaderDisplayStatus(board, now) === 'fresh'
+      && !!board.nbaSourceUpdatedAt && board.nbaSourceUpdatedAt === board.pageActivityAt
+      && Date.parse(board.observedAt) > Date.parse(after);
+  } catch { return false; }
+}
 
 async function notifyCompletionStep(device, runId, result, preflightFailures) {
   'use step';
@@ -111,12 +129,34 @@ async function analyzeLeagueTasks(batch, tasks) {
 
   const results = [];
   const concurrency = batch.league === 'MLB' ? 2 : 1;
+  let waitedForNbaSource = false;
   for (let offset = 0; offset < tasks.length; offset += concurrency) {
     const group = tasks.slice(offset, offset + concurrency);
     const pending = new Set(group.map(task => Number(task.game.gamePk)));
     await publishProgressStep(runId, batch, results, [...pending]);
     await Promise.allSettled(group.map(async task => {
-      results.push(await settleGame(task));
+      let result = await settleGame(task);
+      // Keep this game pending while Reader recovers. Share a single bounded
+      // wait across the serial slate. Never replay an already saved analysis.
+      if (batch.league === 'NBA' && task.league === 'NBA' && !waitedForNbaSource
+        && result.blocked && !result.ok && ['NBA_ANALYSIS_QUOTE_EXPIRED', 'NBA_ANALYSIS_EXPIRED_DURING_REQUEST'].includes(result.code)) {
+        const tip = Date.parse(task.game.startTime);
+        const after = result.task?.nbaQuery?.observedAt || task.nbaQuery.observedAt;
+        if (tip > Date.now()) {
+          waitedForNbaSource = true;
+          try {
+            for (let i = 0; i < 7 && Date.now() + 10000 < tip; i++) {
+              await sleep('10s');
+              if (Date.now() >= tip) break;
+              if (await nbaSourceReadyStep(batch.date, after)) {
+                if (Date.now() < tip) result = await settleGame(task);
+                break;
+              }
+            }
+          } catch { /* Preserve the original blocked result if the probe fails. */ }
+        }
+      }
+      results.push(result);
       pending.delete(Number(task.game.gamePk));
       // The next serial game publishes this settlement together with its start.
       if (concurrency > 1 || offset + group.length === tasks.length) {

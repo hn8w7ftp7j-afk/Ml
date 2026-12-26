@@ -38,6 +38,10 @@ await blocked('NBA_ANALYSIS_QUOTE_CHANGED', schedule, { ...snapshot, observedAt:
 await blocked('NBA_ANALYSIS_QUOTE_EXPIRED', schedule, { ...snapshot, observedAt: new Date(epoch - 180001).toISOString(), pageActivityAt: new Date(epoch - 180001).toISOString() }, {}, { ...query, observedAt: new Date(epoch - 180001).toISOString() });
 await blocked('NBA_ANALYSIS_SCHEDULE_UNVERIFIED', { ...schedule, sources: [{ status: 'stale' }] });
 await blocked('NBA_ANALYSIS_GAME_UNVERIFIED', { ...schedule, data: { games: [game, game] } });
+for (const changed of [{ away: team(9) }, { home: team(7) }, { startTime:'2026-10-05T01:01:00Z' },
+  { league:'MLB' }, { taipeiDate:'2026-10-06' }]) {
+  await blocked('NBA_ANALYSIS_GAME_UNVERIFIED', schedule, snapshot, { expectedGame:{ ...game, ...changed } });
+}
 await blocked('NBA_ANALYSIS_GAME_UNVERIFIED', { ...schedule, data: { games: [{ ...game, home: team(6) }] } });
 for (const change of [{ status: 'live' }, { completed: true }, { timeConfirmed: false }, { startTime: observedAt }]) {
   const candidate = { ...game, ...change };
