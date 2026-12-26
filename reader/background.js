@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.85';
+const VERSION = '2.1.86';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -79,6 +79,9 @@ function syncExceptionCode(error) {
 let running;
 let pendingRerun;
 let mutationTimer;
+let nbaChangePending = false;
+let lastNbaChangeRead = -Infinity;
+const BOARD_DEBOUNCE_MS = 3500;
 const recoveryCooldownByTab = new Map();
 const RECOVERY_COOLDOWN_MS = 90_000;
 const SOCCER_CONFLICT_RECOVERY_PREFIX = 'soccerConflictRecoveryV1:';
@@ -237,10 +240,27 @@ chrome.alarms.onAlarm.addListener(event => { if (event.name === MARKET_ARCHIVE_A
 chrome.alarms.onAlarm.addListener(event => {if(event.name===SEEN_CAPTURE_ALARM)getSeenOutbox().flush().catch(()=>{});});
 chrome.alarms.onAlarm.addListener(event => { if (event.name === DIAGNOSTIC_ALARM) getDiagnosticOutbox().flush().catch(() => {}); });
 chrome.alarms.onAlarm.addListener(event => { if (event.name === ALARM) syncNow('alarm').catch(() => {}); });
+
+// One sync reads every source. Ordinary redraws still need a quiet period,
+// but no tab can postpone a confirmed change once its read is scheduled.
+// Coalesce bursts of real changes too, keeping the normal scan interval.
+function scheduleBoardRead(reason, preferredTabId, nbaChanged = false) {
+  if (nbaChangePending) return;
+  clearTimeout(mutationTimer);
+  nbaChangePending = nbaChanged;
+  const delay = nbaChanged
+    ? Math.max(350, BOARD_DEBOUNCE_MS - Math.max(0, Date.now() - lastNbaChangeRead))
+    : reason === 'frame-ready' ? 1800 : BOARD_DEBOUNCE_MS;
+  mutationTimer = setTimeout(() => {
+    nbaChangePending = false;
+    if (nbaChanged) lastNbaChangeRead = Date.now();
+    syncNow(reason, preferredTabId).catch(() => {});
+  }, delay);
+}
+
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status !== 'complete' || !safeUrl(tab.url)) return;
-  clearTimeout(mutationTimer);
-  mutationTimer = setTimeout(() => syncNow('tab-loaded', tab.active === true ? tabId : null).catch(() => {}), 3500);
+  scheduleBoardRead('tab-loaded', tab.active === true ? tabId : null);
 });
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if(message?.type==='TAI888_SEEN_CAPTURE') {
@@ -263,8 +283,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     setAutoEnabled(Boolean(message.enabled)).then(reply).catch(error => reply({ ok: false, error: error.message }));
     return true;
   }
-  if (message?.type === 'TAI888_BOARD_MUTATED') { const preferredTabId = sender?.tab?.active === true ? sender.tab.id : null; clearTimeout(mutationTimer); mutationTimer = setTimeout(() => syncNow('mutation', preferredTabId).catch(() => {}), 3500); }
-  if (message?.type === 'TAI888_FRAME_READY') { const preferredTabId = sender?.tab?.active === true ? sender.tab.id : null; clearTimeout(mutationTimer); mutationTimer = setTimeout(() => syncNow('frame-ready', preferredTabId).catch(() => {}), 1800); }
+  const preferredTabId = sender?.tab?.active === true ? sender.tab.id : null;
+  if (message?.type === 'TAI888_BOARD_MUTATED') {
+    const nbaChanged = message.nbaQuoteChanged === true && Array.isArray(message.leagues)
+      && message.leagues.includes('NBA') && seenSenderAllowed(sender);
+    scheduleBoardRead('mutation', preferredTabId, nbaChanged);
+  }
+  if (message?.type === 'TAI888_FRAME_READY') scheduleBoardRead('frame-ready', preferredTabId);
 });
 
 async function ensureAlarm() {

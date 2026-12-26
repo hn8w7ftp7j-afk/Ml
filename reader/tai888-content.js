@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.85';
+  const READER_VERSION = '2.1.86';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -102,6 +102,7 @@
   // was injected (e.g. recovery of a long-open suspended tab).
   const loadedAt = Math.floor(Number(globalThis.performance?.timeOrigin) || 0);
   const nbaPaintedChanges = new WeakMap();
+  const nbaPendingQuotes = new Map();
   let nbaSourceAt = loadedAt > 0 && loadedAt <= Date.now() ? loadedAt : 0;
   let nbaSourceKind = nbaSourceAt ? 'DOCUMENT_LOAD' : null;
   let nbaPreviousQuotes;
@@ -301,7 +302,8 @@
     // Match the parser's one- or two-digit dates and hours, also when
     // checking earlier game rows between this quote and its heading.
     const gameTime = /^(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01]) (?:[01]?\d|2[0-3]):[0-5]\d\b/;
-    if (!gameTime.test(label(cells[0]))) return null;
+    const start = label(cells[0]).match(gameTime)?.[0];
+    if (!start) return null;
 
     // Require the actual heading and header in this physical table. Stop at
     // any intervening non-event row, including a new period or league.
@@ -319,16 +321,19 @@
       } else return null;
     }
     if (!header || !nba) return null;
-    // A six-cell row under a nine-column header can have no half markets.
-    // Only the exact six-column header puts half prices in the last two cells.
+    // Under a nine-column heading a packed row may omit the moneyline,
+    // half spread and trailing parity. Only a marked total proves slot 5.
     if (header.length !== 9 && count !== header.length) return null;
     const compact = header.length === 6;
-    const half = compact ? all.slice(4) : count >= 8 ? all.slice(-3, -1) : [];
+    const packed = header.length === 9 && count <= 7 && oddEven.test(label(cells[4]))
+      && (count === 6 || !label(cells[6]) || oddEven.test(label(cells[6])))
+      && markedHalfTotal(textRows(cells[5])) && !hasExplicitMarketLock(row);
+    const half = compact ? all.slice(4) : packed ? [cells[5]] : count >= 8 ? all.slice(-3, -1) : [];
     if (!boxed && all.filter(cell => !half.includes(cell)).some((cell, i) => cell !== cells[i])) return null;
     let vacantParity = false;
     if (compact) {
       if (half.some(cell => oddEven.test(label(cell)))) return null;
-    } else {
+    } else if (!packed) {
       if (cells.length === 7 && !/^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))
         || cells.length === 8 && /^\d\.\d{3} \d\.\d{3}$/.test(label(cells[5]))) return null;
       // Parity prices can be absent while spread and total cells update.
@@ -390,15 +395,30 @@
         }
         return true;
       } });
-      if (rows.length) changedNodes.push(...changed);
+      if (packed && cell === cells[5] && !markedHalfTotal(rows)) return [];
+      if (rows.length && changed.length) {
+        const market = cell === all[2] ? 2 : cell === all[3] ? 3 : cell === half.at(-1) ? 7 : 6;
+        const pair = rows.map(line => line.text), teams = teamRows.map(team => team.code);
+        if (teamRows[0].homeMarked) { teams.reverse(); pair.reverse(); }
+        const quote = nbaQuoteKey(start, teams, market, pair);
+        for (const node of changed) changedNodes.push({ node, quote });
+      }
       return rows;
     }
     function confirmChanges() {
       // A node has to be painted both at mutation time and at the live read.
       // An invisible backup price subsequently unhidden by CSS cannot renew it.
-      for (const node of changedNodes) {
-        if (nbaEvidence.targets) nbaPaintedChanges.set(node, nbaEvidence.at);
-        else nbaEvidence.at = Math.max(nbaEvidence.at, nbaPaintedChanges.get(node));
+      for (const { node, quote } of changedNodes) {
+        if (nbaEvidence.targets) {
+          if (nbaPreviousQuotes?.has(quote)) continue;
+          // A repeated render before the debounce fires, even on a new node,
+          // must keep the first timestamp for this quote.
+          if (!nbaPendingQuotes.has(quote)) nbaPendingQuotes.set(quote, nbaEvidence.at);
+          nbaPaintedChanges.set(node, { at: nbaPendingQuotes.get(quote), quote });
+        } else {
+          const event = nbaPaintedChanges.get(node);
+          if (event.quote === quote) nbaEvidence.changes.set(quote, Math.max(nbaEvidence.changes.get(quote) || 0, event.at));
+        }
       }
       changedNodes.length = 0;
     }
@@ -680,7 +700,7 @@
 
   function collectRecords(dom) {
     const elements = collectCandidateElements(dom);
-    const nbaEvidence = { at: 0 };
+    const nbaEvidence = { changes: new Map() };
     const records = [];
     const seen = new Set();
     // Reuse painted cells by node, never by text or position. A generic
@@ -828,15 +848,50 @@
     }));
   }
 
-  function nbaSourceEvidence(normalized, changedAt) {
+  function markedHalfTotal(rows) {
+    if (rows.length !== 2) return false;
+    const sides = new Set(), lines = new Set();
+    for (const row of rows) {
+      const text = row.text.replace(/＋/g, '+').replace(/[－–—−]/g, '-');
+      const match = text.match(/^([大小平\d\s.+/-]+)\s(\d\.\d{3})$/);
+      if (!match || +match[2] < 0.01 || +match[2] > 3) return false;
+      const side = match[1].replace(/[^大小]/g, '');
+      if (side.length !== 1) return false;
+      sides.add(side);
+      const line = match[1].replace(side, '').trim().replace(/\s*([+-]|平)\s*/g, '$1');
+      if (!line) continue;
+      if (!/^\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)?(?:平|[+-]\d{1,3})?$/.test(line)) return false;
+      lines.add(line);
+    }
+    return sides.size === 2 && lines.size === 1;
+  }
+
+  // Match an actual painted quote to the same teams and normalized market.
+  // A clock tick, board reorder or redraw of an unchanged price proves nothing.
+  function nbaQuoteKey(start, teams, market, pair) {
+    const values = pair.map(value => value.replace(/\s/g, '').replace(/＋/g, '+').replace(/[－–—−]/g, '-'));
+    if (market === 3 || market === 7) values.sort();
+    return JSON.stringify([start, teams, market, values]);
+  }
+
+  function nbaSourceEvidence(normalized, changes) {
     if (normalized.tables.length) {
-      const quotes = JSON.stringify(normalized.tables.flatMap(table => table.rows.map(row =>
-        [row.awayCode, row.homeCode, ...[2, 3, 6, 7].map(i => row.cells[i]?.pair)])));
-      // A scan can expose a different quote by switching CSS visibility.
-      // Only a confirmed quote mutation can advance the document clock.
+      const quotes = new Set();
+      let changedAt = 0;
+      for (const table of normalized.tables) for (const row of table.rows) {
+        // Normalization puts the away side first, including in the time cell.
+        const time = row.cells[0].pair.join(' ');
+        const start = [time.match(/\d{1,2}-\d{1,2}/)?.[0], time.match(/\d{1,2}:\d{2}/)?.[0]].join(' ');
+        const teams = row.cells[1].pair.map(value => value.split('-')[0].trim());
+        for (const i of [2, 3, 6, 7]) {
+          const quote = nbaQuoteKey(start, teams, i, row.cells[i].pair);
+          quotes.add(quote);
+          if (!row.marketLocked && !nbaPreviousQuotes?.has(quote)) changedAt = Math.max(changedAt, changes.get(quote) || 0);
+        }
+      }
       if (changedAt > nbaSourceAt) {
         nbaSourceAt = changedAt;
-        nbaSourceKind = nbaPreviousQuotes && nbaPreviousQuotes !== quotes ? 'NBA_MARKET_CHANGE' : 'NBA_QUOTE_RENDER';
+        nbaSourceKind = nbaPreviousQuotes ? 'NBA_MARKET_CHANGE' : 'NBA_QUOTE_RENDER';
       }
       nbaPreviousQuotes = quotes;
     }
@@ -1040,7 +1095,7 @@
         : normalizer.normalizeRowRecords(records, { expectedLeague: league });
       if (!normalized.tables.length && !normalized.diagnostics?.sawLeagueMarker) continue;
       const fingerprint = stableMarketFingerprint(normalized, { soccer: ['EPL','UCL'].includes(league) });
-      const nbaSource = league === 'NBA' ? nbaSourceEvidence(normalized, nbaEvidence.at) : null;
+      const nbaSource = league === 'NBA' ? nbaSourceEvidence(normalized, nbaEvidence.changes) : null;
       if (nbaSource) {
         if (updateActivity) fingerprintByLeague[league] = fingerprint;
         activityByLeague[league] = nbaSourceAt;
@@ -1208,11 +1263,16 @@
     }
     // Persist this observed state now. The existing live-analysis debounce can
     // rescan later without erasing a transient/invalid/conflicting quote here.
+    const nbaQuotePending = nbaPendingQuotes.size > 0;
     captureSeenMutation('MUTATION', captureDom(), nbaEvidence);
     if (!liveNormalizerAvailable) return;
     pendingMutations.push(...mutations);
+    // Pin the first candidate's deadline. Later updates are still archived
+    // and checked together, but a one-second countdown cannot starve it.
+    if (nbaQuotePending) return;
     clearTimeout(mutationTimer);
     mutationTimer = setTimeout(() => {
+      nbaPendingQuotes.clear();
       const mutationsToAssess = pendingMutations;
       pendingMutations = [];
       const marketElements = marketMutationElements();
@@ -1223,12 +1283,14 @@
       const before = { ...fingerprintByLeague };
       const beforeNba = nbaSourceAt;
       const captures = captureAll({ verifiedBoardRefreshAt, captureReason: 'MUTATION' });
+      const nbaQuoteChanged = nbaSourceAt > beforeNba && nbaSourceKind === 'NBA_MARKET_CHANGE';
       const activeLeagues = captures
         .map(item => item.league)
         .filter(league => league === 'NBA'
           ? nbaSourceAt > beforeNba || before[league] !== fingerprintByLeague[league]
           : verifiedBoardRefreshAt > 0 || before[league] !== fingerprintByLeague[league]);
-      if (activeLeagues.length) notifyBackground({ type: 'TAI888_BOARD_MUTATED', leagues: activeLeagues });
+      if (activeLeagues.length) notifyBackground({ type: 'TAI888_BOARD_MUTATED', leagues: activeLeagues,
+        ...(nbaQuoteChanged ? { nbaQuoteChanged: true } : {}) });
     }, 2500);
   }
 

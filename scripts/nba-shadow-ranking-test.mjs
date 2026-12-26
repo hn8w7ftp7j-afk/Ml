@@ -192,6 +192,8 @@ for (const missing of [{ nbaSourceUpdatedAt: undefined, readerVersion: '2.1.78' 
   const show = quote => render([{ ...old, game, quote }], now);
   const link = input => show(input).find(node => node?.type === 'a')?.props.href;
   assert.equal(link(board), '/market-line-history?league=NBA&from=2026-10-06&through=2026-10-06&gameKey=07%3A05%7CMEM%7CATL');
+  assert.ok(show(board).filter(n=>n?.type==='details').every(d=>!nodes(d).includes('查看本場盤口變動')),
+    'readers can inspect a changed line without expanding the model details');
   const away = readerTeams.resolveNbaReaderTeam('GSW');
   const aliasRow = { ...old, game: { ...game, away }, quote: { ...board, away, awayCode: 'GSW' } };
   assert.ok(render([aliasRow], now).some(el => el?.props?.href?.endsWith('07%3A05%7CGSW%7CATL')));
@@ -208,6 +210,25 @@ for (const missing of [{ nbaSourceUpdatedAt: undefined, readerVersion: '2.1.78' 
   const next = make(401999008, { ...quotes, firstHalfTotal: moved.firstHalfTotal });
   assert.ok(next.result.marketAnalyses.firstHalfTotal.sides.under.pushProbability > 0);
   assert.ok(render([{ ...next, game, quote: moved }], now).includes('分析盤口｜'));
+}
+// Synthetic change on the same side, same water. Never attach the previous
+// S to a changed first-half handicap, even while recomputation is pending.
+{
+  const original = make(401999009, { ...quotes, firstHalfRunline: { line:'3+50', lineSide:'home', homeWater:.94, awayWater:.94 } });
+  const away = { ...readerTeams.resolveNbaReaderTeam('CHA'), name:'夏洛特黃蜂' };
+  const home = { ...readerTeams.resolveNbaReaderTeam('ATL'), name:'亞特蘭大老鷹' };
+  const game = { ...original.game, away, home };
+  const board = { ...original.quote, league:'NBA', boardDate:date, boardTime:'04:35', marketStatus:'open',
+    away, home, awayCode:'CHA', homeCode:'ATL' };
+  for (const line of ['2', '2平', '2.5']) {
+    const updated = { ...original, game, quote:{ ...board, firstHalfRunline:{ ...board.firstHalfRunline, line } } };
+    assert.equal(buildNbaShadowRanking([updated],date,now,'firstHalfRunline').entries.length,0);
+    const card = render([updated],now).find(n=>n?.props?.['data-nba-rank-key']===`${game.id}:firstHalfRunline:away`);
+    const contents = nodes(card);
+    assert.ok(contents.includes('歷史 S') && contents.includes('3+50'));
+    assert.ok(contents.includes(`目前 Reader｜亞特蘭大老鷹讓 ${line}｜夏洛特黃蜂受讓水位 0.940`));
+    assert.ok(contents.some(n=>n?.props?.href?.endsWith('04%3A35%7CCHA%7CATL')));
+  }
 }
 // The archived CHI/CHA observation moved from home 1.5 to home 2+50,
 // both at 0.94. Keep the saved score bound to its original quote.

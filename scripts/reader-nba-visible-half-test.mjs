@@ -111,7 +111,9 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
     chrome: { runtime: { id: 'fixture', sendMessage: async message => { messages.push(message); return {}; },
       onMessage: { addListener(fn) { handler = fn; } } } },
     addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
-    setInterval() {}, setTimeout(fn) { debounce = fn; }, clearTimeout() { debounce = null; },
+    setInterval() {},
+    setTimeout(fn, delay) { debounce = { fn, due: clock + delay }; return debounce; },
+    clearTimeout(timer) { if (timer === debounce) debounce = null; },
   });
   for (const script of modules) script.runInContext(context);
   const league = mode === 'baseball' ? 'MLB' : 'NBA';
@@ -120,10 +122,17 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
     assert.equal(response.ok, true);
     return response.capture.captures.find(item => item.league === league);
   }
+  function advance(ms) {
+    clock += ms;
+    if (debounce && debounce.due <= clock) {
+      const { fn } = debounce;
+      debounce = null;
+      fn();
+    }
+  }
   function mutate(mutation) {
     observer([mutation]);
-    clock += 2500;
-    debounce();
+    advance(2500);
     return scan();
   }
   const live = scan();
@@ -136,7 +145,48 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
     assert.equal(response.readerVersion, manifest.version);
     return early ? response.canRenewBackground : response.unattended;
   }
-  return { cells, game, scan, mutate, resources, live, nodes, table, document, listeners, unattended };
+  return { cells, game, scan, mutate, resources, live, nodes, table, document, listeners, unattended,
+    observer, advance, messages };
+}
+
+function boardChanges(reader) {
+  return reader.messages.filter(m => m.type === 'TAI888_BOARD_MUTATED' && m.leagues.includes('NBA'));
+}
+
+for (const nextLine of ['2平', '2']) {
+  const quotes = structuredClone(columns);
+  quotes[1] = ['CHA 黃蜂', '滾球', 'ATL 老鷹[主]'];
+  quotes[6] = ['0.940', '3+50 0.960'];
+  const reader = capture('ordinary', true, { quotes });
+  const row = reader.table.children.at(-1);
+  const fragment = row.children[6].children[1].fragments[0];
+  const update = { type: 'characterData', target: reader.nodes.get(fragment) };
+  const tick = { type: 'childList', target: row, addedNodes: [row.children[0]] };
+  assert.equal(reader.game.firstHalfRunline.line, '3+50');
+  reader.advance(1000);
+  const changedAt = clock;
+  fragment.text = nextLine;
+  reader.observer([update]);
+  // No manual scan or quiet window. The one-second timer must not suppress
+  // the price change or turn a repeated write into a new source refresh.
+  for (let i = 0; i < 2; i++) {
+    reader.advance(1000);
+    reader.observer([tick, update]);
+  }
+  reader.advance(500);
+  assert.deepEqual(boardChanges(reader).map(m => m.nbaQuoteChanged), [true]);
+  const changed = reader.scan();
+  assertSource(changed, changedAt, 'NBA_MARKET_CHANGE');
+  const game = snapshot(changed).games[0];
+  assert.deepEqual([game.awayCode, game.homeCode, game.firstHalfRunline.line, game.firstHalfRunline.lineSide],
+    ['CHA', 'ATL', nextLine, 'home']);
+  for (let i = 0; i < 8; i++) {
+    reader.advance(1000);
+    reader.observer([tick, update]);
+  }
+  reader.advance(181000);
+  assertSource(reader.scan(), changedAt, 'NBA_MARKET_CHANGE');
+  assert.equal(boardChanges(reader).length, 1);
 }
 
 {
@@ -150,6 +200,17 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
     assert.deepEqual([g.awayCode, g.homeCode, g.fullTotal.line, g.firstHalfTotal?.line,
       g.firstHalfTotal?.overWater, g.firstHalfTotal?.underWater, g.firstHalfRunline],
       ['CHA', 'ATL', '214平', '111平', 0.93, 0.95, null]);
+    const reader = capture('ordinary', true, { quotes: [...full, columns[7], ...tail] });
+    const fragment = reader.table.children.at(-1).children[5].children[0].fragments[0];
+    reader.advance(181000);
+    const changedAt = clock;
+    fragment.text = '111平';
+    const changed = reader.mutate({ type: 'characterData', target: reader.nodes.get(fragment) });
+    assertSource(changed, changedAt, 'NBA_MARKET_CHANGE');
+    const game = snapshot(changed).games[0];
+    assert.deepEqual([game.fullTotal.line, game.firstHalfTotal.line, game.firstHalfRunline],
+      ['214平', '111平', null]);
+    assert.deepEqual(boardChanges(reader).map(m => m.nbaQuoteChanged), [true]);
   }
   const reversed = read([...full, [...total].reverse(), columns[8]]).firstHalfTotal;
   assert.deepEqual([reversed.line, reversed.overWater, reversed.underWater], ['111平', 0.93, 0.95]);
@@ -162,6 +223,23 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
     assert.equal(g.firstHalfRunline, null);
   }
   const packed = [...full, total, columns[8]];
+  for (const [quotes, headings] of [
+    [[...full, columns[5], columns[8]]],
+    [[...full, total, columns[5]]],
+    [[...full, ['111平 大 0.930', '大 0.950']]],
+    [[...full, ['111平 大 0.930', '115平 小 0.950'], columns[8]]],
+    [[...full, ['111平 大 0.930', '小 0.000'], columns[8]]],
+    [[...full.slice(0, 4), columns[5], total, columns[8]]],
+    [packed, headers.map(h => h === '上半大小' ? '上半大小(主隊)' : h)],
+  ]) {
+    const reader = capture('ordinary', true, { quotes, headings });
+    const fragment = reader.table.children.at(-1).children[5].children[0].fragments[0];
+    reader.advance(181000);
+    fragment.text = fragment.text === '1.420' ? '1.430' : '112平';
+    const changed = reader.mutate({ type: 'characterData', target: reader.nodes.get(fragment) });
+    assert.equal(changed.nbaSourceUpdatedAt, reader.live.nbaSourceUpdatedAt);
+    assert.equal(boardChanges(reader).some(m => m.nbaQuoteChanged), false);
+  }
   assert.equal(read(packed, headers.map(h => h === '獨贏' ? '其他' : h)).firstHalfTotal, null);
   assert.equal(read([...full.slice(0, 4), columns[5], total, columns[8]]).firstHalfTotal, null);
   for (const label of ['上半大小(主隊)', '上半大小（單隊）', '上半大小 TEAM TOTAL']) {
@@ -306,18 +384,18 @@ for (const boxed of [true, false]) {
   assertSource(changed, newQuoteAt, 'NBA_MARKET_CHANGE');
   assert.equal(parseTai888Capture(changed, new Date(clock)).games[0].fullTotal.line, '237平');
   clock += 60000;
-  const sameQuoteAt = clock;
   const half = row.children[7];
-  assertSource(mutate({ type: 'childList', target: half, addedNodes: [half.children[0]] }), sameQuoteAt, 'NBA_QUOTE_RENDER');
+  // Neither reinserting the same painted quote nor redrawing an entire
+  // unchanged row is proof of a source refresh.
+  assertSource(mutate({ type: 'childList', target: half, addedNodes: [half.children[0]] }), newQuoteAt, 'NBA_MARKET_CHANGE');
   clock += 60000;
   // Neither the moneyline nor a non-market subtree is NBA quote evidence.
-  assertSource(mutate({ type: 'childList', target: row, addedNodes: [row.children[5]] }), sameQuoteAt, 'NBA_QUOTE_RENDER');
+  assertSource(mutate({ type: 'childList', target: row, addedNodes: [row.children[5]] }), newQuoteAt, 'NBA_MARKET_CHANGE');
   total.color = 'transparent';
-  assertSource(scan(), sameQuoteAt, 'NBA_QUOTE_RENDER');
+  assertSource(scan(), newQuoteAt, 'NBA_MARKET_CHANGE');
   total.color = '';
-  assertSource(scan(), sameQuoteAt, 'NBA_QUOTE_RENDER');
-  const redrawAt = clock;
-  assertSource(mutate({ type: 'childList', target: table, addedNodes: [row] }), redrawAt, 'NBA_QUOTE_RENDER');
+  assertSource(scan(), newQuoteAt, 'NBA_MARKET_CHANGE');
+  assertSource(mutate({ type: 'childList', target: table, addedNodes: [row] }), newQuoteAt, 'NBA_MARKET_CHANGE');
 }
 assertSource(capture('ordinary', true, { timeOrigin: 0 }).live, null, null);
 assertSource(capture('ordinary').live, at, 'DOCUMENT_LOAD');

@@ -122,9 +122,10 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         {entry.previousAnalysis && <div className="scoreMeta">{readerMarketText(row, entry, now)}</div>}
         {!entry.previousAnalysis && <><div className="scoreMeta">Reader 讀盤 {clock(row.observedAt)}（台灣）</div>
           <div className="scoreMeta">{sourceClock(row)}</div></>}
-        <small>開賽 {time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small><details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {clock(row.result.source?.quoteObservedAt || row.result.observedAt)}（台灣）｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
+        <small>開賽 {time(entry.game.startTime)}（台灣）{cup && `｜${cup}`}</small>
+        {history && <div className="scoreMeta"><a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a></div>}
+        <details className="rankingDetails"><summary>估計明細</summary><p>分析用盤口 {clock(row.result.source?.quoteObservedAt || row.result.observedAt)}（台灣）｜走水 {pct(entry.pushProbability)}｜誤差樣本 {entry.samples ?? '—'} 筆。W／R 為每 100 元含退水淨額。</p>
           <p>讀盤時間為 Reader 掃描時間。原盤時間記錄 NBA 頁面最近一次載入、報價重繪或變動，個別盤口可能維持原價。實際盤口或水位不同時，這筆評分不適用。</p>
-          {history && <a href={history} target="_blank" rel="noopener noreferrer">查看本場盤口變動</a>}
         </details>
         {locked && <NbaBetRecordButton readOnly entry={entry}/>}
       </div>{!locked && <div className="rankActionStack">
