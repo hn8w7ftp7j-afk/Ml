@@ -149,7 +149,7 @@ import { exhaustedRequestRetryError } from '../lib/request-retry-error.js';
 import { prepareLeagueReaderPreflight } from '../lib/all-league-reader-preflight.js';
 
 const VERSION = APP_VERSION;
-const READER_DOWNLOAD_PATH = '/downloads/Tai888-Reader-v2.1.83-EPL-UCL.zip';
+const READER_DOWNLOAD_PATH = '/downloads/Tai888-Reader-v2.1.84-EPL-UCL.zip';
 const STORAGE = 'sports-positive-ev-v10-0-0';
 const BET_BACKUP_STORAGE = 'sports-positive-ev-bets-backup-v2';
 const BET_CLOUD_MIGRATION_STORAGE = 'sports-positive-ev-bets-cloud-migrated-v1';
@@ -5522,7 +5522,7 @@ export default function Home() {
           </select></label>
           <button className="primary" disabled={analysisBusy || !openSelection} onClick={() => startWithCompletionNotification(() => recheckReaderItem(openSelection))}>只分析這一場</button>
           <button className="secondary" disabled={analysisBusy} onClick={async () => { await resumeSavedAnalysis(); await baseballScope.refresh(); }}>載入先前分析（不重算）</button>
-          <a className="secondary readerDownload" href={READER_DOWNLOAD_PATH} download>下載 Reader v2.1.83</a>
+          <a className="secondary readerDownload" href={READER_DOWNLOAD_PATH} download>下載 Reader v2.1.84</a>
           <details className="details"><summary>Reader更新紀錄（本分頁）</summary><pre>{JSON.stringify(readerTrace.filter(row => row.league === league), null, 2)}</pre></details>
         </div>
         <div className={'providerState ' + (activeBoard.length ? 'ready' : 'missing')}>

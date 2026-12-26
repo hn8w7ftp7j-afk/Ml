@@ -129,11 +129,11 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
   const raw = messages.find(m => m.evidence?.league === league)?.evidence;
   const cells = raw.tables.flatMap(t => t.rows).find(row => row.cells[0]?.pair[0] === '12-15').cells;
   const game = live && parseTai888Capture(live, new Date(at)).games[0];
-  function unattended() {
+  function unattended(early = false) {
     handler({ type: 'TAI888_NBA_IDLE_CHECK' }, {}, result => { response = result; });
-    assert.deepEqual(Object.keys(response).sort(), ['ok', 'readerVersion', 'unattended']);
+    assert.deepEqual(Object.keys(response).sort(), ['canRenewBackground', 'ok', 'readerVersion', 'unattended']);
     assert.equal(response.readerVersion, manifest.version);
-    return response.unattended;
+    return early ? response.canRenewBackground : response.unattended;
   }
   return { cells, game, scan, mutate, resources, live, nodes, table, document, listeners, unattended };
 }
@@ -142,11 +142,17 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
   const { document, listeners, unattended, table } = capture('wide-header', true, { boxed: true, full: true });
   document.readyState = 'complete';
   document.querySelectorAll = () => [];
-  clock += 179_999;
+  clock += 119_000;
+  assert.equal(unattended(true),false,'visible document stays protected');
+  document.visibilityState = 'hidden';
+  assert.equal(unattended(true),true,'untouched background document may renew');
+  assert.equal(unattended(),false,'foreground path still requires three minutes');
+  clock += 60_999;
   assert.equal(unattended(), false);
   clock++;
   assert.equal(unattended(), true);
   listeners.pointerdown[0]({ isTrusted: true });
+  assert.equal(unattended(true),false,'user activity protects a background tab too');
   assert.equal(unattended(), false);
   clock += 180_001;
   assert.equal(unattended(), true);
@@ -155,6 +161,7 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
   document.querySelectorAll = () => [];
   listeners.input[0]({ isTrusted: true });
   clock += 180_001;
+  assert.equal(unattended(true), false, 'editing protects even a hidden tab');
   assert.equal(unattended(), false, 'editing permanently protects this selected document');
 }
 
