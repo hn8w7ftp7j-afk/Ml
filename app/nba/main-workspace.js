@@ -13,7 +13,7 @@ import { NbaBetRecordProviders, NbaBetRecordButton, NbaBetRecords } from './bet-
 import AnalysisNotificationControl from '../analysis-notification-control.js';
 import AllLeagueProgress from '../all-league-progress.js';
 import { backgroundStartWasDefinitivelyRejected } from '../../lib/background-start-request-journal.js';
-import { loadNbaUpcomingBoard, loadNbaOpenBoards, nbaDisplayRows, nbaOpenRow, nbaCompletionSummary, nbaNavigationDate } from '../../lib/nba/analysis-ui-policy.js';
+import { loadNbaUpcomingBoard, loadNbaOpenBoards, nbaDisplayRows, nbaPendingRecheck, nbaOpenRow, nbaCompletionSummary, nbaNavigationDate } from '../../lib/nba/analysis-ui-policy.js';
 import { prepareNbaNotification } from '../../lib/nba/analysis-notification-start.js';
 import { nbaBatchFinished, summarizeNbaBatchOutcome } from '../../lib/nba/analysis-outcome.js';
 import { nbaOpeningMarketCoverage } from '../../lib/nba/league-indicator.js';
@@ -215,7 +215,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
   const displayRows = useMemo(() => openDates ? nbaDisplayRows(allRows, openDates, now) : allRows, [allRows, openDates, now]);
   const rows = useMemo(() => openDates ? displayRows.filter(row => !row.awaitingQuote) : displayRows, [displayRows, openDates]);
   const awaitingRows = displayRows.filter(row => row.awaitingQuote);
-  const readerStatus = openDates && !rows.length && loadedReaderStatus === 'fresh' ? (awaitingRows.length ? 'stale' : 'waiting') : loadedReaderStatus;
+  const readerStatus = openDates && !rows.length && loadedReaderStatus === 'fresh' ? (awaitingRows.some(row => row.observedAt) ? 'stale' : 'waiting') : loadedReaderStatus;
   const ledgerDates = openDates && [...new Set(displayRows.map(row => row.game.taipeiDate))];
   const readerWait = useRef(null);
   // A new selection or incoming job supersedes a pending local click.
@@ -291,7 +291,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
     }
     if (recheck) holdQuotes('正在重新核對 Reader 盤口');
     try {
-      const board = scope ? await loadNbaOpenBoards({ dates: scope.dates, loadBoard }) : await loadNbaUpcomingBoard({
+      const board = scope ? await loadNbaOpenBoards({ dates: scope.dates, loadBoard, previous: rowsRef.current }) : await loadNbaUpcomingBoard({
         selectedDate: target,
         manual: !followLatest || explicitDate.current || ['running', 'starting'].includes(jobRef.current?.status),
         loadReader: () => api('/api/nba/reader', { signal }),
@@ -408,9 +408,13 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
             if (recheckBoard) {
               // A line may have moved while the job ran. Until a new board
               // confirms it, the finished score belongs to its saved quote.
-              const analyzed = new Set((batch.results || []).map(entry => entry.task?.game?.id));
-              next = next.map(row => analyzed.has(row.game.id)
-                ? { ...row, canAnalyze: false, reason: '分析後盤口待核對' } : row);
+              const analyzed = new Map((batch.results || []).map(entry => [entry.task?.game?.id, entry.task?.game]));
+              next = next.map(row => {
+                const game = analyzed.get(row.game.id);
+                if (!game || !sameNbaAnalysisGame(row.game, game)) return row;
+                return openScopeRef.current ? nbaPendingRecheck(row)
+                  : { ...row, canAnalyze: false, reason: '分析後盤口待核對' };
+              });
             }
             setRows(next); rowsRef.current = next;
             setProgress(finished ? null : { summary: nbaCompletionSummary(batch) });
@@ -554,7 +558,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
         <button className="primary" disabled={busy || readOnlyBoard || !rows.some(row => row.game.sourceId === selected)} onClick={() => analyze(selected)}>只分析這一場</button>
         {!openScope && <button className="secondary" disabled={busy || loading} onClick={() => { explicitDate.current = false; onDateChange(dateRef.current, false); void load(); }}>跟隨最新盤日</button>}
         {!openScope && <button className="secondary" disabled={starting || !job} onClick={() => { setDate(job.date); setReconnectRevision(value => value + 1); }}>載入先前分析</button>}
-        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.83-EPL-UCL.zip" download>下載 Reader v2.1.83</a>
+        <a className="secondary readerDownload" href="/downloads/Tai888-Reader-v2.1.84-EPL-UCL.zip" download>下載 Reader v2.1.84</a>
         </div></details>
         <details className="nbaMoreControls"><summary>完成通知設定</summary><AnalysisNotificationControl ref={notification}/></details>
       </div><div className={`providerState ${!readOnlyBoard && readerStatus === 'fresh' && !partialReader ? 'ready' : 'missing'}`}><strong>{openStatus === 'loading' ? '正在搜尋 NBA 賽前盤口' : readOnlyBoard ? '已保存分析｜賽程暫時無法核對' : readerStatus === 'fresh' ? partialReader ? '已同步部分盤口｜缺漏待查' : '盤口已同步' : readerUpdateRequired ? '盤口待確認，請更新 Reader' : readerStatus === 'stale' ? '盤口已過期，請同步 Reader' : '盤口待同步'}</strong></div>
@@ -571,7 +575,7 @@ export default function NbaMainWorkspace({ active, openScope, allRun, preparedSc
         {coverage?.missingMarkets?.map(gap => <p key={`${gap.boardDate}:${gap.awayCode}:${gap.homeCode}:${gap.boardTime}`}>{gap.boardDate && `${gap.boardDate.slice(5)} ${gap.boardTime}｜`}{NBA_TEAM_LABELS[gap.awayCode] || gap.awayCode}／{NBA_TEAM_LABELS[gap.homeCode] || gap.homeCode}：未收到{gap.markets.map(key => openingMarketLabels[key]).join('、')}。</p>)}
         <p>缺資料不代表莊家未開盤。Reader 診斷與原始盤面會自動回傳。</p><a href="/reader-diagnostics">查看自動診斷</a>
       </div>}
-      {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.83」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
+      {readerUpdateRequired && <p className="noticeBox" role="status">舊版 Reader 無法確認最新來源行情。請在讀盤電腦使用「下載 Reader v2.1.84」更新後，重新整理 Tai888 的 NBA 盤面並同步。</p>}
       {(staleDays.length > 0 || !openScope && readerStatus === 'stale' && !readerUpdateRequired) &&
         <div className={readerFailure ? 'errorBox' : 'noticeBox'} role={readerFailure ? 'alert' : 'status'}
           aria-label="NBA 盤口已過期" style={readerFailure ? undefined : { color: '#ffe5ac', background: '#30281a', borderColor: '#856729' }}>

@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.83';
+const VERSION = '2.1.84';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -14,6 +14,9 @@ const LABELS = { MLB: '美棒', NPB: '日棒', KBO: '韓棒', CPBL: '中職', NB
 const ALARM = 'tai888-reader-auto-sync';
 const AUTO_SYNC_PERIOD_MINUTES = 1;
 const NBA_SOURCE_TTL_MS = 180_000; // Same window as assessBoardCandidate.
+// Allow one scan interval plus the observed document reload and upload delay.
+// This schedules a real refresh. It never extends the 3-minute price lifetime.
+const NBA_RELOAD_LEAD_MS = AUTO_SYNC_PERIOD_MINUTES * 60_000 + 15_000;
 let seenOutbox;
 function getSeenOutbox() { return seenOutbox ||= createSeenCaptureOutbox({storage:chrome.storage.local,
   upload:async (wire,stored) => {
@@ -300,7 +303,9 @@ function needsNbaSourceRefresh(payload, confirmedDay, now) {
   if (payload.league !== 'NBA') return false;
   const previous = Date.parse(confirmedDay.nbaSourceUpdatedAt || '');
   const current = Date.parse(payload.nbaSourceUpdatedAt || '');
-  return current > previous && previous + NBA_SOURCE_TTL_MS <= now + AUTO_SYNC_PERIOD_MINUTES * 60_000;
+  const lead = payload.nbaSourceUpdateKind === 'DOCUMENT_LOAD'
+    ? NBA_RELOAD_LEAD_MS : AUTO_SYNC_PERIOD_MINUTES * 60_000;
+  return current > previous && previous + NBA_SOURCE_TTL_MS <= now + lead;
 }
 function confirmedReaderSaveReceipt(data, payload, payloadHash) {
   const invalid = () => { throw Object.assign(new Error('伺服器未確認盤口永久保存，將自動重試'), { code: 'INVALID_RESPONSE' }); };
@@ -1007,15 +1012,16 @@ function staleNbaDocument(scan, saved, now) {
 
 // A selected tab can be an idle display. Every document must independently
 // confirm inactivity; silence, an unrelated frame or old content code veto it.
-async function unattendedNbaTab(tab, frames) {
+async function unattendedNbaTab(tab, frames, early = false) {
   if (!frames.length || frames.some(frame => !frame.documentId ||
     !['tai888', 'inherited'].includes(frameSourceKind(frame.url)))) return false;
   const replies = await Promise.all(frames.map(frame =>
     messageFrame(tab.id, frame.frameId, 'TAI888_NBA_IDLE_CHECK', frame.documentId).catch(() => null)));
-  return replies.every(reply => reply?.ok === true && reply.readerVersion === VERSION && reply.unattended === true);
+  return replies.every(reply => reply?.ok === true && reply.readerVersion === VERSION
+    && (early ? reply.canRenewBackground === true : reply.unattended === true));
 }
 
-async function repairSilentNbaDocument(tabs, scan, now = Date.now()) {
+async function repairSilentNbaDocument(tabs, scan, now = Date.now(), early = false) {
   const store = chrome.storage.session;
   if (!store) return 'NO_RECEIPT';
   const saved = (await store.get(NBA_DOCUMENT_RECEIPT))[NBA_DOCUMENT_RECEIPT];
@@ -1029,19 +1035,28 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now()) {
     return 'SOURCE_CHANGED';
   }
   if (saved.attemptedAt != null) return 'ATTEMPTED';
+  if (early) {
+    if (tab.active !== false || !document.sourceFramesReplied) return 'NOT_ELIGIBLE';
+    const candidates = scan.candidates.filter(item => item.parsed?.league === 'NBA');
+    if (!candidates.length || candidates.some(row => row.tabId !== saved.tabId || row.frameId !== saved.frameId))
+      return 'NOT_ELIGIBLE';
+    const check = selectAuthoritativeBoard(candidates, { league: 'NBA', now });
+    if (!check.ok || !check.assessed?.length || !check.assessed.every(row => row.ok
+      && row.pageActivityTime + NBA_SOURCE_TTL_MS <= now + NBA_RELOAD_LEAD_MS)) return 'NOT_ELIGIBLE';
+  }
   const stale = document.sourceFramesReplied && staleNbaDocument(scan, saved, now);
   const selected = tab.active === true && stale;
   if ((tab.active !== false && !selected) || tab.status !== 'complete' || tab.discarded || tab.pendingUrl
-    || (!stale && (document.anyAnswer || scan.candidates.some(item => item.parsed.league === 'NBA')))) {
+    || (!early && !stale && (document.anyAnswer || scan.candidates.some(item => item.parsed.league === 'NBA')))) {
     if (saved.firstMiss != null) await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: null } });
     return 'NOT_ELIGIBLE';
   }
-  if (!stale && saved.firstMiss == null) {
+  if (!early && !stale && saved.firstMiss == null) {
     await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: now } });
     return;
   }
-  if (!stale && now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return;
-  if (selected && !await unattendedNbaTab(tab, document.frames)) return 'PROTECTED';
+  if (!early && !stale && now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return;
+  if ((selected || early) && !await unattendedNbaTab(tab, document.frames, early)) return 'PROTECTED';
   const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
   if (await nbaDocumentKey(tab, frames, saved.frameId) !== key) return 'SOURCE_CHANGED';
   const current = await chrome.tabs.get(tab.id);
@@ -1361,6 +1376,12 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     // saves, failed ACKs and another league's success cannot rearm recovery.
     if (league === 'NBA' && !failures.length && accepted.length && results.some(result =>
       result.league === 'NBA' && result.ok && !result.skipped)) await rememberNbaDocument(tabs, scan, sources).catch(() => {});
+    // Only after all live receipts (including deduplicated dates) were verified.
+    // The original timestamps remain in force until the new document arrives.
+    if (league === 'NBA' && !manual && !failures.length && accepted.length && accepted.length === payloads.length
+      && sources.every(({ selected }) => selected.pageActivityTime + NBA_SOURCE_TTL_MS <= Date.now() + NBA_RELOAD_LEAD_MS)) {
+      await repairSilentNbaDocument(tabs, scan, Date.now(), true).catch(() => {});
+    }
     if (soccer && accepted.length && !failures.length && confirmedSoccerScopes.length) {
       const cleared = [...new Set(confirmedSoccerScopes)];
       try { await chrome.storage.session?.remove?.(cleared); } catch {}
