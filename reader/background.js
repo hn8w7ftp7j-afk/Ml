@@ -1,12 +1,12 @@
 import { parseTai888Capture, canonicalReaderPayload, readerMarketProperties, nhlReaderEvidencePayload } from './parser.js';
-import { selectAuthoritativeBoard, selectAuthoritativeSoccerBoards, shouldSkipSuccessfulPayload, readerPayloadsByDate } from './board-selector.js';
+import { assessBoardCandidate, selectAuthoritativeBoard, selectAuthoritativeSoccerBoards, shouldSkipSuccessfulPayload, readerPayloadsByDate } from './board-selector.js';
 import { createDiagnosticOutbox, DIAGNOSTIC_ALARM } from './diagnostic-outbox.js';
 import { DIAGNOSTIC_SCHEMA } from './diagnostic-schema.js';
 import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.82';
+const VERSION = '2.1.83';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -91,6 +91,50 @@ function peerWaitStatus(at, count) {
   return { version: 'SOCCER-CONFLICT-RECOVERY-v1', state: 'WAITING_FOR_MATCH',
     attemptedAt: new Date(at).toISOString(), attemptedTabCount: count, refreshedTabCount: 0 };
 }
+// Retain only opaque document identities in Chrome session storage. A silent
+// blank child that was already unresponsive at conflict time never furnished
+// either price. A newly silent source must still prevent recovery.
+function soccerPeerDocument(scan, id, selection) {
+  const doc = scan?.documents.get(id);
+  const top = doc?.frames?.find(frame => frame.frameId === 0);
+  if (!top?.documentId || !doc.topReplied || doc.scanFailed) return null;
+  const sources = selection.assessed.filter(row => row.ok && row.candidate.tabId === id);
+  if (!sources.length || !sources.every(row => row.candidate.frameId === 0)) return null;
+  return { top: top.documentId, blanks: doc.silentBlanks };
+}
+
+function soccerPeerBlock(selection, league, tabs, scan, id, previous) {
+  const tab = tabs.find(item => item.id === id);
+  if (!tab) return null;
+  const doc = scan.documents.get(id);
+  if (!doc || doc.scanFailed || tab.discarded || tab.pendingUrl || tab.status === 'loading') return 'INCOMPLETE';
+  const own = selection.assessed.filter(row => row.candidate.tabId === id);
+  const top = doc.frames?.find(frame => frame.frameId === 0);
+  const topOnly = previous?.top && doc.topReplied && tab.status === 'complete'
+    && top?.documentId === previous.top && !doc.otherSourceMiss
+    && doc.silentBlanks.every(key => previous.blanks.includes(key));
+  if (!doc.sourceFramesReplied && !topOnly) return 'INCOMPLETE';
+  if (own.length) {
+    if (own.some(row => !row.ok) || (!doc.sourceFramesReplied && !own.some(row => row.candidate.frameId === 0 && row.ok)))
+      return 'INVALID';
+    return null;
+  }
+  // A heading or a partially recognised board can be mid-render. Do not
+  // treat a different league on the same page as proof that it disappeared.
+  if ([...scan.sections, ...scan.emptyCaptures, ...scan.soccerLayouts]
+    .some(item => item.tabId === id && item.league === league)) return 'INVALID';
+  const switched = scan.candidates.some(row => row.tabId === id && row.parsed?.league
+    && row.parsed.league !== league && row.parsed.games?.length
+    && (doc.sourceFramesReplied || row.frameId === 0) && assessBoardCandidate(row, Date.now()).ok);
+  if (switched) return null;
+  // Navigation replaced the old top document. Require a completed, responding
+  // new document and a complete scan. Never release a silent or empty original.
+  if (previous?.top && top?.documentId && top.documentId !== previous.top
+    && doc.topReplied && doc.sourceFramesReplied && tab.status === 'complete'
+    && top.documentLifecycle === 'active' && frameSourceKind(top.url) === 'tai888') return null;
+  return 'EMPTY';
+}
+
 async function unresolvedSoccerPeer(selection, league, tabs, scan, storage) {
   const keys = (selection.scopeSelections || []).map(({boardDate, period}) =>
     SOCCER_CONFLICT_RECOVERY_PREFIX + league + ':' + boardDate + ':' + period);
@@ -101,21 +145,20 @@ async function unresolvedSoccerPeer(selection, league, tabs, scan, storage) {
     if (!Array.isArray(incident?.peers)) continue;
     // A closed or deliberately repurposed tab isn't a second board. An
     // open but silent, empty or invalid source is not proof of agreement.
-    const waiting = incident.peers.some(id => {
-      if (!tabs.some(tab => tab.id === id)) return false;
-      if (!scan.documents.get(id)?.sourceFramesReplied) return true;
-      const own = selection.assessed.filter(row => row.candidate.tabId === id);
-      if (own.length) return !own.some(row => row.ok);
-      return !scan.candidates.some(row => row.tabId === id && row.parsed?.league
-        && row.parsed.league !== league && row.parsed.games?.length);
-    });
-    if (waiting) return peerWaitStatus(incident.at, incident.peers.length);
+    for (const id of incident.peers) {
+      const reason = soccerPeerBlock(selection, league, tabs, scan, id, incident.documents?.[id]);
+      if (!reason) continue;
+      const tab = tabs.find(item => item.id === id);
+      const where = Number.isInteger(tab?.index) ? `視窗內第 ${tab.index + 1} 個分頁` : '先前衝突的分頁';
+      const why = { INCOMPLETE: '未完整回應', INVALID: '盤面未通過核對', EMPTY: '尚未讀到盤面' }[reason];
+      return { status: peerWaitStatus(incident.at, incident.peers.length), message: `${where}${why}` };
+    }
   }
   return null;
 }
 
 // Same-tab frame disagreements retain their original one-reload budget.
-async function recoverSoccerConflict(selection, { league, tabs, storage, reload, now = Date.now(), manual = false }) {
+async function recoverSoccerConflict(selection, { league, tabs, scan, storage, reload, now = Date.now(), manual = false }) {
   if (!['EPL', 'UCL'].includes(league)
     || !['conflicting-duplicate-tabs', 'conflicting-duplicate-frames'].includes(selection?.error)
     || !/^\d{4}-\d{2}-\d{2}$/.test(selection.boardDate || '')
@@ -137,9 +180,12 @@ async function recoverSoccerConflict(selection, { league, tabs, storage, reload,
     const priorIds = Array.isArray(prior?.peers) ? prior.peers : [];
     const peers = [...new Set([...priorIds.filter(id => tabs.some(tab => tab.id === id)), ...ids])];
     const at = priorIds.length ? prior.at : now;
-    if (priorIds.length !== peers.length || peers.some((id, i) => id !== priorIds[i])) {
+    const documents = peerStore === storage ? null : Object.fromEntries(peers.map(id =>
+      [id, ids.includes(id) ? soccerPeerDocument(scan, id, selection) : prior?.documents?.[id] ?? null]));
+    if (priorIds.length !== peers.length || peers.some((id, i) => id !== priorIds[i])
+      || (documents && JSON.stringify(documents) !== JSON.stringify(prior?.documents))) {
       if (peerStore !== storage) await storage.set({ [key]: { at, attemptedTabCount: peers.length, refreshedTabCount: 0 } });
-      await peerStore.set({ [key]: { at, peers, attemptedTabCount: peers.length, refreshedTabCount: 0 } });
+      await peerStore.set({ [key]: { at, peers, ...(documents ? { documents } : {}), attemptedTabCount: peers.length, refreshedTabCount: 0 } });
     }
     return peerWaitStatus(at, peers.length);
   }
@@ -649,11 +695,14 @@ async function collectCandidates(tabs) {
   for (const [tabIndex, tab] of tabs.entries()) {
     let responded = false;
     let anyAnswer = false, sourceFramesReplied = true;
+    let topReplied = false, otherSourceMiss = false, scanFailed = false;
+    const silentBlanks = [];
     let emptyShell = false, sawRecords = false;
     let topDocumentId;
     const candidateStart = candidates.length;
     const missingChildren = [];
     let frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => {
+      scanFailed = true;
       frameScan.enumerationFailures++;
       return [{ frameId: 0 }];
     });
@@ -730,9 +779,15 @@ async function collectCandidates(tabs) {
           if (answer?.ok && capture.league && capture.tables.length) candidates.push({ tabId: tab.id, frameId: frame.frameId, active: Boolean(tab.active), lastAccessed: Number(tab.lastAccessed || 0), capture, parsed: parseTai888Capture(capture, new Date()) });
         }
       } catch {
-        if (detail.outcome !== 'noReply') frameScan.processingErrors++;
+        if (detail.outcome !== 'noReply') { frameScan.processingErrors++; scanFailed = true; }
       } finally {
-        if (['tai888', 'inherited'].includes(sourceKind) && detail.outcome !== 'replied') sourceFramesReplied = false;
+        if (level === 'top' && sourceKind === 'tai888' && detail.outcome === 'replied') topReplied = true;
+        if (['tai888', 'inherited'].includes(sourceKind) && detail.outcome !== 'replied') {
+          sourceFramesReplied = false;
+          if (level === 'child' && frame.url === 'about:blank' && frame.documentId && detail.outcome === 'noReply')
+            silentBlanks.push(frame.documentId);
+          else otherSourceMiss = true;
+        }
         frameScan[detail.outcome]++;
         if (detail.outcome === 'noReply') {
           frameScan.noReplyBySource[sourceKind]++;
@@ -741,7 +796,8 @@ async function collectCandidates(tabs) {
         if (frameScan.details.length < 24) frameScan.details.push(detail);
       }
     }
-    documents.set(tab.id, { frames, anyAnswer, sourceFramesReplied });
+    documents.set(tab.id, { frames, anyAnswer, sourceFramesReplied, topReplied, otherSourceMiss,
+      silentBlanks, scanFailed: scanFailed || !frames?.length });
     if (!responded) silentTabIds.push(tab.id);
     if (emptyShell && !sawRecords && candidates.length === candidateStart && missingChildren.length
       && frameSourceKind(tab.url) === 'tai888') partialTabs.push({ tabId: tab.id, topDocumentId, missingChildren });
@@ -1145,7 +1201,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     if (selection.diagnosticEvidence) context.authority[league] = selection.diagnosticEvidence;
     if (!selection.ok) {
       const conflictRecovery = soccer ? await recoverSoccerConflict(selection, {
-        league, tabs, storage: chrome.storage.local, reload: id => chrome.tabs.reload(id), manual: reason === 'manual',
+        league, tabs, scan, storage: chrome.storage.local, reload: id => chrome.tabs.reload(id), manual: reason === 'manual',
       }).catch(() => null) : league === 'NBA' ? await recoverNbaConflict(selection, {
         tabs, storage: chrome.storage.local, reload: id => chrome.tabs.reload(id), manual: reason === 'manual',
       }).catch(() => null) : null;
@@ -1189,8 +1245,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       }
       if (pending) {
         statuses[league] = { ok: false, state: 'error', league, diagnosticCode: 'soccer-conflict-peer-pending',
-          readerVersion: VERSION, conflictRecovery: pending,
-          message: `${LABELS[league]}先前衝突的分頁尚未全部回應。請只保留正確的同日同時段分頁，再按「立即同步」。` };
+          readerVersion: VERSION, conflictRecovery: pending.status,
+          message: `${LABELS[league]}｜${pending.message}。請確認該頁或關閉重複的同日同時段分頁，再按「立即同步」。` };
         continue;
       }
     }

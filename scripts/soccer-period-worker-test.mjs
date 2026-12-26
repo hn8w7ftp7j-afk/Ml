@@ -47,19 +47,31 @@ assert.deepEqual(readerPayloadsByDate({league:'EPL',games:[],periodsCovered:['FT
 
 const event={addListener(){}};
 class Clock extends Date{constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}}
-async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRecovery=false}={}){
+async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRecovery=false,withDocuments=false}={}){
   const state={readerToken:'synthetic-period-worker-token',deviceId:'synthetic-period-worker-device',autoEnabled:true,...(withDiagnostics?{pairedAt:at}:{})},uploads=[],diagnosticReports=[],reloadCalls=[];
   let shouldFail=failPeriod;
-  const tabs=captures.map((capture,index)=>({id:index+1,active:index===0,lastAccessed:index+1,...(enableRecovery?{url:'https://www.tai888.in/newapp/#/BS'}:{})}));
+  const tabs=captures.map((capture,index)=>({id:index+1,active:index===0,lastAccessed:index+1,...(enableRecovery?{url:'https://www.tai888.in/newapp/#/BS'}:{}),...(withDocuments?{status:'complete',discarded:false}:{})}));
   // Missing a reply is not the same as the user closing the source tab.
   const silent=new Set(),partial=new Set(),session={};
+  const replaced=new Set();
+  const framesFor=tabId=>{
+    if(!withDocuments)return partial.has(tabId)?[{frameId:0},{frameId:2,url:'https://www.tai888.in/newapp/'}]:[{frameId:0}];
+    const top={frameId:0,parentFrameId:-1,documentId:'fixture-top-'+tabId+(replaced.has(tabId)?'-new':''),documentLifecycle:'active',url:tabs.find(tab=>tab.id===tabId).url};
+    const frames=[top];
+    if(tabId===2)frames.push({frameId:1,parentFrameId:0,documentId:'fixture-blank',documentLifecycle:'active',url:'about:blank'});
+    if(partial.has(tabId))frames.push({frameId:2,parentFrameId:0,documentId:'fixture-child-'+tabId,documentLifecycle:'active',url:'https://www.tai888.in/newapp/'});
+    return frames;
+  };
   const chrome={runtime:{onInstalled:event,onStartup:event,onMessage:event},alarms:{onAlarm:event},tabs:{
     onUpdated:event,query:async query=>tabs.filter(tab=>!query?.active||tab.active),
     get:async id=>{const tab=tabs.find(item=>item.id===id);if(!tab)throw Error('No tab with id: '+id);return tab;},
     reload:async id=>reloadCalls.push(id),
-    sendMessage:async (tabId,_,target)=>silent.has(tabId)||target.frameId===2?undefined:{ok:true,capture:{readerVersion:version,captures:[captures[tabId-1]]}},
-  },webNavigation:{getAllFrames:async({tabId})=>partial.has(tabId)
-    ?[{frameId:0},{frameId:2,url:'https://www.tai888.in/newapp/'}]:[{frameId:0}]},storage:{local:{get:async()=>structuredClone(state),set:async value=>Object.assign(state,value),remove:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])delete state[key];}}}};
+    sendMessage:async (tabId,_,target)=>{
+      const frame=framesFor(tabId).find(item=>target.documentId?item.documentId===target.documentId:item.frameId===target.frameId);
+      if(silent.has(tabId)||frame?.frameId!==0)return undefined;
+      return {ok:true,capture:{readerVersion:version,captures:captures[tabId-1]?[captures[tabId-1]]:[]}};
+    },
+  },webNavigation:{getAllFrames:async({tabId})=>framesFor(tabId)},storage:{local:{get:async()=>structuredClone(state),set:async value=>Object.assign(state,value),remove:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])delete state[key];}}}};
   if(enableRecovery)chrome.storage.session={
     getKeys:async()=>Object.keys(session),
     get:async keys=>structuredClone(Object.fromEntries((Array.isArray(keys)?keys:[keys]).filter(key=>Object.hasOwn(session,key)).map(key=>[key,session[key]]))),
@@ -69,13 +81,13 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   const worker=vm.createContext({chrome,Date:Clock,URL,setTimeout,clearTimeout,queueMicrotask,TextEncoder,AbortController,crypto:webcrypto,
     // Imported helpers execute outside the VM: give their outbox the same
     // fixture clock so real calendar rollover cannot age out its reports.
-    createDiagnosticOutbox:options=>createDiagnosticOutbox({...options,now:()=>now}),DIAGNOSTIC_ALARM,DIAGNOSTIC_SCHEMA,parseTai888Capture,canonicalReaderPayload,readerMarketProperties,nhlReaderEvidencePayload,selectAuthoritativeBoard,selectAuthoritativeSoccerBoards,shouldSkipSuccessfulPayload,readerPayloadsByDate,
+    createDiagnosticOutbox:options=>createDiagnosticOutbox({...options,now:()=>now}),DIAGNOSTIC_ALARM,DIAGNOSTIC_SCHEMA,parseTai888Capture,canonicalReaderPayload,readerMarketProperties,nhlReaderEvidencePayload,assessBoardCandidate,selectAuthoritativeBoard,selectAuthoritativeSoccerBoards,shouldSkipSuccessfulPayload,readerPayloadsByDate,
     fetch:async(url,options)=>{
       if(url.endsWith('/api/reader/diagnostics')){const report=JSON.parse(options.body);diagnosticReports.push(report);return{ok:true,status:200,text:async()=>JSON.stringify({ok:true,durable:true,reportId:report.reportId,receivedAt:at})};}
       assert.equal(url,'https://mlb-positive-ev.vercel.app/api/soccer/reader');
       const body=JSON.parse(options.body);uploads.push(body);
       const checked=validateSoccerCapture(body,{now,headerVersion:version});assert.equal(checked.ok,true,JSON.stringify(checked));
-      const original=captures.find(capture=>JSON.stringify(capture.tables)===JSON.stringify(body.sourceCapture.tables));
+      const original=captures.find(capture=>capture&&JSON.stringify(capture.tables)===JSON.stringify(body.sourceCapture.tables));
       assert.ok(original,'uploaded sourceCapture must be an entire actual source, never an authority projection or recombined frames');
       if(shouldFail&&body.periodsCovered?.includes(shouldFail))return{ok:false,status:503,text:async()=>JSON.stringify({ok:false,error:'synthetic scope failure'})};
       return{ok:true,status:200,text:async()=>JSON.stringify(readerSaveReceiptFixture(body,{marketCount:body.games.reduce((sum,game)=>sum+game.markets.length,0),executable:false}))};
@@ -84,7 +96,7 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   vm.runInContext(backgroundSource.replace(/^import .*?;\n/gm,''),worker);
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
-  return{state,session,uploads,diagnosticReports,reloadCalls,run,first,silent,partial,
+  return{state,session,uploads,diagnosticReports,reloadCalls,run,first,silent,partial,replaced,
     closeTab(id){const index=tabs.findIndex(tab=>tab.id===id);assert.ok(index>=0);tabs.splice(index,1);},
     clearFailure(){shouldFail=null;}};
 }
@@ -188,6 +200,58 @@ assert.equal(recoveryWorker.state.readerStatuses.EPL.conflictRecovery.state,'WAI
 assert.equal(recoveryWorker.uploads.length,2,'new conflicting captures cannot reuse prior live success to upload');
 const uclBoard=capture=>({...capture,league:'UCL',pageLeagueLabel:'歐洲冠軍聯賽',
   tables:capture.tables.map(table=>({...table,sectionTitle:'歐洲冠軍聯賽'}))});
+// Two conflicting top documents remain open. A silent, unrelated about:blank
+// child is present throughout, including the original disagreement.
+const peerOptions={enableRecovery:true,withDiagnostics:true,withDocuments:true};
+const peers=[ft,changed];
+const documentsWorker=await execute(peers,peerOptions);
+assert.equal(documentsWorker.state.readerStatuses.EPL.diagnosticCode,'conflicting-duplicate-tabs');
+assert.deepEqual(documentsWorker.session[eplIncident].peers,[1,2]);
+assert.equal(documentsWorker.diagnosticReports[0].frameScan.noReplyBySource.inherited,1);
+await documentsWorker.run('alarm');
+assert.equal(documentsWorker.uploads.length,0,'a silent blank frame must not bypass an actual top-to-top disagreement');
+peers[1]=null;
+await documentsWorker.run('manual');
+assert.equal(documentsWorker.state.readerStatuses.EPL.diagnosticCode,'soccer-conflict-peer-pending');
+assert.equal(documentsWorker.uploads.length,0,'the original top replying without any board does not establish agreement');
+peers[1]=ft;
+documentsWorker.partial.add(2);
+await documentsWorker.run('alarm');
+assert.equal(documentsWorker.uploads.length,0,'a silent Tai888 child still blocks even when the two top prices agree');
+assert.ok(documentsWorker.session[eplIncident]);
+documentsWorker.partial.clear();
+await documentsWorker.run('alarm');
+assert.equal(documentsWorker.uploads.length,1,'two agreeing original top quotes can recover despite an unrelated blank child');
+assert.equal(documentsWorker.state.readerStatuses.EPL.ok,true);
+assert.equal(documentsWorker.session[eplIncident],undefined);
+assert.deepEqual(documentsWorker.reloadCalls,[]);
+assert.doesNotMatch(JSON.stringify(documentsWorker.diagnosticReports),/fixture-top-|fixture-blank|fixture-child-/);
+const switchedPeers=[ft,changed];
+const switchedWorker=await execute(switchedPeers,peerOptions);
+assert.ok(switchedWorker.session[eplIncident]);
+switchedPeers[1]=uclBoard(changed);
+await switchedWorker.run('manual');
+assert.deepEqual(switchedWorker.uploads.map(body=>body.league),['EPL','UCL'],'a verified switch to another league retires the old peer without mixing contracts');
+assert.equal(switchedWorker.state.readerStatuses.EPL.ok,true);
+assert.equal(switchedWorker.state.readerStatuses.UCL.ok,true);
+assert.equal(switchedWorker.session[eplIncident],undefined);
+assert.deepEqual(switchedWorker.reloadCalls,[]);
+const navigatedPeers=[ft,changed];
+const navigatedWorker=await execute(navigatedPeers,peerOptions);
+navigatedPeers[0]=null;
+navigatedWorker.replaced.add(1);
+navigatedWorker.silent.add(1);
+await navigatedWorker.run('alarm');
+assert.equal(navigatedWorker.uploads.length,0,'a new but silent document is not a resolved source');
+navigatedWorker.silent.clear();
+navigatedPeers[0]={...ft,tables:[]};
+await navigatedWorker.run('alarm');
+assert.equal(navigatedWorker.uploads.length,0,'an empty EPL board still blocks even when the document changed');
+navigatedPeers[0]=null;
+await navigatedWorker.run('alarm');
+assert.equal(navigatedWorker.uploads.length,1,'a completely scanned replacement document no longer carries the old EPL incident');
+assert.equal(navigatedWorker.session[eplIncident],undefined);
+assert.deepEqual(navigatedWorker.reloadCalls,[]);
 const closedWorker=await execute([uclBoard(ft),uclBoard(changed)],{enableRecovery:true,withDiagnostics:true,failPeriod:'FT'});
 const uclIncident='soccerConflictRecoveryV1:UCL:2026-10-19:FT';
 assert.equal(closedWorker.diagnosticReports[0].leagues.UCL.conflictRecovery.state,'WAITING_FOR_MATCH');
