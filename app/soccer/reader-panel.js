@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-const READER_VERSION='2.1.86';
-const DOWNLOAD='/downloads/Tai888-Reader-v2.1.86-EPL-UCL.zip';
+const READER_VERSION='2.1.87';
+const DOWNLOAD='/downloads/Tai888-Reader-v2.1.87-EPL-UCL.zip';
 const time=value=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'—';
 const name=value=>String(value||'').replace(/[\[［【(（]\s*主\s*[\]］】)）]/gu,'');
 const periodName={FT:'全場',HT:'上半場',UNKNOWN:'期間待確認'};
@@ -30,6 +30,7 @@ export function SoccerReaderBoards({league,date,games=[],view='schedule',readerD
   return <div className="soccerReaderBoards" aria-label="本頁賽事原盤核對">
     {view==='upcoming'&&dates.length>0&&<p className="soccerAvailability">按本頁賽事日期核對原盤：{dates.join('、')}。各日期及全場／上半場分開保存；未收到該日原盤不代表沒有歷史紀錄。</p>}
     {view==='markets'&&<p className="soccerAvailability">{dates.length?`跨日盤口已合併顯示｜${dates.join('、')}。`:'等待同步未開賽盤口，收到後會自動顯示。'}全場與上半場依原始盤口分開核對。</p>}
+    {view==='markets'&&dates.length===0&&<p className="soccerAvailability">若同一場開了兩個盤口分頁，請保留最新的標準盤，重新整理後按 Reader「立即同步」。 <a href="/reader-diagnostics">查看同步診斷</a></p>}
     {view==='markets'&&dates.length===0&&<SoccerReaderDownload/>}
     {dates.map((boardDate,index)=><SoccerReaderPanel key={`${league}:${boardDate}`} league={league} date={boardDate} scheduleGames={games} showDownload={index===0} openRevision={openRevision}/>)}
   </div>;

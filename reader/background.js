@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.86';
+const VERSION = '2.1.87';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -109,7 +109,8 @@ function soccerPeerDocument(scan, id, selection) {
   return { top: top.documentId, blanks: doc.silentBlanks };
 }
 
-function soccerPeerBlock(selection, league, tabs, scan, id, previous) {
+const soccerPair = game => [game.awayCode, game.homeCode].sort().join('|');
+function soccerPeerBlock(selection, league, tabs, scan, id, previous, date, period) {
   const tab = tabs.find(item => item.id === id);
   if (!tab) return null;
   const doc = scan.documents.get(id);
@@ -123,6 +124,11 @@ function soccerPeerBlock(selection, league, tabs, scan, id, previous) {
   if (own.length) {
     if (own.some(row => !row.ok) || (!doc.sourceFramesReplied && !own.some(row => row.candidate.frameId === 0 && row.ok)))
       return 'INVALID';
+    // Responding with a different day or with FT only does not resolve
+    // a previous HT disagreement on this document.
+    if (!own.some(row => row.candidate.parsed.games.some(game => game.boardDate === date
+      && (game.periodsCovered?.includes(period) || game.periodStates?.[period]
+        || game.markets?.some(market => (market.period || 'UNKNOWN') === period))))) return 'EMPTY';
     return null;
   }
   // A heading or a partially recognised board can be mid-render. Do not
@@ -141,26 +147,40 @@ function soccerPeerBlock(selection, league, tabs, scan, id, previous) {
   return 'EMPTY';
 }
 
-async function unresolvedSoccerPeer(selection, league, tabs, scan, storage) {
-  const keys = (selection.scopeSelections || []).map(({boardDate, period}) =>
-    SOCCER_CONFLICT_RECOVERY_PREFIX + league + ':' + boardDate + ':' + period);
-  if (!keys.length) return null;
-  const incidents = await soccerPeerStore(storage).get(keys);
+async function unresolvedSoccerPeers(selection, league, tabs, scan, storage, dates) {
+  const peerStore = soccerPeerStore(storage);
+  const prefix = SOCCER_CONFLICT_RECOVERY_PREFIX + league + ':';
+  const keys = peerStore !== storage && peerStore.getKeys
+    ? (await peerStore.getKeys()).filter(key => key.startsWith(prefix))
+    : dates.flatMap(date => ['FT', 'HT', 'UNKNOWN'].map(period => prefix + date + ':' + period));
+  if (!keys.length) return [];
+  const incidents = await peerStore.get(keys);
+  const pending = new Map();
+  const games = selection.assessed.filter(row => row.ok).flatMap(row => row.candidate.parsed.games);
   for (const key of keys) {
     const incident = incidents[key];
     if (!Array.isArray(incident?.peers)) continue;
+    const [date, period] = key.slice(prefix.length).split(':');
+    // Never release the same disputed pairing merely because its only
+    // responding copy moved to another day. Session-only, no raw quotes.
+    const affected = dates.filter(day => day === date || (incident.fixtures?.length
+      && incident.peers.filter(id => tabs.some(tab => tab.id === id)).length > 1
+      && games.some(game => game.boardDate === day && incident.fixtures.includes(soccerPair(game)))));
+    if (!affected.length) continue;
     // A closed or deliberately repurposed tab isn't a second board. An
     // open but silent, empty or invalid source is not proof of agreement.
     for (const id of incident.peers) {
-      const reason = soccerPeerBlock(selection, league, tabs, scan, id, incident.documents?.[id]);
+      const reason = soccerPeerBlock(selection, league, tabs, scan, id, incident.documents?.[id], date, period);
       if (!reason) continue;
       const tab = tabs.find(item => item.id === id);
       const where = Number.isInteger(tab?.index) ? `視窗內第 ${tab.index + 1} 個分頁` : '先前衝突的分頁';
       const why = { INCOMPLETE: '未完整回應', INVALID: '盤面未通過核對', EMPTY: '尚未讀到盤面' }[reason];
-      return { status: peerWaitStatus(incident.at, incident.peers.length), message: `${where}${why}` };
+      for (const boardDate of affected) pending.set(boardDate, { boardDate, period,
+        status: peerWaitStatus(incident.at, incident.peers.length), message: `${where}${why}` });
+      break;
     }
   }
-  return null;
+  return [...pending.values()];
 }
 
 // Same-tab frame disagreements retain their original one-reload budget.
@@ -188,10 +208,15 @@ async function recoverSoccerConflict(selection, { league, tabs, scan, storage, r
     const at = priorIds.length ? prior.at : now;
     const documents = peerStore === storage ? null : Object.fromEntries(peers.map(id =>
       [id, ids.includes(id) ? soccerPeerDocument(scan, id, selection) : prior?.documents?.[id] ?? null]));
+    const fixtures = documents ? [...new Set([...(prior?.fixtures || []), ...selection.assessed
+      .filter(row => row.ok && ids.includes(row.candidate.tabId))
+      .flatMap(row => row.candidate.parsed.games || []).filter(game => game.boardDate === selection.boardDate)
+      .map(soccerPair)])].sort() : null;
     if (priorIds.length !== peers.length || peers.some((id, i) => id !== priorIds[i])
-      || (documents && JSON.stringify(documents) !== JSON.stringify(prior?.documents))) {
+      || (documents && (JSON.stringify(documents) !== JSON.stringify(prior?.documents)
+        || JSON.stringify(fixtures) !== JSON.stringify(prior?.fixtures)))) {
       if (peerStore !== storage) await storage.set({ [key]: { at, attemptedTabCount: peers.length, refreshedTabCount: 0 } });
-      await peerStore.set({ [key]: { at, peers, ...(documents ? { documents } : {}), attemptedTabCount: peers.length, refreshedTabCount: 0 } });
+      await peerStore.set({ [key]: { at, peers, ...(documents ? { documents, fixtures } : {}), attemptedTabCount: peers.length, refreshedTabCount: 0 } });
     }
     return peerWaitStatus(at, peers.length);
   }
@@ -1239,8 +1264,18 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     context.leagues[league] = (selection.assessed || []).map(item => ({ diagnostics: item.candidate?.capture?.diagnostics,
       parsedGameCount: item.candidate?.parsed?.games?.length || 0, issues: item.issues || [] }));
     if (selection.diagnosticEvidence) context.authority[league] = selection.diagnosticEvidence;
+    const withheld = [];
+    let dateRecovery;
+    if (soccer) for (const conflict of selection.conflicts || []) {
+      const recovery = await recoverSoccerConflict(conflict, {
+        league, tabs, scan, storage: chrome.storage.local, reload: id => chrome.tabs.reload(id), manual: reason === 'manual',
+      }).catch(() => null);
+      dateRecovery ??= recovery;
+      withheld.push({ boardDate: conflict.boardDate, periodsCovered: [conflict.period],
+        diagnosticCode: conflict.error, error: '分頁盤口不同，已暫停該日同步' });
+    }
     if (!selection.ok) {
-      const conflictRecovery = soccer ? await recoverSoccerConflict(selection, {
+      const conflictRecovery = selection.conflicts?.length ? dateRecovery : soccer ? await recoverSoccerConflict(selection, {
         league, tabs, scan, storage: chrome.storage.local, reload: id => chrome.tabs.reload(id), manual: reason === 'manual',
       }).catch(() => null) : league === 'NBA' ? await recoverNbaConflict(selection, {
         tabs, storage: chrome.storage.local, reload: id => chrome.tabs.reload(id), manual: reason === 'manual',
@@ -1276,18 +1311,26 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       continue;
     }
     if (soccer) {
+      const dates = [...new Set(selection.scopeSelections.map(scope => scope.boardDate))];
       let pending;
-      try { pending = await unresolvedSoccerPeer(selection, league, tabs, scan, chrome.storage.local); }
+      try {
+        pending = await unresolvedSoccerPeers(selection, league, tabs, scan, chrome.storage.local, dates);
+      }
       catch {
         statuses[league] = { ok: false, state: 'error', league, diagnosticCode: 'soccer-conflict-peer-pending',
           readerVersion: VERSION, message: `${LABELS[league]}分頁狀態暫時無法核對，等待下次同步。` };
         continue;
       }
-      if (pending) {
+      if (pending.length === dates.length && pending.length) {
         statuses[league] = { ok: false, state: 'error', league, diagnosticCode: 'soccer-conflict-peer-pending',
-          readerVersion: VERSION, conflictRecovery: pending.status,
-          message: `${LABELS[league]}｜${pending.message}。請確認該頁或關閉重複的同日同時段分頁，再按「立即同步」。` };
+          readerVersion: VERSION, conflictRecovery: pending[0].status,
+          message: `${LABELS[league]}｜${pending[0].message}。請確認該頁或關閉重複的同日同時段分頁，再按「立即同步」。` };
         continue;
+      }
+      for (const item of pending) {
+        dateRecovery ??= item.status;
+        withheld.push({ boardDate: item.boardDate, periodsCovered: [item.period],
+          diagnosticCode: 'soccer-conflict-peer-pending', error: item.message });
       }
     }
     const sources = (soccer ? selection.selections : selection.selections || [{ selected: selection.selected }]).map(({ selected, sourceScopes, boardDates }) => {
@@ -1307,7 +1350,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     // full frame cannot overwrite a different scope's chosen source receipt.
     const payloads = sources.flatMap(source => readerPayloadsByDate(source.sourcePayload,
       soccer ? { soccerScopes: source.sourceScopes } : {}).filter(payload =>
-      soccer || source.boardDates === null || source.boardDates.includes(payload.boardDate)));
+      soccer ? !withheld.some(item => item.boardDate === payload.boardDate)
+        : source.boardDates === null || source.boardDates.includes(payload.boardDate)));
     if (soccer && !payloads.length) {
       statuses[league] = { ok: false, state: 'error', league, diagnosticCode: 'soccer-authority-date-missing',
         message: `${LABELS[league]}來源盤日尚未通過核對，已停止上傳`, readerVersion: VERSION };
@@ -1375,6 +1419,10 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
         results.push({ league, boardDate: payload.boardDate, ...(soccer ? { periodsCovered } : {}), ok: true, ...(archiveWarning ? { archiveWarning } : {}), message: data.message });
       } catch (error) { if (archiveSave && archiveSave.queued !== true) error.message += '；本機歷史補傳備份也未確認，不能視為已保存'; failures.push({ boardDate: payload.boardDate, ...(soccer ? { periodsCovered } : {}), error: error.message, diagnosticCode: syncExceptionCode(error) }); results.push({ league, boardDate: payload.boardDate, ...(soccer ? { periodsCovered } : {}), ok: false, error: error.message }); }
     }
+    for (const item of withheld) {
+      failures.push(item);
+      results.push({ league, ...item, ok: false });
+    }
     const archiveWarnings = accepted.filter(item => item.archiveWarning).map(item => ({ boardDate: item.boardDate, warning: item.archiveWarning }));
     const sum = key => accepted.reduce((count, item) => count + Number(item[key] || 0), 0);
     const skippedAlternativeCount = soccer ? sources.reduce((count, source) => count + integer(source.selected.candidate.capture.diagnostics?.skippedAlternativeCount, 1000), 0) : 0;
@@ -1389,8 +1437,15 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       rawGameCount: sum('rawGameCount'), matchedGameCount: sum('matchedGameCount'), unopenedGameCount: sum('unopenedGameCount'), marketCount: sum('marketCount'), directionCount: sum('directionCount'), partialGameCount: sum('partialGameCount'),
       ...(league === 'NBA' && accepted.length && accepted.every(item => ['openGameCount', 'lockedGameCount', 'unconfirmedGameCount'].every(key => Number.isSafeInteger(item[key])))
         ? { openGameCount: sum('openGameCount'), lockedGameCount: sum('lockedGameCount'), unconfirmedGameCount: sum('unconfirmedGameCount') } : {}),
-      localDiagnostic: soccer ? sources.map(source => localBoardDiagnostic(source.sourcePayload, source.selected.candidate.capture)).reduce((total,item)=>({openCount:total.openCount+item.openCount,lockedCount:total.lockedCount+item.lockedCount,marketCount:total.marketCount+item.marketCount,sample:[total.sample,item.sample].filter(Boolean).join('｜').slice(0,280)}),{openCount:0,lockedCount:0,marketCount:0,sample:''}) : localBoardDiagnostic(sourcePayload, selected.candidate.capture), boardDate: sourcePayload.boardDate,
-      boardDates: soccer ? [...new Set(payloads.map(item => item.boardDate))] : payloads.map(item => item.boardDate), dateStatuses: accepted, dateErrors: failures, readerVersion: VERSION };
+      localDiagnostic: localBoardDiagnostic(soccer ? { league, games: payloads.flatMap(payload => payload.games) } : sourcePayload, selected.candidate.capture),
+      boardDate: soccer ? accepted[0]?.boardDate || null : sourcePayload.boardDate,
+      boardDates: soccer ? [...new Set(accepted.map(item => item.boardDate))] : payloads.map(item => item.boardDate), dateStatuses: accepted, dateErrors: failures, readerVersion: VERSION };
+    if (withheld.length) {
+      if (dateRecovery) statuses[league].conflictRecovery = dateRecovery;
+      const saved = [...new Set(accepted.map(item => item.boardDate))];
+      const prefix = saved.length ? `已收到 ${saved.join('、')} 的保存回條。\n` : '';
+      statuses[league].message = prefix + statuses[league].message + '。請只保留一個正確的同日同時段分頁，再按「立即同步」。';
+    }
     if (league === 'NBA') {
       // Count only selected dates, including those from other authorised frames.
       statuses.NBA.localDiagnostic = localBoardDiagnostic({ league, games: payloads.flatMap(payload => payload.games) }, selected.candidate.capture);
@@ -1407,7 +1462,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       && sources.every(({ selected }) => selected.pageActivityTime + NBA_SOURCE_TTL_MS <= Date.now() + NBA_RELOAD_LEAD_MS)) {
       await repairSilentNbaDocument(tabs, scan, Date.now(), true).catch(() => {});
     }
-    if (soccer && accepted.length && !failures.length && confirmedSoccerScopes.length) {
+    if (soccer && accepted.length && failures.length === withheld.length && confirmedSoccerScopes.length) {
       const cleared = [...new Set(confirmedSoccerScopes)];
       try { await chrome.storage.session?.remove?.(cleared); } catch {}
       try { await chrome.storage.local.remove(cleared); } catch {}
@@ -1416,7 +1471,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
   }
   await chrome.storage.local.set({ readerStatuses: statuses, lastSuccessfulPayloadHashes: hashes, lastSuccessfulSyncAts: times, pairError: '' });
   const successes = LEAGUES.filter(league => statuses[league]?.ok === true && statuses[league]?.state === 'synced').length;
-  return { ok: successes > 0, results, message: `全部分頁共同步 ${successes} 個聯盟` };
+  const partial = ['EPL', 'UCL'].filter(league => statuses[league]?.ok === false && statuses[league]?.dateStatuses?.length).length;
+  return { ok: successes > 0, results, message: `全部分頁共同步 ${successes} 個聯盟` + (partial ? `，另有 ${partial} 個聯盟部分同步` : '') };
 }
 async function readerStatus() { const stored = await chrome.storage.local.get(['readerToken', 'deviceId', 'autoEnabled', 'readerStatuses', 'pairError', 'pairedAt', 'diagnosticDelivery', 'marketArchiveDelivery']); return { ok: true, paired: Boolean(stored.readerToken), deviceId: stored.deviceId || null, autoEnabled: stored.autoEnabled !== false, pairedAt: stored.pairedAt || null, statuses: stored.readerStatuses || {}, diagnosticDelivery: stored.diagnosticDelivery || null, marketArchiveDelivery: stored.marketArchiveDelivery || null,seenCaptureDelivery:await getSeenOutbox().status(), error: stored.pairError || '', readerVersion: VERSION }; }
 
