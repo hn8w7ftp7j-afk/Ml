@@ -42,7 +42,10 @@ for(const league of ['EPL','UCL']){
   assert.equal(React.Children.toArray(empty.props.children).filter(child=>child.type===ctx.SoccerReaderPanel).length,0,
     'an empty market list must not mount a panel that fetches an invented board date');
   const markup=renderToStaticMarkup(empty);
-  assert.equal((markup.match(/<a\b/g)||[]).length,1);
+  const links=markup.match(/<a\b[^>]*>/g)||[];
+  assert.equal(links.length,2,'only Reader download and the diagnostic history are linked when no boards have arrived');
+  assert.equal(links.filter(link=>link.includes('download=""')).length,1,'exactly one download');
+  assert.equal(links.filter(link=>link.includes('href="/reader-diagnostics"')&&!link.includes('download=')).length,1);
   assert.ok(markup.includes(`href="${expectedDownload}"`)&&markup.includes('download=""'));
   assert.ok(markup.includes(`下載 Reader ${manifest.version} 足球版`));
 }
