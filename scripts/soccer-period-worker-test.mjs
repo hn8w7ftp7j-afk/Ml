@@ -93,10 +93,15 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
       return{ok:true,status:200,text:async()=>JSON.stringify(readerSaveReceiptFixture(body,{marketCount:body.games.reduce((sum,game)=>sum+game.markets.length,0),executable:false}))};
     }});
   installArchiveWorkerFixture(worker);
+  const archived=[],send=worker.fetch;
+  worker.fetch=async (url,options)=>{
+    if(url.endsWith('/api/reader/archive'))archived.push(JSON.parse(options.body).payload);
+    return send(url,options);
+  };
   vm.runInContext(backgroundSource.replace(/^import .*?;\n/gm,''),worker);
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
-  return{state,session,uploads,diagnosticReports,reloadCalls,run,first,silent,partial,replaced,
+  return{state,session,uploads,archived,diagnosticReports,reloadCalls,run,first,silent,partial,replaced,
     closeTab(id){const index=tabs.findIndex(tab=>tab.id===id);assert.ok(index>=0);tabs.splice(index,1);},
     clearFailure(){shouldFail=null;}};
 }
@@ -285,3 +290,129 @@ assert.equal(partialRecovery.state.readerStatuses.EPL.ok,true);
 assert.equal(partialRecovery.state[eplIncident],undefined);
 assert.equal(partialRecovery.session[eplIncident],undefined);
 console.log('PASS real soccer worker: preserve responsive sources, reject silent duplicates, resume on agreement or closure, clear scoped incidents only on live ACK');
+
+// Duplicate EPL tabs can show the same three matches on one day while just
+// one tab also carries seven unrelated matches on another day. Exercise the
+// real parser, authority, worker, archive and server reparse on full tables.
+const early='2026-10-19',late='2026-10-20';
+const fixtures={
+  [early]:[['水晶宮','白禮頓'],['曼城','熱刺'],['曼聯','兵工廠']],
+  [late]:[['利物浦','切爾西'],['富勒姆','艾佛頓'],['阿斯頓維拉','伯恩茅斯'],
+    ['里茲聯','桑德蘭'],['紐卡索聯','諾丁漢森林'],['西漢姆聯','狼隊'],['布倫特福德','伯恩利']],
+};
+const periods=['FT','HT'];
+function fixturePage(dates,changes={}){
+  const tables=periods.map(period=>{
+    const rows=dates.flatMap(date=>fixtures[date].map(([away,home],index)=>{
+      const line=date===early?(period==='FT'?'1平':'0.5'):(period==='FT'?'2平':'1.5');
+      const water=index===0&&changes[date]===period?'0.91':'0.90';
+      const row=board(period,{date:date.slice(5),line,water}).tables[0].rows[0];
+      row.cells[1]=cell([away,home+'[主]']);
+      return row;
+    }));
+    return {...board(period).tables[0],rows};
+  });
+  const count=tables[0].rows.length;
+  return {...ft,tables,diagnostics:{gameCount:count,expectedGameCount:count,lastMutationAt:at}};
+}
+const fullPage=fixturePage([early,late]);
+async function checkPartial(pages,allowed,blocked,period){
+  const worker=await execute(pages,peerOptions);
+  const status=plain(worker.state.readerStatuses.EPL);
+  assert.deepEqual(worker.uploads.map(body=>body.boardDate),[allowed],
+    'a conflict in either period blocks that whole day and only that day');
+  const [body]=worker.uploads,count=fixtures[allowed].length;
+  assert.deepEqual(body.sourceScope,{version:'SOCCER-DATE-PERIOD-SCOPE-v1',boardDate:allowed,periodsCovered:periods});
+  assert.deepEqual(body.periodsCovered,periods);
+  assert.deepEqual([body.expectedGameCount,body.detectedGameCount,body.games.length],[count,count,count]);
+  assert.ok(body.games.every(game=>game.boardDate===allowed&&game.markets.length===4));
+  assert.deepEqual(body.sourceCapture.tables.map(table=>table.rows.length),[10,10],
+    'the original mixed-date page must remain intact for the server');
+  for(const payload of [body,...worker.archived]){
+    assert.equal(payload.boardDate,allowed);
+    assert.deepEqual(payload.games,body.games);
+    assert.deepEqual(payload.sourceCapture,body.sourceCapture);
+    const checked=validateSoccerCapture(payload,{now,headerVersion:version});
+    assert.equal(checked.ok,true,JSON.stringify(checked.errors));
+    assert.equal(checked.payload.contentHash,body.payloadHash);
+  }
+  assert.equal(worker.archived.length,1,'only selected dates can reach the market archive');
+  const wrongScope={...body,sourceScope:{...body.sourceScope,boardDate:blocked}};
+  assert.ok(validateSoccerCapture(wrongScope,{now,headerVersion:version}).errors
+    .includes('SOCCER_READER_SOURCE_SCOPE_INVALID'),'a complete raw page cannot justify relabelling a scoped upload');
+  assert.equal(status.ok,false);
+  assert.equal(status.diagnosticCode,'conflicting-duplicate-tabs');
+  assert.deepEqual(status.boardDates,[allowed]);
+  assert.equal(status.boardDate,allowed);
+  assert.deepEqual(status.dateStatuses.map(item=>[item.boardDate,item.periodsCovered]),[[allowed,periods]]);
+  assert.deepEqual(Object.keys(worker.state.lastSuccessfulSyncAts),['EPL:'+allowed+':FT+HT']);
+  assert.deepEqual([status.uniqueGameCount,status.rawGameCount,status.marketCount],[count,count,count*4]);
+  assert.equal(status.localDiagnostic.openCount,count);
+  assert.equal(status.localDiagnostic.marketCount,count*4);
+  assert.doesNotMatch(status.localDiagnostic.sample,blocked===early?/1平 0\.90|0\.5 0\.90/:/2平 0\.90|1\.5 0\.90/);
+  const report=sanitizeDiagnosticReport(worker.diagnosticReports.at(-1)).leagues.EPL;
+  assert.equal(report.errorCode,'conflicting-duplicate-tabs');
+  assert.ok(report.authority.differences.some(row=>row.date===blocked&&row.period===period&&row.type==='PRICE'));
+  assert.deepEqual(worker.session['soccerConflictRecoveryV1:EPL:'+blocked+':'+period].peers,[1,2],
+    'an ACK for an unrelated board date cannot retire the unresolved incident');
+  return worker;
+}
+const datedPeers=[fullPage,fixturePage([early],{[early]:'HT'})];
+const datedWorker=await checkPartial(datedPeers,late,early,'HT');
+const earlyIncident='soccerConflictRecoveryV1:EPL:'+early+':HT';
+await datedWorker.run('alarm');
+assert.equal(datedWorker.uploads.length,1,'the same uncontested day must reuse its existing receipt on a heartbeat');
+assert.equal(datedWorker.state.readerStatuses.EPL.ok,false);
+assert.deepEqual(plain(datedWorker.state.readerStatuses.EPL.boardDates),[late]);
+datedWorker.silent.add(2);
+await datedWorker.run('alarm');
+assert.ok(datedWorker.uploads.every(body=>body.boardDate===late),'a silent peer cannot authorize the disputed day');
+assert.ok(datedWorker.session[earlyIncident]);
+assert.deepEqual(plain(datedWorker.state.readerStatuses.EPL.boardDates),[late]);
+datedPeers[0]=fixturePage([early,late]);
+datedPeers[0].tables.pop();
+datedWorker.uploads.length=0;
+await datedWorker.run('manual');
+assert.deepEqual(datedWorker.uploads.map(body=>body.boardDate),[late],
+  'a missing HT period and a silent peer must not release the same day FT or block a different day');
+datedPeers[0]=fullPage;
+datedWorker.silent.clear();
+for (const incomplete of [fixturePage([late]),fixturePage([early])]) {
+  if (incomplete.tables[0].rows.length===3) incomplete.tables.pop();
+  datedPeers[1]=incomplete;
+  datedWorker.uploads.length=0;
+  await datedWorker.run('manual');
+  assert.deepEqual(datedWorker.uploads.map(body=>body.boardDate),[late],
+    'an EPL response from an unrelated day or period does not establish agreement');
+  assert.ok(datedWorker.session[earlyIncident]);
+}
+datedPeers[1]=fixturePage([early]);
+datedWorker.uploads.length=0;
+await datedWorker.run('manual');
+assert.deepEqual(datedWorker.uploads.map(body=>body.boardDate).sort(),[early,late]);
+assert.equal(datedWorker.state.readerStatuses.EPL.ok,true);
+assert.equal(datedWorker.session[earlyIncident],undefined);
+assert.equal(datedWorker.state[earlyIncident],undefined);
+await checkPartial([fixturePage([late],{[late]:'FT'}),fullPage],early,late,'FT');
+await checkPartial([fullPage,fixturePage([early,late],{[early]:'HT'})],late,early,'HT');
+const shifted=structuredClone(combined);
+for(const table of shifted.tables)table.rows[0].cells[0].pair[0]='10-20';
+const movedPeers=[combined,changed];
+const movedWorker=await execute(movedPeers,peerOptions);
+movedPeers[0]=shifted;
+movedWorker.silent.add(2);
+await movedWorker.run('manual');
+assert.equal(movedWorker.uploads.length,0,'a silent peer cannot authorize a date shift of the disputed fixture');
+assert.equal(movedWorker.state.readerStatuses.EPL.diagnosticCode,'soccer-conflict-peer-pending');
+for(const pages of [
+  [fullPage,fixturePage([early,late],{[early]:'HT',[late]:'FT'})],
+  [fixturePage([early]),fixturePage([early],{[early]:'HT'})],
+  [fixturePage([late]),fixturePage([late],{[late]:'FT'})],
+  [combined,changed,shifted],
+]){
+  const blocked=await execute(pages,peerOptions);
+  assert.equal(blocked.state.readerStatuses.EPL.ok,false);
+  assert.equal(blocked.uploads.length,0,'no fallback to a sibling period or a different date for the same matchup');
+  assert.equal(blocked.archived.length,0);
+}
+console.log('PASS real EPL worker: isolate 3+7 match dates in either order, preserve conflict evidence and full raw source, enforce scoped archive/live receipts, reject shifted fixtures, recover on agreement');

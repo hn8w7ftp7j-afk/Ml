@@ -528,8 +528,8 @@ function soccerConflictEvidence(sources, league, period) {
  * Validate each dated soccer period independently, then return the original
  * source captures with their selected date allow-list. Projections are only
  * comparisons; the transport retains the original for server-side reparse.
- * A conflict in any covered scope rejects the whole league, preserving the
- * existing fail-closed policy. The same selected frame is returned only once.
+ * A cross-tab disagreement vetoes the entire match date (all periods).
+ * Never split malformed evidence or a fixture with contradictory dates.
  */
 export function selectAuthoritativeSoccerBoards(candidates, { now = Date.now(), preferredTabId = null, league = '' } = {}) {
   if (!['EPL', 'UCL'].includes(league)) return { ok: false, error: 'unknown-league', assessed: [], selections: [] };
@@ -542,30 +542,59 @@ export function selectAuthoritativeSoccerBoards(candidates, { now = Date.now(), 
   }
   const valid = assessed.filter(row => row.ok);
   const dates = [...new Set(valid.flatMap(row => row.candidate.parsed.games.map(game => game.boardDate)))].sort();
-  const selectedSources = new Map(), scopeSelections = [];
+  const selectedSources = new Map(), scopeSelections = [], conflicts = [], winners = [];
   for (const boardDate of dates) for (const period of ['FT', 'HT', 'UNKNOWN']) {
     const projections = valid.map(row => ({ original: row, projection: soccerAuthorityProjection(row.candidate, period, boardDate) }))
       .filter(row => row.projection.parsed.games.length);
     if (!projections.length) continue;
     const selection = selectAuthoritativeBoard(projections.map(row => row.projection), { now, preferredTabId, league });
-    if (!selection.ok) return { ...selection, ok: false, boardDate, period, assessed, selections: [], scopeSelections,
-      diagnosticEvidence: soccerConflictEvidence(sources, league, period) };
+    if (!selection.ok) {
+      const conflict = { ...selection, boardDate, period, assessed, selections: [], scopeSelections: [] };
+      if (selection.error !== 'conflicting-duplicate-tabs') return { ...conflict, ok: false,
+        diagnosticEvidence: soccerConflictEvidence(sources, league, period) };
+      conflicts.push(conflict);
+      continue;
+    }
     const original = projections.find(row => row.projection === selection.selected.candidate)?.original;
     if (!original) return { ok: false, error: 'soccer-authority-source-missing', period, assessed, selections: [] };
-    scopeSelections.push({ boardDate, period, authorityTabId: selection.authorityTabId });
+    winners.push({ boardDate, period, authorityTabId: selection.authorityTabId, original });
+  }
+  const blocked = new Set(conflicts.map(row => row.boardDate));
+  if (blocked.size) {
+    // A shifted copy of a disputed fixture is not an independent board.
+    // Keep the original all-stop policy for ambiguous team identities.
+    const games = valid.flatMap(row => row.candidate.parsed.games);
+    const fixture = game => [game.awayCode, game.homeCode].sort().join('|');
+    const contested = new Set(games.filter(game => blocked.has(game.boardDate)).map(fixture));
+    if (games.some(game => !blocked.has(game.boardDate) && contested.has(fixture(game)))) {
+      return { ...conflicts[0], ok: false, conflicts,
+        diagnosticEvidence: soccerConflictEvidence(sources, league, conflicts[0].period) };
+    }
+  }
+  // Commit winners only after all periods have been compared. An HT veto
+  // must also discard the already selected FT projection of the same day.
+  for (const { boardDate, period, authorityTabId, original } of winners) {
+    if (blocked.has(boardDate)) continue;
+    scopeSelections.push({ boardDate, period, authorityTabId });
     if (!selectedSources.has(original.candidate)) selectedSources.set(original.candidate, {
       selected: original, authorityTabId: original.candidate.tabId,
-      periodsCovered: ['FT', 'HT', 'UNKNOWN'].filter(value => original.candidate.parsed.games.some(game => soccerGamePeriods(game).includes(value))),
+      periodsCovered: [],
       boardDates: [],
       sourceScopes: [],
     });
     const source = selectedSources.get(original.candidate);
+    if (!source.periodsCovered.includes(period)) source.periodsCovered.push(period);
     if (!source.boardDates.includes(boardDate)) source.boardDates.push(boardDate);
     let scope = source.sourceScopes.find(value => value.boardDate === boardDate);
     if (!scope) { scope = { boardDate, periodsCovered: [] }; source.sourceScopes.push(scope); }
     if (!scope.periodsCovered.includes(period)) scope.periodsCovered.push(period);
   }
   const selections = [...selectedSources.values()];
+  if (conflicts.length) {
+    const diagnosticEvidence = soccerConflictEvidence(sources, league, conflicts[0].period);
+    return selections.length ? { ok: true, selections, scopeSelections, assessed, conflicts, diagnosticEvidence }
+      : { ...conflicts[0], ok: false, conflicts, diagnosticEvidence };
+  }
   // A saved subset is not proof that every scheduled match was captured.
   // Keep the bounded, read-only source dates/topology even when selection
   // succeeds so automatic diagnostics can explain a missing future board.

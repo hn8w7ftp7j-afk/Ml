@@ -101,7 +101,7 @@ function renderMarketArchiveDelivery(delivery) {
 }
 
 function render(statuses) {
-  leagueGrid.replaceChildren(); let healthy = 0, partial = 0;
+  leagueGrid.replaceChildren(); let healthy = 0, partial = 0, partialSoccer = 0;
   for (const [id, label] of LEAGUES) {
     const item = statuses[id] || {}, last = Number(item.lastSyncAt || 0), stale = last && Date.now() - last > STALE_MS;
     const ok = item.ok === true && item.state === 'synced' && !stale; if (ok) healthy += 1;
@@ -114,7 +114,9 @@ function render(statuses) {
       && local.marketCount === 2 * local.openCount && local.marketCount === item.marketCount;
     const nbaStatus = fullReceived ? '全場已同步｜上半尚未讀到報價' : halfGap ? '部分同步' : '盤口已同步';
     if (halfGap) partial += 1;
-    const waiting = halfGap || ['missing', 'idle'].includes(item.state);
+    const savedSome = ['EPL','UCL'].includes(id) && !ok && !stale && item.dateStatuses?.length && item.dateErrors?.length;
+    if (savedSome) partialSoccer++;
+    const waiting = savedSome || halfGap || ['missing', 'idle'].includes(item.state);
     const card = document.createElement('div'); card.className = `league ${ok && !halfGap ? 'good' : waiting ? 'waiting' : 'bad'}`;
     const title = document.createElement('b'); title.textContent = `${label} ${id}`;
     const serverOpen = Number(item.matchedGameCount || 0), serverLocked = Number(item.unopenedGameCount || 0);
@@ -137,6 +139,7 @@ function render(statuses) {
     card.append(title, detail); leagueGrid.append(card);
   }
   state.textContent = `${healthy}/${LEAGUES.length} 個聯盟已同步${partial ? '（NBA 上半盤未收齊）' : ''}`; dot.className = healthy === LEAGUES.length && !partial ? 'ok' : healthy ? '' : 'error';
+  if (partialSoccer) { state.textContent += `，另有 ${partialSoccer} 個足球聯盟部分同步`; dot.className = ''; }
 }
 async function refresh() {
   const result = await send({ type: 'GET_READER_STATUS' });

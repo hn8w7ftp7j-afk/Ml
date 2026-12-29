@@ -52,9 +52,15 @@ function harness(payload, respond = input => readerSaveReceiptFixture(input), { 
         .map(boardDate => ({ selected: selected([{ ...items[0], parsed: { ...items[0].parsed, boardDate,
           games: items[0].parsed.games.filter(game => game.boardDate === boardDate) } }]) })) } : {}),
     }),
-    selectAuthoritativeSoccerBoards: items => ({ ok: true, selections: [{ selected: selected(items),
-      sourceScopes: [...new Set(items[0].parsed.games.map(game => game.boardDate))]
-        .map(boardDate => ({ boardDate, periodsCovered: ['FT'] })) }] }),
+    selectAuthoritativeSoccerBoards: items => {
+      // Mirror the real selector's successful result, including the peer
+      // checks that precede the receipt boundary exercised by this harness.
+      const sourceScopes = [...new Set(items[0].parsed.games.map(game => game.boardDate))]
+        .map(boardDate => ({ boardDate, periodsCovered: ['FT'] }));
+      const row = { ...selected(items), ok: true, issues: [] };
+      return { ok: true, assessed: [row], selections: [{ selected: row, sourceScopes }],
+        scopeSelections: sourceScopes.map(({ boardDate }) => ({ boardDate, period: 'FT', authorityTabId: 1 })) };
+    },
     testScan: { candidates: [candidate], sections: [], emptyCaptures: [], silentTabIds: [] },
     fetch: async (url, options) => {
       const input = JSON.parse(options.body); uploads.push({ url, input });
