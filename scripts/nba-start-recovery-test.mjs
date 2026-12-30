@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { validNbaJob } from '../lib/nba/analysis-job-display.js';
+import { validNbaJob, sameNbaAnalysisGame, mergeNbaAnalysisResults, NBA_OPENING_COMPOSITE_VERSION } from '../lib/nba/analysis-job-display.js';
 import { prepareNbaNotification } from '../lib/nba/analysis-notification-start.js';
 const source = readFileSync(new URL('../app/nba/main-workspace.js', import.meta.url), 'utf8');
 const start = source.slice(source.indexOf('  async function start('), source.indexOf('  const changeDate'));
@@ -44,25 +44,65 @@ assert.deepEqual(writes, [restored.runId]);
 assert.equal(resumed.canApplyOldPoll(), false);
 assert.ok(source.includes("window.addEventListener('focus', resume)"));
 assert.ok(source.includes("document.addEventListener('visibilitychange', resume)"));
-const pollSource=source.slice(source.indexOf('    async function poll()'),source.indexOf('    void poll(); return'));
-for(const kind of ['invalid-result','wrong-run','transport','completed']) {
-  let job, message='', retries=0, error='', saved;
-  const handle={runId:'fixture-nba-run',date:'2026-10-22',status:'running'};
-  const game = { id:'nba:espn:game:401999001' };
-  const batch={runId:kind==='wrong-run'?'another-run':handle.runId,results:[{task:{game}}]};
-  let rechecks=0, rows;
-  const context=vm.createContext({job:handle,openScopeRef:{current:null},dateRef:{current:handle.date},rowsRef:{current:[]},current:()=>true,
-    api:async()=>{if(kind==='transport')throw Error('temporary transport');return{status:'completed',result:batch};},
-    mergeNbaAnalysisResults:()=>{if(kind==='invalid-result')throw Error('NBA 跨季例行賽分析無效');return [{game,canAnalyze:true,quote:{fullRunline:{line:'1-25'}}}];},
-    load:async(date,options)=>{assert.equal(date,handle.date);assert.equal(options.followLatest,false);rechecks++;
-      assert.equal(rows[0].canAnalyze,false,'a completed job cannot expose the pre-job quote before Reader readback');},
-    setRows(next){rows=next;},setProgress(){},onBatchProgress(){},nbaBatchFinished:()=>true,summarizeNbaBatchOutcome:()=>({status:'done'}),
-    nbaCompletionSummary:()=>'completed',setError:value=>{error=value;},setMessage:value=>{message=value;},
-    store:value=>{saved=value;},setJob:value=>{job=value;},setTimeout:()=>{retries++;},timer:null});
-  vm.runInContext(pollSource+'\nthis.pollNba=poll;',context);await context.pollNba();
-  assert.equal(rechecks,kind==='completed'?1:0);
-  if(kind==='transport'){assert.equal(retries,1);assert.equal(job,undefined);}
-  else {assert.equal(retries,0);assert.equal(job.status,kind==='completed'?'completed':'failed');assert.equal(saved,job);
-    if(kind!=='completed'){assert.ok(error);assert.match(message,/可重新分析/);}}
+const pollSource = source.slice(source.indexOf('    async function poll()'), source.indexOf('    void poll(); return'));
+for (const kind of ['invalid-result', 'wrong-run', 'transport', 'completed', 'changed-team', 'changed-tipoff', 'other-game']) {
+  let job, message = '', retries = 0, error = '', saved, rows;
+  const handle = { runId: 'fixture-nba-run', date: '2026-10-22', status: 'running' };
+  const game = { id: 'nba:espn:game:401999001', sourceId: '401999001', gamePk: 401999001,
+    league: 'NBA', seasonType: 'regular', taipeiDate: handle.date, startTime: '2026-10-22T00:00:00Z',
+    home: { id: 'nba:espn:team:18' }, away: { id: 'nba:espn:team:20' } };
+  const observedAt = '2026-10-21T23:45:00Z';
+  // The live schedule can change while the server is completing the previous job.
+  const liveGame = structuredClone(game);
+  if (kind === 'changed-team') liveGame.home.id = 'nba:espn:team:21';
+  if (kind === 'changed-tipoff') liveGame.startTime = '2026-10-22T00:30:00Z';
+  if (kind === 'other-game') Object.assign(liveGame, { id: 'nba:espn:game:401999002', sourceId: '401999002', gamePk: 401999002 });
+  const liveRow = { game: liveGame, canAnalyze: true, quote: { fullRunline: { line: '1-25' } }, result: null };
+  const originalRow = structuredClone(liveRow);
+  const payload = { league: 'NBA', game, gameId: game.id, date: handle.date, observedAt, executable: false,
+    status: 'ready', modelVersion: kind === 'invalid-result' ? NBA_OPENING_COMPOSITE_VERSION : 'nba-total-pace-rest-v1',
+    prediction: { home: 109, away: 110, baseTotal: 218, total: 219, correction: 1 },
+    assessment: { positiveExpectedNet: 1, negativeExpectedNet: -2 } };
+  const task = { game, nbaQuery: { id: game.sourceId, date: handle.date, observedAt } };
+  const batch = { league: 'NBA', date: handle.date, runId: kind === 'wrong-run' ? 'another-run' : handle.runId,
+    results: [{ task, ok: true, payload }] };
+  const rechecks = [];
+  const context = vm.createContext({ job: handle, openScopeRef: { current: null }, dateRef: { current: handle.date },
+    rowsRef: { current: [liveRow] }, current: () => true, mergeNbaAnalysisResults, sameNbaAnalysisGame,
+    api: async () => { if (kind === 'transport') throw Error('temporary transport'); return { status: 'completed', result: batch }; },
+    load: (date, options) => { rechecks.push({ date, followLatest: options.followLatest, rows }); },
+    setRows(next) { rows = next; }, setProgress() {}, onBatchProgress() {}, nbaBatchFinished: () => true,
+    summarizeNbaBatchOutcome: () => ({ status: 'done' }), nbaCompletionSummary: () => 'completed',
+    setError: value => { error = value; }, setMessage: value => { message = value; },
+    store: value => { saved = value; }, setJob: value => { job = value; }, setTimeout: () => { retries++; }, timer: null });
+  vm.runInContext(pollSource + '\nthis.pollNba=poll;', context);
+  await context.pollNba();
+  const completed = ['completed', 'changed-team', 'changed-tipoff', 'other-game'].includes(kind);
+  assert.equal(rechecks.length, completed ? 1 : 0, kind);
+  if (kind === 'transport') {
+    assert.equal(retries, 1);
+    assert.equal(job, undefined);
+    continue;
+  }
+  assert.equal(retries, 0);
+  assert.equal(job.status, completed ? 'completed' : 'failed');
+  assert.equal(saved, job);
+  if (!completed) {
+    assert.ok(error);
+    assert.match(message, /可重新分析/);
+    continue;
+  }
+  assert.equal(rechecks[0].date, handle.date);
+  assert.equal(rechecks[0].followLatest, false);
+  assert.equal(rechecks[0].rows, rows, 'the new rows must be published before Reader readback');
+  const current = rows.find(row => row.game.id === liveGame.id);
+  if (kind === 'completed') {
+    assert.equal(current.result, payload);
+    assert.equal(current.resultRunId, handle.runId);
+    assert.equal(current.canAnalyze, false, 'the pre-job quote must wait for Reader readback');
+  } else {
+    assert.deepEqual(current, originalRow, 'a different fixture must keep its quote and eligibility');
+    if (kind !== 'other-game') assert.equal(rows.length, 1, 'a rescheduled fixture cannot be duplicated');
+  }
 }
-console.log('NBA actual start: pending/rejected/throwing push setup cannot block submission; latest board date preserved; foreground reconnect PASS');
+console.log('NBA actual start PASS: notification isolation, latest board date, foreground reconnect and fixture-bound Reader recheck');

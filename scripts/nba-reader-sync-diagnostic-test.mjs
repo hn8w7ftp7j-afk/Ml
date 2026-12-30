@@ -92,12 +92,35 @@ try {
   assert.equal(nbaReaderSyncFailure([latest], { ...dated, boardDate: '2026-12-27' }), null);
   assert.equal(nbaReaderSyncFailure([latest], { ...dated, sourceDeviceId: 'other' }), null);
   assert.equal(nbaReaderSyncFailure([latest], scope).sourceRecovery, undefined, 'no unscoped auto recovery claim');
-  for (const code of ['PROTECTED', 'ATTEMPTED', 'FAILED', 'untrusted']) {
+  for (const code of ['PROTECTED', 'ATTEMPTED', 'FAILED', 'NO_RECEIPT', 'SOURCE_CHANGED', 'NOT_ELIGIBLE', 'untrusted']) {
     diagnostic.sourceRecovery = code;
     const result = nbaReaderSyncFailure([latest], dated);
     assert.equal(result.sourceRecovery, code === 'untrusted' ? undefined : code);
     assert.match(result.message, /修復讀取/);
     assert.doesNotMatch(result.message, /untrusted/);
+  }
+  const page = (index, pageIndex, periods = ['FT','HT'], dates = [boardDate]) =>
+    ({ index, pageIndex, frameIndex: index, active: index === 1, periods, dates, gameCount: 5, marketCount: 20 });
+  const twoPages = { ...stale, sourceRecovery: 'NO_RECEIPT', authority: { ...stale.authority,
+    sourceCount: 2, sources: [page(1,1), page(2,2)] } };
+  const id2 = '00000000-1111-4111-8111-111111111116';
+  await saved(id2, device, sanitizeDiagnosticReport(sanitizeDiagnosticReport({ schema: DIAGNOSTIC_SCHEMA,
+    readerVersion: '2.1.87', createdAt: stamp(-400), reportId: id2, leagues: { NBA: twoPages } })), stamp(-300));
+  const [newest] = await latestNbaQuoteSourceDiagnostic(device, observedAt, { sql });
+  const projected = newest.payload.leagues.NBA;
+  assert.deepEqual(Object.keys(projected.sourcePages[0]).sort(), ['dates','pageIndex','periods']);
+  const absent = nbaReaderSyncFailure([newest], dated);
+  assert.match(absent.message, /沒有可用的同步紀錄.*同日有多個.*修復讀取.*立即同步一次/);
+  assert.deepEqual(Object.keys(absent).sort(), ['at','code','message','sourceRecovery']);
+  assert.equal(nbaReaderSyncFailure([newest], { ...dated, boardDate: '2026-12-27' }), null);
+  assert.equal(nbaReaderSyncFailure([newest], { ...dated, sourceDeviceId: 'other' }), null);
+  projected.sourceRecovery = 'REQUESTED';
+  assert.doesNotMatch(nbaReaderSyncFailure([newest], dated).message, /只保留|修復讀取/);
+  projected.sourceRecovery = 'NO_RECEIPT';
+  for (const other of [page(2,1), page(2,2,['HT']), page(2,2,['FT','HT'],['2026-12-27']),
+    page(2,2,['FT','HT'],[boardDate,'2026-12-27']), { ...page(2,2), pageIndex: null }]) {
+    projected.sourcePages = [page(1,1), other];
+    assert.doesNotMatch(nbaReaderSyncFailure([newest], dated).message, /同日有多個|只保留/);
   }
   diagnostic.sourceDates = [];
   diagnostic.sourceRecovery = 'REQUESTED';
