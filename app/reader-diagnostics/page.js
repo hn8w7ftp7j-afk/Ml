@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { nbaRecoveryMessage } from '../../lib/nba/reader-sync-diagnostic.js';
 
 const leagues = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'EPL', 'UCL'];
 const states = { synced: '盤口已同步', error: '未通過', disconnected: '讀取程式未連線', missing: '未偵測盤面', idle: '等待重新讀取' };
@@ -79,6 +80,7 @@ export default function ReaderDiagnosticsPage() {
           {record.computedCoverage[id].missingMarketCount > 0 && <p>已解析場次另有 {record.computedCoverage[id].missingMarketCount} 個市場未收到有效盤口，可能包含鎖盤；不能據此判定莊家未開盤。</p>}
         </div>}
         {row.errorCode && <p>{reasons[row.errorCode] || row.errorCode}</p>}
+        {id === 'NBA' && row.sourceRecovery && <p>{nbaRecoveryMessage(row)}</p>}
         {row.conflictRecovery?.state === 'WAITING_FOR_MATCH'
           ? <p>保留原頁並等待重新核對｜涉及 {row.conflictRecovery.attemptedTabCount} 個分頁。若仍未同步，請只保留一個正確的同日同時段分頁，再按「立即同步」。</p>
           : row.conflictRecovery && <p>自動修復：{row.conflictRecovery.state === 'REQUESTED' ? '已要求重新整理，等待新盤面核對' : row.conflictRecovery.state === 'ALREADY_ATTEMPTED' ? '本次衝突已嘗試修復，仍待來源一致' : row.conflictRecovery.state === 'EXHAUSTED' ? '已達自動重整上限，仍待來源一致' : '來源重新整理請求未成功'}{id === 'NBA' && <>｜已嘗試 {row.conflictRecovery.attemptCount} 次，自動重整上限 {row.conflictRecovery.maxAutomaticAttempts} 次</>}｜已接受重新整理請求 {row.conflictRecovery.refreshedTabCount}／{row.conflictRecovery.attemptedTabCount} 個分頁｜{new Date(row.conflictRecovery.attemptedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</p>}

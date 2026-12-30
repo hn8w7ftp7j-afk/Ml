@@ -166,6 +166,7 @@ for (const enabled of [false, true]) {
     assert.equal(requests.length, previousRequests, 'paused device does not claim subsequent scans');
   }
 }
+const { nbaRecoveryMessage } = await import('../lib/nba/reader-sync-diagnostic.js');
 const pageSource = readFileSync('app/reader-diagnostics/page.js', 'utf8').replace(/^import .*?;\n/gm, '').replace('export default function', 'function');
 const page = await transform(pageSource, { filename: 'page.jsx', jsc: {
   parser: { syntax: 'ecmascript', jsx: true }, transform: { react: { runtime: 'classic' } } } });
@@ -173,7 +174,7 @@ function renderReport(payload) {
   const record = { payload, report_id: payload.reportId, device_id: workerState.deviceId, received_at: payload.createdAt };
   const initialState = ['', '', '', 0, [record], '', false];
   const tree = vm.runInNewContext(page.code + '\nReaderDiagnosticsPage()', {
-    React, useEffect() {}, useState() { return [initialState.shift(), () => {}]; } });
+    React, nbaRecoveryMessage, useEffect() {}, useState() { return [initialState.shift(), () => {}]; } });
   return renderToStaticMarkup(tree);
 }
 const settingView = renderReport(settingReport);
@@ -184,5 +185,9 @@ assert.ok(settingView.includes('/api/reader/diagnostics?reportId=' + settingRepo
 const legacyView = renderReport(clean);
 assert.match(legacyView, /分頁 1，未連線 0/); assert.doesNotMatch(legacyView, /自動同步已/);
 const manualView = renderReport(requests[0].body);
+const staleRow = { state: 'error', errorCode: 'stale-nba-source-update', sourceRecovery: 'NO_RECEIPT' };
+const recoveryView = league => renderReport({ ...clean, leagues: { [league]: staleRow } });
+assert.match(recoveryView('NBA'), /沒有可用的同步紀錄.*修復讀取.*立即同步一次/);
+assert.doesNotMatch(recoveryView('EPL'), /沒有可用的同步紀錄|修復讀取/);
 assert.match(manualView, /自動同步已開啟/); assert.match(manualView, /Reader 視窗要求同步/);
 console.log('Automatic Reader diagnostics: redaction, rejection-to-report, no market bypass, offline/restart retry, bounded queue, receipts, idempotency and league/device isolation PASS');

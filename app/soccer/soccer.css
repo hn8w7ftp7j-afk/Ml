@@ -101,6 +101,7 @@
   .soccerMarketDirectionGrid{grid-template-columns:minmax(0,1fr)}
   .soccerApp .soccerMatchup{grid-template-columns:minmax(0,1fr) 52px minmax(0,1fr);max-width:none}
   .soccerRankRow{grid-template-columns:20px 48px minmax(0,1fr);gap:8px}
+  .soccerRankBody .soccerRankSelection{padding-inline-end:.5em}
   .soccerRankActions{grid-column:2/-1!important;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-width:0;align-items:start}
   .soccerRankActions .soccerRecordAction{min-width:0}
   .soccerRankActions button{font-size:14px;white-space:normal}
