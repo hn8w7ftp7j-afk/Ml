@@ -81,7 +81,7 @@ try {
   assert.equal(frozenEmpty.captureGames, 0); assert.equal(frozenEmpty.startedGames, 0);
   assert.equal(frozenEmpty.upcomingGames, 0); assert.equal(frozenEmpty.nextUpcomingKickoffAt, null);
 
-  const captured = []; let fractionalSameSecondClockCases = 0;
+  const captured = [];
   for (const league of ['epl', 'ucl']) {
     const evidence = fresh(league), baseline = clone(buildSoccerAnalysis({ evidence, now: Date.now() }).prediction);
     let databaseClock;
@@ -99,7 +99,6 @@ try {
     assert.equal(receipt.persisted, true); assert.equal(receipt.fullTimeCaptured, true); assert.equal(receipt.halfTimeCaptured, true);
     assert.ok(databaseClock instanceof Date, 'exercise real PostgreSQL Date timestamp transport, including fractional milliseconds');
     assert.ok(new Date(databaseClock).getTime() >= Date.parse(result.payload.analysisCutoff));
-    if (Date.parse(databaseClock) < Date.parse(result.payload.analysisCutoff)) fractionalSameSecondClockCases++;
     assert.ok(Date.parse(receipt.capture.capturedAt) > Date.parse(receipt.freeze.frozenAt));
     assert.ok(Date.parse(receipt.capture.capturedAt) < Date.parse(evidence.game.startTime));
     assert.ok(Date.parse(receipt.capture.sourceRecordedAt) <= Date.parse(receipt.capture.originalAnalysisCutoff));
@@ -142,7 +141,10 @@ try {
     assert.equal(filtered.records.length, 1);
     captured.push({ league, evidence, result, receipt });
   }
-  const extra = await run(fresh('epl'), { captureSoccerCalibrationShadow: async () => ({ status: 'NOT_CAPTURED', persisted: false,
+  const extra = await run(fresh('epl'), {
+    // Give this fixture a fractional cutoff even on an exact second.
+    buildSoccerAnalysis: args => buildSoccerAnalysis({ ...args, now: args.now % 1000 ? args.now : args.now + 1 }),
+    captureSoccerCalibrationShadow: async () => ({ status: 'NOT_CAPTURED', persisted: false,
     reason: 'CONCURRENT_FIRST_CAPTURE_FIXTURE', formalEligible: false, executable: false }) });
   const firstCaptureRace = await Promise.all(Array.from({ length: 3 }, () => captureSoccerCalibrationShadow(extra.payload, extra.payload.revision)));
   assert.ok(firstCaptureRace.every(value => value.persisted));
@@ -176,7 +178,32 @@ try {
     assert.equal(reached.startedGames, 2); assert.equal(reached.upcomingGames, 0); assert.equal(reached.nextUpcomingKickoffAt, null);
     assert.equal(reached.untouchedValidatedGames, 0, 'reaching kickoff never manufactures a verified result');
   } finally { globalThis.__SOCCER_TEST_SQL = clockTransport; }
-  assert.ok(fractionalSameSecondClockCases > 0, 'at least one actual same-second Date receipt would have been rejected by the old Date.parse(Date) truncation');
+  // The live clock reads above may legitimately cross a second. Replay the
+  // immutable record through PostgreSQL at the cutoff and one millisecond before.
+  const cutoff = Date.parse(extra.payload.analysisCutoff);
+  for (const offset of [0, -1]) {
+    let observed;
+    globalThis.__SOCCER_TEST_SQL = async (queries, transaction) => {
+      const result = await clockTransport(queries.map(value => ({ ...value,
+        query: value.query.replace('clock_timestamp() AS database_now',
+          `(payload->>'analysisCutoff')::timestamptz + interval '${offset} ms' AS database_now`) })), transaction);
+      for (const rows of result) for (const row of rows) if (row.database_now !== undefined) observed = row.database_now;
+      return result;
+    };
+    try {
+      const replay = await captureSoccerCalibrationShadow(extra.payload, extra.payload.revision);
+      assert.ok(observed instanceof Date);
+      assert.equal(observed.getTime(), cutoff + offset);
+      if (offset === 0) {
+        assert.ok(Date.parse(observed) < cutoff, 'old Date.parse(Date) would truncate this receipt');
+        assert.equal(replay.persisted, true);
+        assert.equal(replay.capture.captureId, firstCaptureRace[0].capture.captureId);
+      } else {
+        assert.equal(replay.persisted, false);
+        assert.equal(replay.reason, 'CALIBRATION_SHADOW_ORIGINAL_ANALYSIS_INVALID');
+      }
+    } finally { globalThis.__SOCCER_TEST_SQL = clockTransport; }
+  }
   for (const table of ['freezes', 'captures']) {
     await assert.rejects(() => db.query(`UPDATE sports_soccer_calibration_${table}_v1 SET league=league`), /SOCCER_IMMUTABLE_HISTORY/);
     await assert.rejects(() => db.query(`DELETE FROM sports_soccer_calibration_${table}_v1`), /SOCCER_IMMUTABLE_HISTORY/);
