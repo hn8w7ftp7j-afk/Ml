@@ -85,6 +85,8 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
   const preseason = result?.preseasonAnalysis;
   const regular = result?.regularAnalysis;
   const opening = result?.openingAnalysis;
+  const halfAdjustment = opening && result.marketAnalyses?.firstHalfRunline?.pointsAdjustment;
+  const halfMargin = halfAdjustment?.halfMargin;
   const pointsMarkets = opening ? Object.keys(openingMarketLabels).filter(key => {
     const market = result.marketAnalyses?.[key];
     return market?.status === 'ready' && market.pointsAdjustment?.version === 'nba-points-v1'
@@ -110,6 +112,7 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
     <p className="nbaQuoteTime">{awaiting ? analysisQuoteTime ? `上次分析盤口 ${localTime(analysisQuoteTime)}` : '盤口待同步' : row.observedAt ? `盤口 ${localTime(row.observedAt)}` : '盤口待同步'}{result?.generatedAt && `｜分析 ${localTime(result.generatedAt)}`}</p>
     {pendingMarkets.length > 0 && <p className="muted">{pendingMarkets.join('、')}待補分析。請按「分析全部 NBA」或本場分析按鈕補齊。</p>}
     {opening && <p className="muted">開季分析｜上一季基準＋本季表現。{estimatedMarkets.length > 0 && `${estimatedMarkets.join('、')}已產生估計。`}{validationPending.length > 0 ? `${validationPending.join('、')}待驗證，暫不計分。` : '未開盤或核對未完成的市場不產生估計。'}</p>}
+    {regular && <p className="muted">例行賽模型｜使用本季已核對的賽果，未套用開季校正。</p>}
     {reference && <p className="muted">跨季基準，尚未校正。</p>}
     {(prediction || reference) && <details className="rankingDetails"><summary>{pointsMarkets.length ? '原始比分預估與樣本' : '比分預估與樣本'}</summary>
     {prediction && !preseason && !opening && <div className="detailGrid"><div><span>原比分總分</span><b>{num(prediction.baseTotal)}</b></div><div><span>校正後總分</span><b>{num(prediction.total)}</b></div><div><span>總分修正</span><b>{prediction.correction > 0 ? '+' : ''}{num(prediction.correction)}</b></div><div><span>參考方向</span><b>{assessment?.direction === 'over' ? '大分' : assessment?.direction === 'under' ? '小分' : '未定'}</b></div></div>}
@@ -130,7 +133,7 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
       const total = key.endsWith('Total');
       const showHistory = !readOnly && !awaiting && analyzed && !marketDisplay.matches;
       const pointsNote = pointsMarkets.includes(key) && <p className="scoreMeta">
-        {key.startsWith('firstHalf') ? '本季校正' : '跨季比分誤差加權'}｜{total ? '預估總分' : '預估分差（主減客）'}
+        {key === 'firstHalfRunline' && halfMargin ? '開季校正 K=100' : key.startsWith('firstHalf') ? '本季校正' : '跨季比分誤差加權'}｜{total ? '預估總分' : '預估分差（主減客）'}
         {' '}{num(modelMarket.pointsAdjustment.baselineQuantity)} → <strong>{num(modelMarket.quantity)}</strong>
       </p>;
       const title = price => `${price?.line || '—'}${price && !total ? `｜${price.lineSide === 'home' ? '主隊' : '客隊'}讓分` : ''}`;
@@ -173,6 +176,8 @@ export function NbaGameCard({ row, now, onAnalyze, busy }) {
         {pointsMarkets.some(key => key.startsWith('full')) && '全場依較早比賽的比分誤差調整跨季與本季模型的權重。'}
         {pointsMarkets.some(key => key.startsWith('firstHalf')) && '上半場只採本季盤口校正。'}
       </p>}
+      {halfMargin && <p>上半讓分與受讓共用同一個預估分差。本季有 {halfMargin.localCount} 場校正樣本，保留模型與盤口差距的 {num(100 * halfMargin.weight)}%。
+        分差從 {num(halfMargin.unshrunk)} 分調整到 {num(halfAdjustment.quantity)} 分，盤口參考值為 {num(halfAdjustment.line)} 分。</p>}
       {opening && <><p>開季使用上一季已核對的例行賽作基準，以本季較早比賽逐步更新；同日及未來賽果不納入。本季樣本足夠後，會接回原本的本季模型；S 仍需完整壓力樣本。</p>{opening.totalsValidation ? <><p>大小分：兩隊本季皆未滿 10 場時，比分預估維持既有基準；之後使用逐步校正。大小分機率以各自的較早比賽誤差估計，上半場另用前兩節實際比分。</p><p>大小分驗證：{opening.totalsValidation.validationYear} 球季跨時代回溯外部驗證，另核對 2021–2026 既有資料；不是前瞻驗證。讓分維持原 {opening.validationYear} 球季時間切分驗證。各市場分別檢查比分誤差與參考門檻機率；未通過者不產生 W／R／S。</p></> : <p>獨立時間切分驗證球季 {opening.validationYear}；跨季誤差 {opening.distributionSamples} 筆。各市場分別核對比分誤差與參考門檻機率；未通過者保留原盤口，不產生 W／R／S。這不是實際歷史盤口下注勝率。</p>}{opening.limitations.map(text=><p key={text}>{text}</p>)}</>}
       {regular ? <><p>全場大小保留節奏與休息校正；全場讓分採主客比分差。上半場由已核對前兩節比分另行擬合，排除延長賽。</p><p>資料截止 {regular.through}；全場誤差 {regular.fullSamples} 筆，上半場 {regular.halfSamples} 筆。只使用同球季、同賽制且日期較早的結果。</p><p>W 使用最近資料權重（半衰期 30 天）；R 取前三個互不重疊的 30 天區塊與 W 的最低值，每區需 30 筆，不足不產生 R／S。</p>{regular.limitations.map(text => <p key={text}>{text}</p>)}</> : preseason ? <><p>以上一季兩隊得分與失分作為輸入，用較早季前賽擬合總分和分差；全場及上半場分開校正。固定 ridge 縮減係數，沒有直接將大分改選小分。</p><p>訓練球季 {preseason.sourceSeasonYears.join('、')}，資料截止 {preseason.through}。誤差按逐場較早日期產生，同日與未來結果不納入。</p><p>各盤口依當前讓分方、信用盤部分輸贏與雙邊水位，計算勝／負／走水及每 100 元淨額。估計不代表實際歷史下注勝率。</p>{preseason.validation?.map(record => <p key={record.seasonYear}>歷史時間切分 {record.seasonYear} 球季 {record.samples} 場：全場總分平均誤差 {num(record.metrics.fullTotal.modelMAE)}（上季基準 {num(record.metrics.fullTotal.previousRegularBaselineMAE)}）；全場分差 {num(record.metrics.fullMargin.modelMAE)}（基準 {num(record.metrics.fullMargin.previousRegularBaselineMAE)}）。</p>)}{preseason.limitations.map(text => <p key={text}>{text}</p>)}</> : reference ? <><p>主隊預估＝（主隊上季平均得分 {num(reference.home.pointsFor)}＋客隊上季平均失分 {num(reference.away.pointsAgainst)}）÷2；客隊同樣計算。</p><p>主隊 {reference.home.games} 場、客隊 {reference.away.games} 場；資料截止 {reference.through}，全部早於本場。</p>{reference.limitations.map(text => <p key={text}>{text}</p>)}</> : assessment && !opening ? <><p>歷史節奏 {num(assessment.paceProxy?.estimatedPace)}；以兩隊賽前最近五場節奏與前場日期間隔修正總分，不是直接將大分改選小分。</p>
         {['away', 'home'].map(side => <p key={side}>{name(row.game[side])}：節奏樣本 {assessment.paceProxy?.[side]?.count ?? 0} 場；前場 {assessment.restProxy?.[side]?.priorDate || '—'}，日期間隔 {assessment.restProxy?.[side]?.gapDays ?? '—'} 天。</p>)}
