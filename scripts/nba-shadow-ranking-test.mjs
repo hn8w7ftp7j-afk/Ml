@@ -419,3 +419,78 @@ const mismatched=structuredClone(decRow);
 mismatched.result.marketAnalyses.fullTotal.sides.over.scoreEvidence.targetDate='2026-12-11';
 assert.match(buildNbaShadowRanking([mismatched],decDate,decNow).entries.find(e=>e.marketKey==='fullTotal'&&e.side==='over').scoreUnavailableReason,/尚未通過核對/);
 console.log('NBA rank display PASS: partial regular evidence, neutral venue, saved captures, qualified and unranked directions, confirmed W alone never supplies R/S');
+
+// Same Reader quote, different opening-points model. Reprice the prior center
+// using its original distribution so this is a genuinely qualifying old side.
+{
+  const { analyzeNbaOpening, openingMarket } = await import('../lib/nba/opening-model.js');
+  const { analyzeNbaOpeningTotalsV6Released } = await import('../lib/nba/opening-totals-v6-release.js');
+  const { mergeNbaOpeningTotals } = await import('../lib/nba/opening-totals-integration.js');
+  const { applyPointsModel } = await import('../lib/nba/points-model.js');
+  const { pointsDistributions } = await import('../lib/nba/points-distribution.js');
+  const { defaultTraining } = await import('../lib/nba/analysis-training.js');
+  const { quarterTraining } = await import('../lib/nba/quarter-training.js');
+  const { ESPN_NBA_TEAMS } = await import('../lib/nba/identity.js');
+  const { nbaMarketDisplayState } = await import('../lib/nba/market-display-state.js');
+  const { waitForNbaReader } = await import('../lib/nba/reader-analysis-wait.js');
+  const date = '2026-12-14', observedAt = '2026-12-13T14:00:00.000Z', now = Date.parse(observedAt);
+  const team = id => ({ id: 'nba:espn:team:' + id, sourceId: String(id), abbreviation: ESPN_NBA_TEAMS[id], league: 'NBA' });
+  const game = { ...row.game, gamePk: 401999001, taipeiDate: date, season: { year: 2027, type: 'regular' },
+    seasonType: 'regular', away: team(20), home: team(18), neutralSite: false, startTime: '2026-12-13T23:00:00Z', completed: false };
+  const key = 'firstHalfRunline';
+  const prices = { ...quotes, [key]: { ...quotes[key], line: '7.5', lineSide: 'home' } };
+  const history = { regularHistory: defaultTraining.history, halfHistory: quarterTraining.history };
+  const base = mergeNbaOpeningTotals(analyzeNbaOpening(game, prices, history),
+    analyzeNbaOpeningTotalsV6Released(game, prices, history), game);
+  const points = applyPointsModel(base, { game, observedAt, history: { status: 'ready', rows: [], anchors: {} } });
+  const capture = result => ({ game, quote: { ...prices, marketStatus: 'open' }, observedAt, pageActivityAt: observedAt, canAnalyze: true,
+    result: { ...result, league: 'NBA', game, gameId: game.id, date, observedAt, generatedAt: observedAt, persistence: linkedRow.result.persistence } });
+  const current = capture(points), old = structuredClone(current);
+  const spread = old.result.marketAnalyses[key], p = spread.pointsAdjustment;
+  spread.quantity = p.quantity = p.halfMargin.unshrunk;
+  delete p.halfMargin;
+  delete old.result.pointsCalibration.halfMarginVersion;
+  const errors = pointsDistributions('HR').mature.map(({year, date, error}) => ({year, date, errors: {halfMargin: error}}));
+  spread.sides = openingMarket(key, spread.quote, {halfMargin: p.quantity}, errors, date, true, 2027, null, {finalMargin:true}).sides;
+  for (const side of Object.values(spread.sides)) side.scoreEvidence.adjustmentVersion = p.version;
+  assert.ok(displayModule.validOpeningResult(old.result, date));
+  for (const valid of [capture(base), current]) {
+    assert.equal(nbaMarketDisplayState(valid, key, now).matches, true);
+    assert.equal(buildNbaShadowRanking([valid], date, now).entries.length, 8);
+    assert.deepEqual(buildNbaPreviousRanking([valid], date, now).entries, []);
+  }
+  const isSpread = entry => entry.marketKey === key;
+  const state = nbaMarketDisplayState(old, key, now);
+  assert.equal(state.matches, false);
+  assert.equal(state.label, '待補分析');
+  assert.equal(state.previousRecord.analysisRevision, old.result.persistence.revision);
+  const saved = buildNbaPreviousRanking([old], date, now).entries;
+  assert.equal(saved.length, 2);
+  assert.ok(saved.every(e => isSpread(e) && e.previousAnalysis && e.analysisRevision === old.result.persistence.revision));
+  assert.ok(saved.some(e => e.score >= 7.2 && e.expectedNet > 0 && e.robustExpectedNet > 0));
+  assert.deepEqual(buildNbaShadowOrder(saved), []);
+  assert.deepEqual(buildNbaShadowRanking([old], date, now).entries,
+    buildNbaShadowRanking([current], date, now).entries.filter(e => !isSpread(e)));
+  assert.equal(buildNbaShadowRanking([old], date, now, key).pendingGames, 1);
+  for (const scope of [date, [date]]) {
+    assert.ok(rankingModule.buildNbaBetReminder([current], scope, now).candidates.some(isSpread));
+    assert.ok(!rankingModule.buildNbaBetReminder([old], scope, now).candidates.some(isSpread));
+  }
+  assert.ok(!rankingModule.buildNbaBetReminder([old], date, now + 180001).candidates.some(isSpread));
+  const onlySpread = structuredClone(old);
+  for (const other of Object.keys(prices).filter(k => k !== key)) onlySpread.result.marketAnalyses[other] = {status:'unavailable'};
+  assert.equal(rankingModule.buildNbaBetReminder([onlySpread], date, now).analysisGameCount, 0);
+  // Another device saved a result while this device awaited a new Reader capture.
+  const task = { game, nbaQuery: { id: game.sourceId, date, observedAt } };
+  const earlier = new Date(now - 10000).toISOString();
+  const wait = async result => {
+    let clock = now - 5000;
+    return waitForNbaReader({ date, rows: [{ ...old, observedAt: earlier, pageActivityAt: earlier }] }, game.sourceId, {
+      signal: new AbortController().signal, now: () => clock, delay: async ms => { clock += ms; },
+      read: async () => ({ date, league: 'NBA', rows: [result], readerStatus: 'fresh', tasks: [task] }),
+    });
+  };
+  assert.deepEqual((await wait(old)).tasks, [task]);
+  assert.match((await wait(current)).reason, /已讀取這次新盤的分析結果/);
+  console.log('NBA K100 PASS: historical spread, independent markets, both reminder paths and Reader reuse');
+}

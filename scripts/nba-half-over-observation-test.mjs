@@ -132,6 +132,18 @@ for (const [key, market] of Object.entries(adjusted.result.marketAnalyses)) {
   market.quantity = { fullTotal: 220.22, fullRunline: -4.25, firstHalfTotal: 110.11, firstHalfRunline: 2.75 }[key];
 }
 const html = card(adjusted);
+assert.doesNotMatch(html, /開季校正 K=100/);
+const updated = structuredClone(adjusted);
+const spread = updated.result.marketAnalyses.firstHalfRunline;
+spread.pointsAdjustment.line = 2;
+spread.pointsAdjustment.halfMargin = { version: 'nba-opening-half-margin-k100-v1', k: 100,
+  unshrunk: 3, localCount: 348, weight: 348 / 448 };
+spread.quantity = 2 + 348 / 448;
+const k100Card = card(updated);
+assert.equal(k100Card.match(/開季校正 K=100/g)?.length, 1);
+assert.match(k100Card, /開季校正 K=100｜預估分差（主減客）[^<]*<strong>2\.78/);
+assert.match(k100Card, /348 場校正樣本.*77\.68%/);
+assert.doesNotMatch(k100Card, /例行賽模型｜使用本季/);
 assert.match(html, /跨季比分誤差加權｜預估總分[^<]*<strong>220\.22/);
 assert.match(html, /跨季比分誤差加權｜預估分差（主減客）[^<]*<strong>-4\.25/);
 assert.match(html, /本季校正｜預估總分[^<]*<strong>110\.11/);
