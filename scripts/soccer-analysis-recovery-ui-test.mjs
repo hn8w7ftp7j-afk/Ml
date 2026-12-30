@@ -1,4 +1,4 @@
-import { soccerHighScoreCandidates } from '../lib/soccer/league-bet-status.js';
+import { soccerHighScoreCandidates, summarizeSoccerHighScoreBets } from '../lib/soccer/league-bet-status.js';
 import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
 import { buildSoccerRanking, SOCCER_RANK_MARKETS } from '../lib/soccer/ranking.js';
 import assert from 'node:assert/strict';
@@ -1174,13 +1174,16 @@ console.log(`Soccer automatic recovery UI: ${passed} shipped-provider behavior g
   const old=published('a',baseTime+20000);
   renderLive(old);hookState[0]='ranking';
   const cleanups=effects.map(effect=>effect());
-  const first=renderLive(old),count=first.candidates.length;assert.ok(count>0);
+  const first=renderLive(old),count=3;
+  assert.equal(first.candidates.length,4,'preserve all four markets for re-evaluation when receipts change');
   assert.equal(intervals.size,1);assert.equal([...intervals.values()][0].delay,10000);
   wallTime=baseTime+33000;const next=published('b',baseTime+31000);
   const stale=buildSoccerRanking([f.game],{[f.game.id]:{status:'done',data:next}},{now:baseTime+30000});
   assert.equal(stale.currentGames,1);assert.equal(stale.entries.length,0,'the previous timer snapshot reproduces one current game with zero rows');
   const arrival=renderLive(next);
-  assert.equal(arrival.candidates.length,count,'arrival must immediately update the league badge without waiting for a timer tick');
+  assert.equal(arrival.candidates.length,first.candidates.length,'arrival must immediately update the pool between ticks');
+  assert.equal(summarizeSoccerHighScoreBets(arrival.candidates,{league:f.league,date:f.date,ledgerReady:true}).unbet,count);
+  assert.equal((arrival.html.match(/data-soccer-watch-key=/g)||[]).length,1,'same-team half remains visible outside the ranked count');
   assert.equal((arrival.html.match(/class="soccerRankRow"/g)||[]).length,count,'the actual ranking JSX must use the same current render time');
   assert.match(arrival.html,new RegExp(`1 場分析有效｜目前 ${count} 個候選方向`));
   assert.equal(timerCount,1,'payload re-renders never restart the clock interval');
@@ -1259,7 +1262,7 @@ console.log(`Soccer automatic recovery UI: ${passed} shipped-provider behavior g
       const newScope = rankedPage({ games: [moved], date: otherDate });
       assert.deepEqual(newScope.progress, { total: 1, loaded: 0, failed: 0 });
       assertPending(newScope.html);
-      assert.doesNotMatch(newScope.html, /data-soccer-rank-key=/);
+      assert.doesNotMatch(newScope.html, /data-soccer-rank-key=|data-soccer-watch-key=/);
       h.reads.at(-1).respond(head(moved, null));
       await flush();
       const empty = rankedPage();

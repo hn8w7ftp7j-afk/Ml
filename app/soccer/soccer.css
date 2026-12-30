@@ -79,6 +79,12 @@
 .soccerRankBody p,.soccerRankBody time{font-size:14px}
 .soccerRankActions{display:flex;flex-direction:column;gap:8px;min-width:145px}
 .soccerRankActions .soccerRecordAction{margin:0}
+.soccerWatchList{margin-top:18px;padding:14px 12px 0;border:1px solid #355674;border-radius:12px;background:#102438}
+.soccerWatchList>h3{margin:0;color:#b8dfff;font-size:17px}
+.soccerWatchList>p{margin:6px 0 12px;font-size:14px;color:#bfd1e2;line-height:1.6}
+.soccerWatchRow .soccerRankScore{grid-column:1/3}
+.soccerWatchRow .soccerRankScore,.soccerWatchRow .soccerRankSelection{color:#acd7fa}
+.soccerWatchRow h3{overflow-wrap:anywhere}
 .soccerRecordAction[data-pick-state="recommended"]>strong{color:#ffe0a3}
 .soccerRecordAction[data-pick-state="recorded"]>strong{color:#9af7ca}
 .soccerRankRow[data-soccer-rank-key]:has([data-pick-state="recommended"]){border-inline-start:3px solid #e3af50;padding-inline-start:8px}
@@ -95,6 +101,7 @@
   .soccerMarketDirectionGrid{grid-template-columns:minmax(0,1fr)}
   .soccerApp .soccerMatchup{grid-template-columns:minmax(0,1fr) 52px minmax(0,1fr);max-width:none}
   .soccerRankRow{grid-template-columns:20px 48px minmax(0,1fr);gap:8px}
+  .soccerRankBody .soccerRankSelection{padding-inline-end:.5em}
   .soccerRankActions{grid-column:2/-1!important;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-width:0;align-items:start}
   .soccerRankActions .soccerRecordAction{min-width:0}
   .soccerRankActions button{font-size:14px;white-space:normal}

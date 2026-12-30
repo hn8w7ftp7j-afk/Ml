@@ -8,7 +8,7 @@ import { transform } from 'next/dist/build/swc/index.js';
 import { deterministicScore, SCORE_FORMULA_VERSION } from '../lib/deterministic-score.js';
 import { soccerQuoteScorePresentation, soccerMarketScorePresentations } from '../lib/soccer/score-presentation.js';
 import { soccerScoringReadiness, soccerQuoteScoringBlockers } from '../lib/soccer/scoring-readiness.js';
-import { buildSoccerRanking, SOCCER_RANK_MARKETS } from '../lib/soccer/ranking.js';
+import { buildSoccerRanking, SOCCER_RANK_MARKETS, soccerMarketName } from '../lib/soccer/ranking.js';
 import { soccerHighScoreCandidates, summarizeSoccerHighScoreBets } from '../lib/soccer/league-bet-status.js';
 import { soccerQuoteIdentity } from '../lib/soccer/candidate-qualification.js';
 import { soccerRecordDirectionKey, soccerRecordKey } from '../lib/soccer/manual-record.js';
@@ -152,7 +152,10 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   assert.equal(afterBet.order.find(entry=>entry.marketKey==='FT:HANDICAP').stableKey,otherSide.stableKey);
   const bothSides = [occupied,{...occupied,side:'home'}];
   assert.equal(rerank(bothSides).entries.filter(entry=>entry.marketKey==='FT:HANDICAP').length,0);
-  assert.equal(rerank(bothSides).entries.length,3,'totals and half-time directions remain independent');
+  assert.deepEqual(rerank(bothSides).entries.map(e=>e.marketKey).sort(),['FT:TOTAL','HT:TOTAL']);
+  assert.equal(rerank(bothSides).watchEntries[0].marketKey,'HT:HANDICAP');
+  assert.equal(afterBet.watchEntries[0].quote.side,'home','the newly selected full-time team takes priority');
+  assert.equal(scopeRank.watchEntries.length,0,'opposite winners in the two periods stay independent');
   assert.equal(rerank([{...occupied,status:'CANCELLED'}]).entries.find(entry=>entry.marketKey==='FT:HANDICAP').quote.side,'away');
   const report = soccerHighScoreCandidates([scoped.game],scopedStates,{league,date:scoped.game.date,now});
   const market = report.candidates.filter(entry=>entry.marketKey==='FT:HANDICAP');
@@ -298,12 +301,12 @@ const recordReact = {...React, createElement(type, props, ...children) {
   return React.createElement(type, props, ...children);
 }};
 const recordContext = vm.createContext({React:recordReact, Date, createContext:React.createContext,
-  useContext:React.useContext, soccerReaderIdentityVerified, soccerRecordDirectionKey, soccerRecordKey});
+  useContext:React.useContext, soccerReaderIdentityVerified, soccerRecordDirectionKey, soccerRecordKey, soccerMarketName});
 vm.runInContext(recordCode.code, recordContext);
 const recordLedger = vm.runInContext('Ledger', recordContext);
-let stateIndex = 0, rankingView = 'ranking';
+let stateIndex = 0, rankingView = 'ranking', rankingFilter = 'all';
 const rankingContext = vm.createContext({ React, Date, useSoccerRecordLedger:()=>ledger, SoccerSavedDirection:recordContext.SoccerSavedDirection, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel,
-  useState: initial => [stateIndex++ === 0 ? rankingView : initial, () => {}],
+  useState: () => [stateIndex++ === 0 ? rankingView : rankingFilter, () => {}],
   SoccerRecordButtonGroup:({children})=>children, SoccerRecordButton: props => React.createElement(recordLedger.Provider,
     {value:ledger}, React.createElement(recordContext.SoccerRecordButton, props)) });
 vm.runInContext(rankingCode.code, rankingContext);
@@ -338,6 +341,52 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   }
   rankingView = 'ranking';
 
+}
+
+// The visible filter must not decide whether the same team already won FT.
+// Exercise the actual manual-record handler with an in-memory receipt only.
+if (!producerOnly) for (const league of ['epl','ucl']) {
+  const { game,result }=marketFixture(league,'FT','HANDICAP_HOME','full-price');
+  result.status='RESEARCH_ONLY';
+  result.directions.push(marketFixture(league,'HT','HANDICAP_HOME','half-price',.13,.08).result.directions[0]);
+  const states={[game.id]:{status:'done',data:result}};
+  const [full,half]=result.directions.map(d=>d.quotes[0]);
+  const original=JSON.stringify(result);
+  const saved={...full,id:'ft-old',date:game.date,league,gameId:game.id,status:'OPEN',line:'1+50',water:.91,stake:10000};
+  for (const view of ['ranking','order']) for (const market of ['all','HT:HANDICAP']) {
+    rankingView=view; rankingFilter=market;
+    for (const records of [[],[saved]]) {
+      ledger.records=records;
+      const ranked=buildSoccerRanking([game],states,{now,records,market});
+      assert.equal(ranked.entries.length,records.length || market!=='all' ? 0 : 1);
+      assert.equal(ranked.watchEntries.length,1);
+      assert.equal(ranked.watchEntries[0].quote,half);
+      assert.equal(ranked.watchOrder[0].quote,half);
+      ledger.rankedQuotes=new Set(ranked.entries.map(e=>e.quote));
+      ledger.watchQuotes=new Set([half]);
+      stateIndex=0;recordButtons.length=0;requests.length=0;
+      const html=renderToStaticMarkup(rankingContext.SoccerRanking({games:[game],states,now,run:()=>{}}));
+      const watch=html.match(/<section [^>]*aria-label="上半觀察"[^>]*>(.*?)<\/section>/s)?.[1];
+      assert.ok(watch && watch.includes('data-soccer-watch-key='));
+      assert.match(watch,/紀錄實際下注/);
+      assert.doesNotMatch(watch,/方向第|高分推薦|data-soccer-rank-key|data-pick-state="recommended"/);
+      assert.doesNotMatch(html,/目前沒有通過/);
+      if(records.length && market==='all')assert.match(html,/原盤 1\+50｜水位 0\.91/);
+      const button=recordButtons.at(-1);
+      assert.equal(button.disabled,false);
+      button.onClick();
+      assert.equal(requests.length,1);
+      assert.equal(requests[0].body.quoteKey,half.key);
+      assert.equal(requests[0].body.revision,result.revision);
+      assert.equal(requests[0].body.alreadyPlaced,true);
+    }
+    const expired=buildSoccerRanking([game],states,{now:now+180001,market,includePrevious:true});
+    assert.equal(expired.watchEntries.length,0);
+    assert.equal(expired.previousEntries.find(e=>e.quote===half)?.watchOnly,true);
+  }
+  assert.equal(JSON.stringify(result),original);
+  ledger.records=[];ledger.watchQuotes=new Set();ledger.rankedQuotes=new Set();
+  rankingView='ranking';rankingFilter='all';
 }
 
 // A rejected top price still wins the comparison. Neither an unreviewed

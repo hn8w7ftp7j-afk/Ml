@@ -123,9 +123,11 @@ export function SoccerRecordProvider({league,date,through=date,dates=null,gameId
     if(token===generation.current)await load();
   }
   const scopeMatches=loadedScope===scope,ledgerError=scopeMatches?error:'',checkError=scopeMatches?settlementError:'';
-  const rankedQuotes=new Set((ledgerStatus==='ready'?selectSoccerMarketEntries(candidates,directionRecords,{pending}):[]).map(entry=>entry.quote));
+  const selected=ledgerStatus==='ready'?selectSoccerMarketEntries(candidates,directionRecords,{pending,includeWatch:true}):[];
+  const rankedQuotes=new Set(),watchQuotes=new Set();
+  for(const entry of selected)(entry.watchOnly?watchQuotes:rankedQuotes).add(entry.quote);
   const dateLabel=ranges.map(range=>range.date===range.through?range.date:`${range.date} 至 ${range.through}`).join('、');
-  return <Ledger.Provider value={{league,date,dateLabel,rankedQuotes,directionRecords,submittedQuotes:[...submittedQuotes.current.values()],records:scopeMatches?records:[],status:ledgerStatus,error:[ledgerError,checkError].filter(Boolean).join('；'),pending,load,mutate,checkSettlement,settlementPolicy,settlementSummary:scopeMatches?settlementSummary:null}}>{ledgerError&&<p className="errorBox" role="alert">{ledgerError}<button className="mini secondary" onClick={load}>重新同步</button></p>}{checkError&&<p className="errorBox" role="alert">{checkError}<button className="mini secondary" disabled={ledgerStatus!=='ready'||pending.size>0} onClick={checkSettlement}>重新核對結算</button></p>}{children}</Ledger.Provider>;
+  return <Ledger.Provider value={{league,date,dateLabel,rankedQuotes,watchQuotes,directionRecords,submittedQuotes:[...submittedQuotes.current.values()],records:scopeMatches?records:[],status:ledgerStatus,error:[ledgerError,checkError].filter(Boolean).join('；'),pending,load,mutate,checkSettlement,settlementPolicy,settlementSummary:scopeMatches?settlementSummary:null}}>{ledgerError&&<p className="errorBox" role="alert">{ledgerError}<button className="mini secondary" onClick={load}>重新同步</button></p>}{checkError&&<p className="errorBox" role="alert">{checkError}<button className="mini secondary" disabled={ledgerStatus!=='ready'||pending.size>0} onClick={checkSettlement}>重新核對結算</button></p>}{children}</Ledger.Provider>;
 }
 // All manual record buttons in a market card refer to the same analysis.
 export function SoccerRecordButtonGroup({result,game,direction,provisionalQuotes,children}){
@@ -164,9 +166,11 @@ export function SoccerRecordButton({game,result,quote,provisional=false,historic
   const record=active||records.find(r=>r.status==='CANCELLED'&&soccerRecordKey(r)===exact);
   const cancelled=record?.status==='CANCELLED',busy=ledger.pending.has(key)||ledger.pending.has(SETTLEMENT_CHECK_KEY);
   const ready=ledger.status==='ready',placed=ready&&!busy&&!!active;
-  const recommended=ready&&!busy&&!active&&!historicalRevision&&!provisional&&ledger.rankedQuotes?.has(quote);
+  const current=ready&&!busy&&!active&&!historicalRevision&&!provisional;
+  const recommended=current&&ledger.rankedQuotes?.has(quote);
+  const watching=grouped&&current&&ledger.watchQuotes?.has(quote);
   const pickState=placed?'recorded':recommended?'recommended':undefined;
-  const statusLabel=busy?'':placed?'已下注 ✓':ready&&cancelled?'已取消紀錄':record?'下注狀態待同步':recommended?'高分推薦':'';
+  const statusLabel=busy?'':placed?'已下注 ✓':ready&&cancelled?'已取消紀錄':record?'下注狀態待同步':recommended?'高分推薦':watching?'上半觀察｜同隊全場優先':'';
   return <div className="soccerRecordAction" data-pick-state={pickState}>{statusLabel&&<strong>{statusLabel}</strong>}<button className="mini secondary" disabled={!ready||busy} title={provisional?'僅記錄你自行核對且已完成的下注；場次身分未驗證，結算待核對，不會送單':'僅記錄你已自行完成的下注；每筆 10,000 元，不會送單'} onClick={()=>ledger.mutate(record?{action:cancelled?'restore':'cancel',id:record.id,date:record.date}:{action:'record',alreadyPlaced:true,...(provisional?{identityUnverifiedAcknowledged:true}:{}),date:game.date,gameId:game.id,revision,quoteKey:quote.key},key,active?null:record||position)}>{busy?'儲存中…':!ready?'帳本待同步':cancelled?'重新紀錄下注':record?'取消下注':provisional?'自行核對後記錄已下注':'紀錄實際下注'}</button>{record&&<small>原盤 {record.line}｜水位 {record.water}｜{record.stake.toLocaleString('zh-TW')} 元</small>}</div>;
 }
 function AccountSettlementConfirm({record,ledger}){
