@@ -157,7 +157,24 @@ try {
   assert.ok(retry.checkedCaptureReceipts > 0); assert.equal(retry.formalEligible, false);
   assert.ok(sourceCalls.slice(beforeRetryCalls).every(context => context.gameId !== 'soccer:epl:100'),
     'successful original baseline receipts retain the six-hour source recheck interval');
-  const backlog = await collectSoccerForwardBacklog({ query, fetchResult, receiptLimit: 25 });
+  // Exercise the same bounded SQL transport as the cron, including append
+  // and receipt readback. A background pass cannot activate a new protocol.
+  const originalSql = globalThis.__SOCCER_TEST_SQL, timeouts = [];
+  globalThis.__SOCCER_TEST_SQL = async (statements, transaction) => {
+    assert.equal(transaction, true);
+    assert.equal(statements.length, 2);
+    assert.match(statements[0].query, /set_config\('statement_timeout'.*set_config\('lock_timeout'/);
+    assert.doesNotMatch(statements[1].query, /CREATE |pg_advisory_xact_lock|INSERT INTO sports_soccer_forward_protocol/);
+    const ms = Number(statements[0].params[0]);
+    assert.ok(ms > 0 && ms <= (timeouts.at(-1) ?? 8000));
+    timeouts.push(ms);
+    return originalSql(statements, transaction);
+  };
+  let backlog;
+  try { backlog = await collectSoccerForwardBacklog({ fetchResult, receiptLimit: 25 }); }
+  finally { globalThis.__SOCCER_TEST_SQL = originalSql; }
+  assert.ok(timeouts.length >= 4 && timeouts.at(-1) < timeouts[0]);
+  assert.equal(backlog.failedCaptureReceipts, 0);
   assert.deepEqual(backlog.requestedScope,{league:null,from:soccerDate(activation),through:soccerDate()});
   assert.equal(backlog.reasons.FORWARD_FIRST_CAPTURE_NOT_PREGAME,3,
     'activation-to-today queue still checks an older-than-seven-days receipt, without admitting its late capture');
