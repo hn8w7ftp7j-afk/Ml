@@ -206,6 +206,32 @@ try {
   assert.equal(correctedReport.groups.flatMap(group=>group.observations).filter(row=>row.gameId==='soccer:epl:100').length,0);
   assert.ok(correctedReport.groups.some(group=>group.pendingReasons.FORWARD_CONFLICTING_RESULT_EVIDENCE>=1));
   assert.equal(correctedReport.formalEligible,false);
+  // Mixed queue: untouched first, followed by due rechecks only. Equal
+  // timestamps use the highest check_id to choose the active retry interval.
+  const asOf = Date.now(), past = iso(asOf - 3 * 86400000), pastDate = soccerDate(past);
+  for (const id of ['119', '120', '121']) await save(id, { startTime: past });
+  const ids = (await query(`SELECT capture_id FROM sports_soccer_forward_captures_v1
+    WHERE board_date=$1::date ORDER BY capture_sequence`, [pastDate])).map(row => row.capture_id);
+  assert.equal(ids.length, 9);
+  for (const [index, hours, status, id] of [
+    [0, 1, 'EVALUATED', 'a'], [0, 1, 'PENDING', 'b'], [1, 1, 'PENDING', 'a'], [1, 1, 'EVALUATED', 'b'],
+    [2, 6, 'EVALUATED', 'a'], [3, .5, 'PENDING', 'a'], [4, 3, 'PENDING', 'a'], [5, 3, 'PENDING', 'a'],
+  ]) await query(`INSERT INTO sports_soccer_forward_result_checks_v1(check_id,capture_id,checked_at,payload)
+    VALUES ($1,$2,$3::timestamptz,$4::jsonb)`, ['retry-' + index + id, ids[index], iso(asOf - hours * 3600000), JSON.stringify({status})]);
+  for (const [receiptLimit, expected, expectedSizes] of [[2, [6, 7], 1], [12, [6, 7, 8, 2, 4, 5, 0], 3]]) {
+    const order = [], sizes = [];
+    const mixed = await collectSoccerForwardResults({ league: 'epl', date: pastDate }, {
+      now: () => asOf, receiptLimit, capturePayloadBytes: 1,
+      query: (sql, values) => {
+        if (sql.startsWith('SELECT octet_length(payload::text)')) sizes.push(values[2]);
+        return query(sql, values);
+      }, archive: async capture => { order.push(ids.indexOf(capture.captureId)); },
+    });
+    assert.deepEqual(order, expected);
+    assert.equal(mixed.receiptLimitReached, receiptLimit === 2);
+    assert.equal(sizes.length, expectedSizes); assert.equal(new Set(sizes).size, expectedSizes);
+    assert.equal(mixed.sourceRequests, 0);
+  }
   for (const options of [{ receiptLimit: 0 }, { timeBudgetMs: 0 }, { receiptLimit: 26 }, { capturePayloadBytes: 0 }])
     await assert.rejects(() => collectSoccerForwardResults(scope, options), /COLLECTOR_BUDGET/);
   console.log('PASS real PostgreSQL per-capture result collection: reproducible old whole-game timeout, durable partial progress, fair retries, exact original revision admission, byte/time/count bounds, provider/scope failures, immutable originals, league isolation, and unchanged full-history canonical sample selection.');
