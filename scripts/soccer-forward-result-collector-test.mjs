@@ -20,10 +20,32 @@ try {
   const { continueSoccerForwardScan, SoccerForwardScanError } = await import('../lib/soccer/forward-validation-scan.js');
   const query = async (sql, params = []) => (await db.query(sql, params)).rows;
   await ensureSoccerJournal(); for (const sql of service.SOCCER_FORWARD_SCHEMA) await query(sql);
+  // A dependency may ignore AbortSignal. Even a frozen replay clock cannot
+  // hold the rest of the hourly settlement job or trigger further work.
+  const stalled = () => new Promise(() => {});
+  let signal, calls = 0;
+  await assert.rejects(collectSoccerForwardBacklog({ timeBudgetMs: 50,
+    ensure: budget => { signal = budget.signal; return stalled(); },
+    query: () => { calls++; return []; } }), { name: 'TimeoutError', message: 'SOCCER_FORWARD_TIMEOUT_INIT' });
+  assert.equal(signal.aborted, true); assert.equal(calls, 0);
   const activation = Date.now() - 20 * 86400000;
   await query(`INSERT INTO sports_soccer_forward_protocol_v1(protocol_version,policy_hash,policy,activated_at)
     VALUES($1,$2,$3::jsonb,$4::timestamptz)`, [SOCCER_FORWARD_VERSION,soccerForwardHash(SOCCER_FORWARD_POLICY),JSON.stringify(SOCCER_FORWARD_POLICY),new Date(activation).toISOString()]);
   const protocol = await service.ensureSoccerForwardProtocol(), prepared = Date.now(), kickoff = prepared + 3500;
+  await assert.rejects(collectSoccerForwardBacklog({ timeBudgetMs: 150, now: () => prepared,
+    query: async (sql, params, budget) => {
+      if (sql.startsWith('SELECT protocol_version')) return query(sql, params);
+      signal = budget.signal; return stalled();
+    }, fetchResult: () => { calls++; }, archive: () => { calls++; }
+  }), { name: 'TimeoutError', message: 'SOCCER_FORWARD_TIMEOUT_QUEUE' });
+  assert.equal(signal.aborted, true); assert.equal(calls, 0);
+  const journal = await import('../lib/soccer/journal.js');
+  const limits = await journal.soccerJournalQuery("SELECT current_setting('statement_timeout') AS t,current_setting('lock_timeout') AS l",
+    [], { signal: new AbortController().signal, deadline: Date.now() + 5000 });
+  assert.notEqual(limits[0].t, '0'); assert.equal(limits[0].t, limits[0].l);
+  assert.equal((await query("SELECT current_setting('statement_timeout') AS t"))[0].t, '0');
+  const empty = await collectSoccerForwardBacklog();
+  assert.equal(empty.checkedCaptureReceipts, 0);
   const iso = value => new Date(value).toISOString(), snapshots = new Map();
   async function save(id, { league = 'epl', marker = 0, corrupt = false, startTime = iso(kickoff), padding = '' } = {}) {
     const p = fixtureCapture({ id, league }).snapshot;
@@ -86,6 +108,14 @@ try {
   assert.equal(sourceCalls.length, 0, 'the old full-game hydrate never reached a source/check append');
   // Under the same budget the new path commits a receipt immediately. Its next
   // invocation selects untouched receipts instead of restarting that game.
+  let appendAttempts = 0;
+  const partial = await collectSoccerForwardResults(scope, { query, fetchResult, receiptLimit: 3,
+    archive: async () => {
+      if (++appendAttempts === 2) throw Object.assign(Error('synthetic statement timeout'), { code: '57014' });
+    } });
+  assert.equal(partial.checkedCaptureReceipts, 1); assert.equal(appendAttempts, 2);
+  assert.equal(partial.budgetExhausted, true); assert.equal(partial.complete, false);
+  assert.equal(partial.reasons.FORWARD_RECEIPT_BUDGET_EXHAUSTED, 1);
   const collected = [];
   const limited = async (options = {}) => {
     clock = Date.now();
