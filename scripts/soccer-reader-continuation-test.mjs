@@ -137,5 +137,21 @@ try{
  await assert.rejects(()=>runSoccerReaderContinuationPass({league:'nba',date},fixedState,failureDeps),/SCOPE_INVALID/);
  await assert.rejects(()=>runSoccerReaderContinuationPass({league,date},{...fixedState,deadlineAt:fixedState.deadlineAt+1},failureDeps),/CLOCK_INVALID/);
  assert.match(workflowSource,/let state=await initializeReaderRun\(scope\)/,'clock is durably initialized before retryable capture steps');
+ const {ownsReaderWake}=await import('../lib/soccer/reader-auto-analysis.js');
+ const scopeForWake={league,date};
+ let drainCount=0;
+ const pass=(runId,startedAt,scope=scopeForWake)=>runSoccerReaderContinuationPass(scope,
+   {startedAt,deadlineAt:startedAt+180000},{now:()=>initial+100,runId,
+   ownsWake:(...args)=>ownsReaderWake(...args,query),
+   drain:async()=>{drainCount++;return{continuation:{needed:true,reason:'SCOPE_LEASE_HELD',delayMs:120000}};}});
+ assert.equal((await pass('a',initial)).delayMs,20000);
+ assert.equal((await pass('b',initial+1)).stopped,false);
+ assert.equal((await pass('a',initial)).status,'SUPERSEDED');
+ assert.equal((await pass('b',initial+1)).stopped,false,'same run can resume');
+ assert.equal((await pass('c',initial+1)).stopped,false);
+ assert.equal((await pass('b',initial+1)).status,'SUPERSEDED');
+ assert.equal((await pass('a',initial,{league:'epl',date})).stopped,false);
+ assert.equal((await pass('a',initial,{league,date:'2025-01-02'})).stopped,false);
+ assert.equal(drainCount,6,'superseded runs never drain the queue');
  console.log('PASS Reader durable continuation: single upload nine real-matched games across three bounded SQL batches, no capacity delay, source retry, economic dedup, original quote expiry, active lease distinction and fixed run deadline; fixture provider/receipts are synthetic, Production freshness is separate');
 }finally{await fixture.close();}
