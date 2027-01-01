@@ -58,6 +58,13 @@ assert.deepEqual(board.rows[0].favoriteSchedule,proof);
 const failed=await loadNbaAnalysisBoard(date,{...options,loadPreviousGames:async()=>{throw Error('unavailable');}});
 assert.equal(failed.favoriteScheduleStatus,'unavailable');
 assert.deepEqual(failed.tasks,board.tasks);assert.equal(board.tasks.length,1);
+let reads=0;
+const hanging={...options,previousGamesTimeoutMs:10,loadPreviousGames:()=>{reads++;return new Promise(()=>{});}};
+const quick=await loadNbaAnalysisBoard(date,{...hanging,tasksOnly:true});
+assert.equal(reads,0);assert.deepEqual(quick.tasks,board.tasks);
+const timeout=await loadNbaAnalysisBoard(date,hanging);
+assert.equal(reads,1);assert.equal(timeout.favoriteScheduleStatus,'unavailable');
+assert.deepEqual(timeout.tasks,board.tasks);
 const capture=await loadNbaAnalysis({date,id:game.sourceId,observedAt},{...options,trainingData:{history},
   analyzeModel:()=>({status:'ready'}),saveCapture:async a=>({persisted:!!a.favoriteSchedule})});
 assert.equal(capture.status,'ready');assert.equal(capture.persistence.persisted,true);
