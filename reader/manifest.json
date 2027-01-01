@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tai888 Reader",
-  "version": "2.1.93",
-  "version_name": "2.1.93 EPL-UCL",
+  "version": "2.1.94",
+  "version_name": "2.1.94 EPL-UCL",
   "description": "各聯盟隔離同步，支援英超與歐冠桌面表格及卡片盤口；足球結算規格與模型驗證中。",
   "permissions": [
     "storage",
@@ -38,7 +38,7 @@
         "seen-evidence.js",
         "tai888-content.js"
       ],
-      "run_at": "document_idle",
+      "run_at": "document_end",
       "all_frames": true,
       "match_about_blank": true,
       "match_origin_as_fallback": true

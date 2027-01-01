@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.93';
+  const READER_VERSION = '2.1.94';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -1289,7 +1289,6 @@
   let lastInteraction = Date.now();
   let interacted = false;
   let edited = false;
-  let soccerEdited = false;
   for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'focus', 'touchstart',
     'click', 'beforeinput', 'input', 'change', 'submit']) {
     addEventListener(type, event => {
@@ -1297,28 +1296,39 @@
       lastInteraction = Date.now();
       interacted = true;
       if (['beforeinput', 'input', 'change', 'submit'].includes(type)) {
-        edited = true;
         // Standalone display filters (period, sort, refresh interval) count
         // as activity, not a permanent block. Never inspect a control value.
         const filter = event.target?.matches?.('select,input[type="checkbox"],input[type="radio"]')
           && !event.target.form && !event.target.closest('form,[role="form"],dialog,[role="dialog"]');
-        if (!filter || type === 'submit' || type === 'beforeinput') soccerEdited = true;
+        if (!filter || type === 'submit' || type === 'beforeinput') edited = true;
       }
     }, { capture: true, passive: true });
   }
 
-  function unattendedDocument(background = false) {
-    if (edited || ((!background || interacted) && Date.now() - lastInteraction < 180_000) || document.readyState !== 'complete'
+  function nbaIdleCheck() {
+    // Visible, responding children can report their own idle state. An
+    // unanswered child, however, cannot be treated as a hidden blank merely
+    // because its parent is idle. Check focus even on a hidden frame.
+    const roots = openRoots();
+    const displayed = el => visible(el) && paintedTextParent(el);
+    const children = queryAcrossRoots(roots, 'iframe,frame');
+    const noVisibleChild = !roots.some(root => root.activeElement?.matches?.('iframe,frame'))
+      && !children.some(displayed)
+      && (!globalThis.frames || globalThis.frames.length <= children.length);
+    const fields = 'textarea,input:not([type="hidden"]):not([type="button"]):not([type="reset"]):not([type="submit"]):not([type="radio"]):not([type="checkbox"]),[contenteditable="true"],[role="textbox"]';
+    const protectedPage = edited || document.readyState !== 'complete'
       || document.fullscreenElement || document.pictureInPictureElement
-      || document.activeElement?.matches?.('input,textarea,select,[contenteditable],[role="textbox"]')) return false;
-    return !Array.from(document.querySelectorAll(
-      'dialog[open],[aria-modal="true"],[role="dialog"],[role="alertdialog"],textarea,input:not([type="hidden"]):not([type="button"]):not([type="radio"]):not([type="checkbox"]),[contenteditable="true"],[role="textbox"]'
-    )).some(visible);
+      || roots.some(root => root.activeElement?.matches?.('input,textarea,select,[contenteditable],[role="textbox"]'))
+      || queryAcrossRoots(roots, 'dialog[open],[aria-modal="true"],[role="dialog"],[role="alertdialog"],' + fields).some(displayed);
+    const idle = Date.now() - lastInteraction >= 180_000;
+    return { unattended: !protectedPage && idle,
+      canRenewBackground: !protectedPage && document.visibilityState === 'hidden' && (!interacted || idle),
+      noVisibleChild };
   }
 
   function soccerIdleCheck() {
     const blocked = protectedReason => ({ unattended: false, canRenewBackground: false, protectedReason });
-    if (soccerEdited) return blocked('EDITED');
+    if (edited) return blocked('EDITED');
     if (document.readyState !== 'complete' || document.fullscreenElement || document.pictureInPictureElement)
       return blocked('BUSY');
     const recent = Date.now() - lastInteraction < 180_000;
@@ -1344,8 +1354,7 @@
       return;
     }
     if (message?.type === 'TAI888_NBA_IDLE_CHECK') {
-      sendResponse({ ok: true, readerVersion: READER_VERSION, unattended: unattendedDocument(),
-        canRenewBackground: document.visibilityState === 'hidden' && unattendedDocument(true) });
+      sendResponse({ ok: true, readerVersion: READER_VERSION, ...nbaIdleCheck() });
       return;
     }
     if (message?.type === 'TAI888_READER_PING') {
@@ -1398,7 +1407,10 @@
   }
 
   let mutationTimer = null;
-  let pendingMutations = [];
+  // The delayed checks inspect only the target. Never hold on to an entire
+  // mutation record (old text, detached rows) or spread a browser-sized batch
+  // into push(), which can throw before the first quote timer is installed.
+  let pendingTargets = new Set();
   // Do not let a one-second toolbar clock continuously queue whole-page
   // captures ahead of a real read. Require both the previous and current
   // text to be clock values, with an isolated, unambiguous label. No
@@ -1428,6 +1440,7 @@
     // keys so detached nodes and their text are never retained by this map.
     const nbaEvidence = { at: Date.now(), targets: new WeakSet() };
     for (const mutation of mutations) {
+      if (liveNormalizerAvailable && mutation.target) pendingTargets.add(mutation.target);
       const targets = mutation.type === 'characterData' ? [mutation.target] : mutation.type === 'childList' ? mutation.addedNodes || [] : [];
       for (const node of targets) {
         nbaEvidence.targets.add(node);
@@ -1439,18 +1452,18 @@
     const nbaQuotePending = nbaPendingQuotes.size > 0;
     withLayout(() => captureSeenMutation('MUTATION', captureDom(), nbaEvidence));
     if (!liveNormalizerAvailable) return;
-    pendingMutations.push(...mutations);
     // Pin the first candidate's deadline. Later updates are still archived
     // and checked together, but a one-second countdown cannot starve it.
-    if (nbaQuotePending) return;
+    if (nbaQuotePending && mutationTimer !== null) return;
     clearTimeout(mutationTimer);
     mutationTimer = setTimeout(() => {
+      mutationTimer = null;
       nbaPendingQuotes.clear();
-      const mutationsToAssess = pendingMutations;
-      pendingMutations = [];
+      const targets = pendingTargets;
+      pendingTargets = new Set();
       const marketElements = withLayout(marketMutationElements);
-      const verifiedBoardRefreshAt = mutationsToAssess.some(mutation => mutationTouchesMarketBoard(mutation, marketElements)
-        || mutationTouchesRefreshIndicator(mutation))
+      const verifiedBoardRefreshAt = Array.from(targets).some(target => mutationTouchesMarketBoard({ target }, marketElements)
+        || mutationTouchesRefreshIndicator({ target }))
         ? Date.now()
         : 0;
       const before = { ...fingerprintByLeague };

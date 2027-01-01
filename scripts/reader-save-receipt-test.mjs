@@ -516,3 +516,185 @@ for (const code of ['PROTECTED', 'REQUESTED', 'FAILED', 'private-value']) {
   assert.equal(report.leagues.EPL.sourceRecovery, undefined);
 }
 console.log('PASS selected NBA source: verified unattended document only, no stale upload, durable single attempt, diagnostic isolation and new receipt');
+
+// Reproduce three ways to lose an NBA source after a confirmed upload. Keep the
+// real worker's frame scan, selector, storage, API receipt and reload preflight.
+{
+  const captureType = 'TAI888_CAPTURE_BASEBALL_TABLE', idleType = 'TAI888_NBA_IDLE_CHECK';
+  const topId = 'source-top', oddsId = 'source-odds';
+  async function confirmedDocument(flow, frameId) {
+    await tick(flow, 0);
+    assert.equal(flow.state.readerStatuses.NBA.dateStatuses[0].saveReceipt.status, 'CONFIRMED');
+    assert.equal(flow.env.session[recoveryKey]?.frameId, frameId, 'remember the exact frame that supplied the confirmed NBA board');
+    assert.deepEqual(flow.env.reloaded, []);
+    flow.uploads.length = 0;
+  }
+  async function checkMisses(flow, eligible, label) {
+    await tick(flow, 1000);
+    assert.deepEqual(flow.env.reloaded, [], label + ': the first missed capture must not reload');
+    await tick(flow, 91_000);
+    const expected = eligible ? [flow.env.tab.id] : [];
+    assert.deepEqual(flow.env.reloaded, expected, label + ': the second capture after 91 seconds');
+    await tick(flow, 91_000);
+    assert.deepEqual(flow.env.reloaded, expected, label + ': no second reload of the same document');
+    assert.ok(!flow.uploads.some(item => item.input.league === 'NBA'), label + ': a miss is not a fresh quote');
+  }
+  for (const variant of ['silent odds', 'child changed', 'another league', 'old child', 'old shell']) {
+    const flow = activeNbaWorker();
+    const { worker, env } = flow;
+    env.tab.active = false;
+    await confirmedDocument(flow, 7);
+    const send = worker.chrome.tabs.sendMessage;
+    if (variant === 'child changed') env.frames[1].documentId = 'replacement-odds';
+    worker.chrome.tabs.sendMessage = async (id, message, target) => {
+      if (message.type !== captureType) return null;
+      const top = target.documentId === topId;
+      if (!top && variant !== 'old child') return null;
+      const answer = await send(id, message, target);
+      answer.capture.frameEvidence = { rowModule: true, recordCount: 0 };
+      if (variant === 'old child' && !top || variant === 'old shell' && top) answer.capture.readerVersion = '2.1.80';
+      if (top && variant === 'another league') {
+        answer.capture.captures = [{ league: 'MLB', observedAt: new Date(clock).toISOString(), tables: [{ rows: [] }] }];
+      }
+      return answer;
+    };
+    await checkMisses(flow, variant === 'silent odds', 'background NBA child / ' + variant);
+  }
+
+  // A pre-existing, silent blank frame is not the NBA board. A new or
+  // visible child, a stale listener or a non-idle top still vetoes renewal.
+  for (const variant of ['early', 'expired', 'visible', 'unknown visibility', 'changed blank', 'changed top', 'busy', 'old version']) {
+    const flow = activeNbaWorker();
+    const { worker, env } = flow;
+    const early = variant === 'early';
+    env.tab.active = !early;
+    env.frames[1] = { frameId: 7, parentFrameId: 0, documentId: 'silent-blank', url: 'about:blank' };
+    const send = worker.chrome.tabs.sendMessage;
+    let checks = 0;
+    worker.chrome.tabs.sendMessage = async (id, message, target) => {
+      if (target?.documentId !== topId) return null;
+      if (message.type === idleType) {
+        checks++;
+        return { ok: true, readerVersion: variant === 'old version' ? '2.1.80' : version,
+          ...(variant === 'unknown visibility' ? {} : { noVisibleChild: variant !== 'visible' }),
+          canRenewBackground: early, unattended: !early && variant !== 'busy' };
+      }
+      // Give the top-level document the original fixture's single NBA board.
+      return send(id, message, { documentId: oddsId });
+    };
+    await confirmedDocument(flow, 0);
+    if (variant === 'changed blank') env.frames[1].documentId = 'new-blank';
+    if (variant === 'changed top') env.frames[0].documentId = 'new-top';
+    await tick(flow, early ? 100_000 : 121_000);
+    const eligible = early || variant === 'expired';
+    assert.deepEqual(env.reloaded, eligible ? [env.tab.id] : [], 'standalone NBA with a silent blank / ' + variant);
+    if (eligible) assert.ok(checks > 0, 'the top document must attest to child visibility and idleness');
+    if (!early) assert.equal(flow.uploads.length, 0, 'an expired source must not be resubmitted');
+    await tick(flow, 91_000);
+    assert.deepEqual(env.reloaded, eligible ? [env.tab.id] : [], 'one verified renewal per document / ' + variant);
+  }
+
+  for (const variant of ['all idle', 'no idle reply', 'old idle listener', 'interacting']) {
+    const flow = activeNbaWorker();
+    const { worker, env } = flow;
+    await confirmedDocument(flow, 7);
+    const checked = new Set();
+    worker.chrome.tabs.sendMessage = async (_id, message, target) => {
+      if (message.type !== idleType) return null;
+      const doc = target.documentId;
+      checked.add(doc);
+      if (doc === oddsId && variant === 'no idle reply') return null;
+      return { ok: true, readerVersion: doc === oddsId && variant === 'old idle listener' ? '2.1.80' : version,
+        unattended: doc !== oddsId || variant !== 'interacting' };
+    };
+    await checkMisses(flow, variant === 'all idle', 'selected NBA document without capture replies / ' + variant);
+    if (variant === 'all idle') assert.deepEqual([...checked].sort(), [oddsId, topId]);
+  }
+}
+console.log('PASS NBA worker recovery: silent odds under a responsive shell, pre-existing blank visibility, selected-tab idle consent, one shot and no stale quotes');
+
+// Regression for a timed-out source followed by a Reader-requested reload,
+// a new top-level document and repeated zero-game scans. A different URL,
+// ambiguous redirect, user activity, lost commit or another sport vetoes it.
+for (const variant of ['retry','recovered','focused','different','redirect','noCommit','busy','anotherTab','changed',
+  'manualNav','discarded','activated','expired','badVersion','silentAfterRetry','newChild','disabled','mixed','loading']) {
+  const flow=activeNbaWorker(), {worker,env}=flow;
+  env.tab.active=false;
+  env.frames.length=1;
+  const scheduled=[];
+  Object.assign(worker.chrome.alarms,{get:async()=>null,create:async(name,opts)=>scheduled.push([name,opts.when])});
+  worker.chrome.webNavigation.onCommitted={};
+  worker.chrome.tabs.onActivated={};
+  const send=worker.chrome.tabs.sendMessage;
+  let phase='normal';
+  worker.chrome.tabs.sendMessage=async(id,m,t)=>{
+    if(m.type==='TAI888_READER_PING' && variant==='busy')return {ok:true,readerVersion:version};
+    if(m.type!=='TAI888_CAPTURE_BASEBALL_TABLE')return null;
+    if(phase==='lost'){
+      if(variant==='badVersion')return {ok:true,capture:{readerVersion:'2.1.90'}};
+      if(variant==='mixed')return {ok:true,capture:{readerVersion:version,captures:[{league:'MLB',tables:[{rows:[]}]}]}};
+      return null;
+    }
+    return send(id,m,{documentId:'source-odds'});
+  };
+  await tick(flow,0);
+  assert.equal(env.session[recoveryKey].frameId,0);
+  assert.ok(scheduled.some(([name,when])=>name==='tai888-reader-nba-check'&&when===clock+45_000));
+  await tick(flow,121_000);
+  assert.deepEqual(env.reloaded,[env.tab.id]);
+  const watch='nbaReloadWatchV1';
+  assert.ok(env.session[watch] && !JSON.stringify(env.session[watch]).includes('private='));
+  env.frames[0].documentId='after-reload';
+  worker.testCommit={frameId:0,tabId:env.tab.id,transitionType:'reload',transitionQualifiers:[],
+    timeStamp:clock+200,documentId:'after-reload',url:env.tab.url};
+  if(variant==='manualNav')worker.testCommit.transitionType='link';
+  if(variant==='different')worker.testCommit.url+='#other';
+  if(variant==='redirect')worker.testCommit.transitionQualifiers=['server_redirect'];
+  if(variant==='anotherTab')worker.testCommit.tabId+=1;
+  if(variant==='loading'){
+    phase='lost';
+    env.tab.status='loading';
+    env.tab.pendingUrl=env.tab.url;
+    await tick(flow,5_000);
+    assert.ok(env.session[watch] && !env.session[watch].retryAt);
+    assert.equal(env.reloaded.length,1);
+    env.tab.status='complete';
+    delete env.tab.pendingUrl;
+  }
+  if(variant!=='noCommit')await vm.runInContext('updateNbaWatch(testCommit,true)',worker);
+  phase='lost';
+  flow.uploads.length=0;
+  await tick(flow,20_000);
+  if(variant==='retry')assert.equal(flow.state.readerStatuses.NBA.sourceRecovery,'RELOAD_PENDING');
+  assert.deepEqual(env.reloaded,[env.tab.id]);
+  if(variant==='focused')env.tab.active=true;
+  if(variant==='activated')await vm.runInContext('updateNbaWatch({tabId:testCommit.tabId})',worker);
+  if(variant==='changed')env.frames[0].documentId='another-document';
+  if(variant==='newChild')env.frames.push({...sourceFrames[1]});
+  if(variant==='discarded')env.tab.discarded=true;
+  if(variant==='disabled')flow.state.autoEnabled=false;
+  if(variant==='recovered'){phase='normal';env.sourceTime=new Date(clock+90_000).toISOString();}
+  await tick(flow,variant==='expired'?250_000:91_000);
+  const retry=['retry','silentAfterRetry','loading'].includes(variant);
+  assert.equal(env.reloaded.length,retry?2:1,variant);
+  if(retry){
+    assert.equal(flow.state.readerStatuses.NBA.sourceRecovery,'RETRY_REQUESTED');
+    assert.equal(flow.uploads.length,0);
+    env.frames[0].documentId='retry-document';
+    if(variant==='retry'){phase='normal';env.sourceTime=new Date(clock+29_000).toISOString();}
+    await tick(flow,30_000);
+    if(variant==='silentAfterRetry'){
+      await tick(flow,91_000);
+      assert.equal(flow.state.readerStatuses.NBA.sourceRecovery,'RETRY_EXHAUSTED');
+      assert.equal(flow.uploads.length,0);
+    }
+    assert.equal(env.reloaded.length,2);
+  }
+  if(variant==='recovered'||variant==='retry'){
+    assert.equal(flow.state.readerStatuses.NBA.state,'synced');
+    assert.equal(env.session[watch],undefined);
+    assert.equal(flow.uploads.length,1);
+    assert.equal(flow.uploads[0].input.nbaSourceUpdatedAt,env.sourceTime);
+  }
+}
+console.log('PASS NBA reload navigation, alarm, 0 games, one retry, fresh receipt and 19 scope controls');

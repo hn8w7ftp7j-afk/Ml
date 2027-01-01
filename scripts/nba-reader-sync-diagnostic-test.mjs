@@ -125,5 +125,50 @@ try {
   diagnostic.sourceDates = [];
   diagnostic.sourceRecovery = 'REQUESTED';
   assert.equal(nbaReaderSyncFailure([latest], dated).sourceRecovery, undefined);
+  const zeroId = '00000000-1111-4111-8111-111111111117';
+  const clean = (nba, readerVersion = '2.1.94') => sanitizeDiagnosticReport(sanitizeDiagnosticReport({
+    schema: DIAGNOSTIC_SCHEMA, readerVersion, reportId: zeroId, createdAt: stamp(-250),
+    tabCount: 2, silentTabCount: nba.state === 'disconnected' ? 1 : 0,
+    leagues: { NBA: nba, EPL: nba, UCL: nba, NHL: nba },
+  }));
+  const onDevice = payload => [{ device_id: device, received_at: stamp(-200), payload }];
+  const oldReader = clean(row, '2.1.90');
+  await saved(zeroId, device, oldReader, stamp(-200));
+  const [previous] = await latestNbaQuoteSourceDiagnostic(device, observedAt, { sql });
+  assert.equal(previous.payload.readerVersion, '2.1.90');
+  const oldFailure = nbaReaderSyncFailure([latest, previous], dated);
+  assert.match(oldFailure.message, /NBA 0 場.*無法確認是否為 NBA 分頁.*2\.1\.90.*2\.1\.94.*覆蓋原資料夾.*重新載入/);
+  assert.doesNotMatch(oldFailure.message, /莊家未開盤|已要求重整/);
+  for (const version of ['2.1.94','2.1.100','2.2.0','3.0.0']) {
+    assert.doesNotMatch(nbaReaderSyncFailure(onDevice(clean(row, version)), dated).message, /覆蓋原資料夾/);
+  }
+  for (const state of ['disconnected','missing']) for (const [sourceRecovery, expected] of [
+    ['NO_RECEIPT', /沒有可用的同步紀錄/], ['SOURCE_CHANGED', /原本的盤面/],
+    ['ATTEMPTED', /已用過/], ['NOT_ELIGIBLE', /不符合/], ['PROTECTED', /閒置/],
+    ['REQUESTED', /已要求自動重整/], ['FAILED', /未成功/], ['WAITING', /首次未回應/],
+    ['RELOAD_PENDING', /尚未收到同一分頁/], ['RETRY_REQUESTED', /再次要求/],
+    ['RETRY_EXHAUSTED', /自動重試上限/], ['UNCONFIRMED', /無法確認是否為 NBA 分頁/],
+    ['VERSION_MISMATCH', /版本不同/], ['REJECTED', /有回應/],
+  ]) {
+    const payload = clean({ ...row, state, sourceRecovery });
+    for (const league of ['EPL','UCL','NHL']) assert.equal(payload.leagues[league].sourceRecovery, undefined);
+    const rows = onDevice(payload), issue = nbaReaderSyncFailure(rows, dated);
+    assert.equal(issue.sourceRecovery, sourceRecovery);
+    assert.match(issue.message, expected);
+    assert.doesNotMatch(issue.message, /覆蓋原資料夾|已恢復同步/);
+    assert.equal(nbaReaderSyncFailure(rows, { ...dated, sourceDeviceId: undefined }), null);
+    assert.equal(nbaReaderSyncFailure(rows, { ...dated, sourceDeviceId: 'another-reader' }), null);
+    assert.equal(nbaReaderSyncFailure(rows, { ...dated, observedAt: stamp(-220) }), null);
+    payload.leagues.NBA.sourceDates = ['2026-12-27'];
+    assert.equal(nbaReaderSyncFailure(rows, dated), null);
+  }
+  for (const patch of [{state:'synced'},{state:'idle'},{state:'error',errorCode:'HTTP_409'},
+    {rawGameCount:1},{marketCount:2},{rawGameCount:undefined},{marketCount:-1},{sourceRecovery:'private-value'}]) {
+    const payload = clean({ ...row, sourceRecovery:'WAITING', ...patch });
+    assert.equal(payload.leagues.NBA.sourceRecovery, undefined);
+    assert.doesNotMatch(JSON.stringify(payload), /private-value/);
+  }
+  assert.equal(nbaReaderSyncFailure(onDevice(clean({ ...row, state:'missing' })), dated), null);
+  console.log('PASS NBA zero-game recovery diagnostics, exact device and source scope, legacy Reader and isolated league codes');
   console.log('PASS NBA stale-board source diagnostic, original device and capture clocks, compact PostgreSQL projection, other-device and late-outbox isolation');
 } finally { await db.close(); }

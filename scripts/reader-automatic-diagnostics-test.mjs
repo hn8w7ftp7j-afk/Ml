@@ -189,5 +189,12 @@ const staleRow = { state: 'error', errorCode: 'stale-nba-source-update', sourceR
 const recoveryView = league => renderReport({ ...clean, leagues: { [league]: staleRow } });
 assert.match(recoveryView('NBA'), /沒有可用的同步紀錄.*修復讀取.*立即同步一次/);
 assert.doesNotMatch(recoveryView('EPL'), /沒有可用的同步紀錄|修復讀取/);
+const emptyNba = { state: 'disconnected', rawGameCount: 0, marketCount: 0 };
+const interrupted = renderReport({ ...clean, readerVersion: '2.1.90', silentTabCount: 1, leagues: { NBA: emptyNba } });
+assert.match(interrupted, /NBA｜未讀到場次.*無法確認是否為 NBA 分頁.*覆蓋原資料夾/);
+const retry = renderReport({ ...clean, readerVersion: '2.1.94',
+  leagues: { NBA: { ...emptyNba, state:'missing', sourceRecovery:'RETRY_REQUESTED' } } });
+assert.match(retry, /Reader 已再次要求重整，等待新盤確認/);
+assert.doesNotMatch(retry, /覆蓋原資料夾|已恢復同步/);
 assert.match(manualView, /自動同步已開啟/); assert.match(manualView, /Reader 視窗要求同步/);
 console.log('Automatic Reader diagnostics: redaction, rejection-to-report, no market bypass, offline/restart retry, bounded queue, receipts, idempotency and league/device isolation PASS');

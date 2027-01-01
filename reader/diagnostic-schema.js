@@ -5,6 +5,11 @@ import { NBA_AUTHORITY_DIAGNOSTICS_VERSION, NBA_DIAGNOSTIC_TEAM_CODES } from './
 export const DIAGNOSTIC_SCHEMA = 'READER-DIAGNOSTICS-v1';
 export const DIAGNOSTIC_LEAGUES = Object.freeze(['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL']);
 const STATES = new Set(['synced', 'error', 'disconnected', 'missing', 'idle']);
+const COMMON_RECOVERY = new Set(['NO_RECEIPT','SOURCE_CHANGED','ATTEMPTED','NOT_ELIGIBLE','PROTECTED','REQUESTED','FAILED']);
+const NBA_RECOVERY = new Set([...COMMON_RECOVERY, 'WAITING', 'RELOAD_PENDING', 'RETRY_REQUESTED',
+  'RETRY_EXHAUSTED', 'UNCONFIRMED', 'VERSION_MISMATCH', 'REJECTED']);
+const SOCCER_RECOVERY = new Set([...COMMON_RECOVERY, 'PROTECTED_RECENT','PROTECTED_EDITED','PROTECTED_FIELD',
+  'PROTECTED_DIALOG','PROTECTED_FRAME','PROTECTED_BUSY','PROTECTED_CHECK']);
 const CODES = new Set(['unknown-league', 'no-board-candidates', 'conflicting-duplicate-rows',
   'conflicting-duplicate-frames', 'conflicting-duplicate-tabs', 'soccer-conflict-peer-pending', 'no-complete-tab',
   'soccer-authority-source-missing', 'invalid-source-host', 'no-board-table',
@@ -208,12 +213,13 @@ export function sanitizeDiagnosticReport(input) {
     if (!row || !STATES.has(row.state)) continue;
     const authority = ['NBA', 'EPL', 'UCL'].includes(league) ? authorityEvidence(row.authority, league) : null;
     const conflictRecovery = ['NBA', 'EPL', 'UCL'].includes(league) ? sanitizeConflictRecovery(row.conflictRecovery, league) : null;
-    const sourceRecovery = row.state === 'error' && (league === 'NBA' && row.errorCode === 'stale-nba-source-update'
-      || ['EPL','UCL'].includes(league) && row.errorCode === 'stale-soccer-source-update')
-      && (['NO_RECEIPT','SOURCE_CHANGED','ATTEMPTED','NOT_ELIGIBLE','PROTECTED','REQUESTED','FAILED'].includes(row.sourceRecovery)
-        || league !== 'NBA' && ['PROTECTED_RECENT','PROTECTED_EDITED','PROTECTED_FIELD','PROTECTED_DIALOG',
-          'PROTECTED_FRAME','PROTECTED_BUSY','PROTECTED_CHECK'].includes(row.sourceRecovery))
-      ? row.sourceRecovery : null;
+    // Check explicit counts before sanitizing. Invalid or absent counts also
+    // serialize as zero but are not evidence of a zero-game recovery attempt.
+    const nbaScope = league === 'NBA' && (row.state === 'error' && row.errorCode === 'stale-nba-source-update'
+      || ['disconnected','missing'].includes(row.state) && row.rawGameCount === 0 && row.marketCount === 0);
+    const soccerScope = ['EPL','UCL'].includes(league) && row.state === 'error' && row.errorCode === 'stale-soccer-source-update';
+    const sourceRecovery = (nbaScope && NBA_RECOVERY.has(row.sourceRecovery)
+      || soccerScope && SOCCER_RECOVERY.has(row.sourceRecovery)) ? row.sourceRecovery : null;
     leagues[league] = { state: row.state, errorCode: row.errorCode ? diagnosticCode(row.errorCode) : '',
       ...(sourceRecovery ? { sourceRecovery } : {}),
       issues: codes(row.issues), rawGameCount: diagnosticCount(row.rawGameCount), marketCount: diagnosticCount(row.marketCount),

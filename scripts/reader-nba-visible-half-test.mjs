@@ -139,18 +139,43 @@ function capture(mode, moneyline = true, { boxed = false, plain = false, full = 
   const raw = messages.find(m => m.evidence?.league === league)?.evidence;
   const cells = raw.tables.flatMap(t => t.rows).find(row => row.cells[0]?.pair[0] === '12-15').cells;
   const game = live && parseTai888Capture(live, new Date(at)).games[0];
-  function unattended(early = false) {
+  function idle() {
     handler({ type: 'TAI888_NBA_IDLE_CHECK' }, {}, result => { response = result; });
-    assert.deepEqual(Object.keys(response).sort(), ['canRenewBackground', 'ok', 'readerVersion', 'unattended']);
+    assert.deepEqual(Object.keys(response).sort(), ['canRenewBackground', 'noVisibleChild', 'ok', 'readerVersion', 'unattended']);
     assert.equal(response.readerVersion, manifest.version);
-    return early ? response.canRenewBackground : response.unattended;
+    return response;
   }
-  return { cells, game, scan, mutate, resources, live, nodes, table, document, listeners, unattended,
+  const unattended = (early = false) => early ? idle().canRenewBackground : idle().unattended;
+  return { cells, game, scan, mutate, resources, live, nodes, table, document, listeners, unattended, idle,
     observer, advance, messages };
 }
 
 function boardChanges(reader) {
   return reader.messages.filter(m => m.type === 'TAI888_BOARD_MUTATED' && m.leagues.includes('NBA'));
+}
+
+{
+  // A large synchronous redraw could exceed the JS function argument limit
+  // and leave a pending price without any timer for the rest of the session.
+  const reader = capture('ordinary');
+  const row = reader.table.children.at(-1);
+  const fragment = row.children[3].children[0].fragments[0];
+  const mutation = { type: 'characterData', target: reader.nodes.get(fragment) };
+  reader.advance(181000);
+  const first = clock;
+  fragment.text = '227平';
+  reader.observer(Array(150000).fill(mutation));
+  reader.advance(2499);
+  assert.equal(boardChanges(reader).length, 0);
+  reader.advance(1);
+  assert.equal(boardChanges(reader).length, 1);
+  assertSource(reader.scan(), first, 'NBA_MARKET_CHANGE');
+  reader.advance(181000);
+  assertSource(reader.mutate(mutation), first, 'NBA_MARKET_CHANGE');
+  const second = clock;
+  fragment.text = '228平';
+  assertSource(reader.mutate(mutation), second, 'NBA_MARKET_CHANGE');
+  assert.equal(boardChanges(reader).length, 2);
 }
 
 for (const nextLine of ['2平', '2']) {
@@ -281,6 +306,51 @@ for (const nextLine of ['2平', '2']) {
   clock += 180_001;
   assert.equal(unattended(true), false, 'editing protects even a hidden tab');
   assert.equal(unattended(), false, 'editing permanently protects this selected document');
+}
+
+{
+  const { document, table, idle, listeners } = capture('ordinary');
+  document.readyState = 'complete';
+  document.visibilityState = 'hidden';
+  const frame = new RenderedElement('IFRAME', { left: 0, top: 0, width: 200, height: 100 });
+  document.querySelectorAll = selector => selector === 'iframe,frame' ? [frame] : [];
+  clock += 180_000;
+  assert.equal(idle().noVisibleChild, false, 'visible child cannot be silently excluded from the idle check');
+  frame.display = 'none';
+  assert.equal(idle().noVisibleChild, true);
+  document.activeElement = { matches: selector => selector === 'iframe,frame' };
+  assert.equal(idle().noVisibleChild, false, 'focused child remains protected even if no longer painted');
+  document.activeElement = null;
+  const filter = { matches: selector => selector.includes('select'), closest: () => null, form: null };
+  for (const type of ['input', 'change']) listeners[type][0]({ isTrusted: true, target: filter });
+  clock += 179_999;
+  assert.equal(idle().canRenewBackground, false, 'changing a display filter still counts as interaction');
+  assert.equal(idle().unattended, false);
+  clock++;
+  document.activeElement = filter;
+  assert.equal(idle().unattended, false, 'a focused control remains protected');
+  document.activeElement = null;
+  assert.equal(idle().canRenewBackground, true, 'a standalone filter cannot permanently block renewal');
+  assert.equal(idle().unattended, true);
+  document.querySelectorAll = selector => selector.includes('dialog[open]') ? [table] : [];
+  assert.equal(idle().canRenewBackground, false, 'visible dialog blocks even a hidden tab');
+  assert.equal(idle().unattended, false);
+}
+for (const [type, target] of [
+  ['input', { matches: () => true, form: {} }],
+  ['change', { matches: () => true, closest: () => ({}) }],
+  ['beforeinput', { matches: () => true, closest: () => null }],
+  ['submit', { matches: () => true, closest: () => null }],
+  ['input', { matches: () => false }],
+]) {
+  const { document, idle, listeners } = capture('ordinary');
+  document.readyState = 'complete';
+  document.visibilityState = 'hidden';
+  document.querySelectorAll = () => [];
+  listeners[type][0]({ isTrusted: true, target });
+  clock += 3600_000;
+  assert.equal(idle().unattended, false, type);
+  assert.equal(idle().canRenewBackground, false, type);
 }
 
 for (const moneyline of [true, false]) {

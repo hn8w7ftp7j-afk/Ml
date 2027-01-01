@@ -194,6 +194,7 @@ assert.doesNotMatch(staleFailure, /previous-batch|NBA 已處理|立即同步一�
 assert.match(staleFailure, /role="alert" aria-label="NBA 盤口已過期".*最後讀盤.*04:38.*最近 NBA 同步失敗.*05:02.*修復讀取/);
 assert.equal((staleFailure.match(/href="\/reader-diagnostics"/g) || []).length, 1);
 assert.equal((staleFailure.match(/按「修復讀取」/g) || []).length, 1);
+assert.match(staleFailure, /查看同步診斷紀錄.*href="\/downloads\/Tai888-Reader-v2\.1\.94-EPL-UCL\.zip".*在讀盤電腦下載/);
 assert.match(staleFailure, /最後讀盤.*04:38.*原盤最後更新.*04:35.*3 分鐘有效期/);
 for (const mismatch of [{ boardDate: secondDate }, { observedAt: at }]) {
   const changed = renderMain(false, staleProps, oldReceipt, { ...staleState, 15: { ...staleState[15], ...mismatch } });
@@ -227,8 +228,8 @@ assert.match(normalMain, /<button class="primary giant">分析全部 NBA<\/butto
 assert.match(normalMain, /<button class="primary">只分析這一場<\/button>/);
 assert.match(normalMain, /data-test="record"/);
 const updateMain = renderMain(false, {}, null, { 12: 'stale', 14: { boardDate: date, readerUpdateRequired: true } });
-assert.match(updateMain, /來源行情.*下載 Reader v2\.1\.93/);
-assert.match(updateMain, /href="\/downloads\/Tai888-Reader-v2\.1\.93-EPL-UCL.zip"/);
+assert.match(updateMain, /來源行情.*下載 Reader v2\.1\.94/);
+assert.match(updateMain, /href="\/downloads\/Tai888-Reader-v2\.1\.94-EPL-UCL.zip"/);
 assert.doesNotMatch(updateMain, /請同步 Reader|最後收到 NBA 盤口/);
 
 // The global batch can be running another league after this NBA result loaded.
