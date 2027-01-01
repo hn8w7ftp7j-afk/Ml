@@ -27,7 +27,7 @@ const run = text => vm.runInContext(text, worker);
 run(readFileSync('reader/background.js', 'utf8').replace(/^import .*?;\n/gm, ''));
 const send = () => run("messageFrame(8, 0, 'TAI888_CAPTURE_BASEBALL_TABLE', 'doc')");
 const progress = (league, reason='SCAN', doc='doc', frame=0) =>
-  run(`noteSoccerScanProgress({tab:{id:8},frameId:${frame},documentId:'${doc}'},
+  run(`noteBoardScanProgress({tab:{id:8},frameId:${frame},documentId:'${doc}'},
     {league:'${league}',captureReasons:['${reason}'],readerVersion:VERSION})`);
 function tick() {
   assert.equal(timers.size,1);
@@ -35,7 +35,7 @@ function tick() {
   timers.delete(id);
   callback();
 }
-for (const scenario of [[],['NBA'],['EPL','MUTATION'],['EPL','SCAN','stale'],['UCL','SCAN','doc',3]]) {
+for (const scenario of [[],['NHL'],['NBA','MUTATION'],['NBA','SCAN','other'],['NBA','SCAN','doc',2],['EPL','MUTATION'],['EPL','SCAN','stale'],['UCL','SCAN','doc',3]]) {
   const wait = send();
   if (scenario.length) progress(...scenario);
   tick();
@@ -43,13 +43,15 @@ for (const scenario of [[],['NBA'],['EPL','MUTATION'],['EPL','SCAN','stale'],['U
   assert.equal(await wait,null);
   assert.equal(run('inFlightFrames.size'),0);
 }
+for (const sport of ['NBA','EPL']) {
 const live = send();
-progress('EPL');
+progress(sport);
 tick();
 assert.equal(timers.size,1);
 answer({ok:true});
 assert.equal((await live).ok,true);
 assert.equal(timers.size,0);
+}
 const slow = send();
 progress('UCL');
 tick();
@@ -59,15 +61,15 @@ assert.equal(await slow,null);
 answer({ok:true});
 assert.equal(run('inFlightFrames.size'),0);
 assert.equal(timers.size,0);
-console.log('PASS same-document football progress: a single bounded wait, no raw substitution or late reuse');
+console.log('PASS same-document NBA and football progress: a single bounded wait, no raw substitution or late reuse');
 
 // A fully silent tab needs the same document-scoped progress checks as
 // a partially silent frame. No old worker or previous navigation can renew it.
-for (const scenario of ['same', 'different', 'version']) {
+for (const sport of ['NBA','EPL']) for (const scenario of ['same', 'different', 'version']) {
   const pending = run("recoverTabs([{id:8}], [8], {force:true})");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(target.documentId, 'doc');
-  progress('EPL', 'SCAN', scenario === 'different' ? 'previous' : 'doc');
+  progress(sport, 'SCAN', scenario === 'different' ? 'previous' : 'doc');
   tick();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(timers.size, scenario === 'different' ? 0 : 1);

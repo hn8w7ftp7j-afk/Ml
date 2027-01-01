@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.94';
+const VERSION = '2.1.95';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -20,6 +20,7 @@ const NBA_RELOAD_LEAD_MS = AUTO_SYNC_PERIOD_MINUTES * 60_000 + 15_000;
 // A real navigation can take a scan interval plus loading and delivery time.
 // No scan or reload request supplies quote evidence.
 const SOCCER_RELOAD_AFTER_MS = 180_000 - AUTO_SYNC_PERIOD_MINUTES * 60_000 - 15_000;
+const NBA_CHECK_ALARM = 'tai888-reader-nba-check';
 const SOCCER_CHECK_ALARM = 'tai888-reader-football-check';
 const SOCCER_DOCUMENT_MAX_AGE = 30 * 60_000;
 let seenOutbox;
@@ -270,7 +271,7 @@ chrome.alarms.onAlarm.addListener(event => { if (event.name === MARKET_ARCHIVE_A
 chrome.alarms.onAlarm.addListener(event => {if(event.name===SEEN_CAPTURE_ALARM)getSeenOutbox().flush().catch(()=>{});});
 chrome.alarms.onAlarm.addListener(event => { if (event.name === DIAGNOSTIC_ALARM) getDiagnosticOutbox().flush().catch(() => {}); });
 chrome.alarms.onAlarm.addListener(event => {
-  if (event.name === ALARM || event.name === SOCCER_CHECK_ALARM) syncNow('alarm').catch(() => {});
+  if (event.name === ALARM || event.name === SOCCER_CHECK_ALARM || event.name === NBA_CHECK_ALARM) syncNow('alarm').catch(() => {});
 });
 
 // One sync reads every source. Ordinary redraws still need a quiet period,
@@ -297,7 +298,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if(message?.type==='TAI888_SEEN_CAPTURE') {
     if(!seenSenderAllowed(sender)) {reply({queued:false,durable:false,code:'SEEN_SOURCE_INVALID'});return;}
-    noteSoccerScanProgress(sender, message.evidence);
+    noteBoardScanProgress(sender, message.evidence);
     rememberSoccerChild(sender, message.evidence?.league);
     getSeenOutbox().enqueue(message.evidence).then(result=>{reply(result);if(result.durable)getSeenOutbox().flush().catch(()=>{});})
       .catch(()=>reply({queued:false,durable:false,code:'SEEN_LOCAL_SAVE_FAILED'}));return true;
@@ -327,7 +328,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 async function ensureAlarm() {
   const { autoEnabled = true } = await chrome.storage.local.get('autoEnabled');
   await chrome.alarms.clear(ALARM);
-  if (!autoEnabled) await chrome.alarms.clear(SOCCER_CHECK_ALARM);
+  if (!autoEnabled) {
+    await chrome.alarms.clear(SOCCER_CHECK_ALARM);
+    await chrome.alarms.clear(NBA_CHECK_ALARM);
+    await chrome.storage.session?.remove?.(NBA_RELOAD_WATCH);
+  }
   if (autoEnabled) await chrome.alarms.create(ALARM, { delayInMinutes: .5, periodInMinutes: AUTO_SYNC_PERIOD_MINUTES });
 }
 async function setAutoEnabled(enabled) {
@@ -579,20 +584,20 @@ async function request(url, options, timeout = 45000) {
 async function sha(value) { const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(value))); return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join(''); }
 function wait(milliseconds) { return new Promise(resolve => setTimeout(resolve, milliseconds)); }
 
-// A large football document can still be normalizing live rows after it
+// A large football or NBA document can still be normalizing live rows after it
 // emitted the raw SCAN. Only an in-flight request in that same document
 // gets one extra wait window. Raw evidence is never a reply or a quote.
 const inFlightFrames = new Map();
-function noteSoccerScanProgress(sender, evidence) {
+function noteBoardScanProgress(sender, evidence) {
   const pending = inFlightFrames.get(sender?.documentId);
   if (pending && sender.tab?.id === pending.tabId && sender.frameId === pending.frameId
-    && evidence?.readerVersion === VERSION && ['EPL', 'UCL'].includes(evidence.league)
+    && evidence?.readerVersion === VERSION && ['EPL', 'UCL', 'NBA'].includes(evidence.league)
     && Array.isArray(evidence.captureReasons) && evidence.captureReasons.includes('SCAN')) pending.progress = true;
 }
 async function messageFrame(tabId, frameId, type, documentId) {
   let timer;
   const pending = { tabId, frameId, progress: false };
-  if (documentId) inFlightFrames.set(documentId, pending);
+  if (documentId && ['TAI888_CAPTURE_BASEBALL_TABLE', 'TAI888_READER_RECOVER'].includes(type)) inFlightFrames.set(documentId, pending);
   try {
     return await Promise.race([
       chrome.tabs.sendMessage(tabId, { type }, documentId ? { documentId } : { frameId }),
@@ -780,7 +785,7 @@ async function collectCandidates(tabs) {
     let responded = false;
     let anyAnswer = false, sourceFramesReplied = true;
     let topReplied = false, otherSourceMiss = false, scanFailed = false;
-    const silentBlanks = [];
+    const silentBlanks = [], outcomes = new Map();
     let emptyShell = false, sawRecords = false;
     let topDocumentId;
     const candidateStart = candidates.length;
@@ -877,10 +882,17 @@ async function collectCandidates(tabs) {
           frameScan.noReplyBySource[sourceKind]++;
           if (level === 'child' && sourceKind === 'tai888') missingChildren.push(frame);
         }
+        outcomes.set(frame.frameId, detail.outcome);
+        // Save space for real source documents when tracking frames fill
+        // the diagnostic budget. Never export document IDs or frame URLs.
         if (frameScan.details.length < 24) frameScan.details.push(detail);
+        else if (sourceKind === 'tai888' || sourceKind === 'inherited') {
+          const index = frameScan.details.findLastIndex(row => row.sourceKind === 'other');
+          if (index >= 0) frameScan.details.splice(index, 1, detail);
+        }
       }
     }
-    documents.set(tab.id, { frames, anyAnswer, sourceFramesReplied, topReplied, otherSourceMiss,
+    documents.set(tab.id, { frames, outcomes, anyAnswer, sourceFramesReplied, topReplied, otherSourceMiss,
       silentBlanks, scanFailed: scanFailed || !frames?.length });
     if (!responded) silentTabIds.push(tab.id);
     if (emptyShell && !sawRecords && candidates.length === candidateStart && missingChildren.length
@@ -1066,18 +1078,140 @@ async function rememberRejectedNbaSource(tabs, scan, sources, payload) {
   } });
 }
 
+// A reload changes document identity. The old receipt can never authenticate
+// the replacement or its prices. Track only the actual navigation initiated
+// here, with a short-lived, one-use retry for a still-silent background tab.
+const NBA_RELOAD_WATCH = 'nbaReloadWatchV1';
+const NBA_WATCH_LIMIT = 4 * 60_000;
+async function planNbaCheck(when) {
+  if (!Number.isFinite(when) || when <= Date.now() || !chrome.alarms?.get) return;
+  const existing = await chrome.alarms.get(NBA_CHECK_ALARM);
+  if (!existing || existing.scheduledTime > when) await chrome.alarms.create(NBA_CHECK_ALARM, { when });
+}
+
+async function watchNbaReload(tab, frameId, at) {
+  const store = chrome.storage.session;
+  const canTrack = chrome.webNavigation?.onCommitted && chrome.tabs.onActivated;
+  if (!canTrack || frameId !== 0) return;
+  await store.set({ [NBA_RELOAD_WATCH]: {
+    tabId: tab.id, urlHash: await sha(tab.url), at, background: tab.active === false,
+    lastAccessed: tab.lastAccessed ?? null, retryAt: null,
+  } });
+}
+
+// Never persist the address. Ignore a new URL, redirect, user navigation,
+// tab switch, same-document navigation, or any subsequent replacement.
+let nbaWatchChanges = Promise.resolve();
+function updateNbaWatch(event, commit = false) {
+  if (event.frameId != null && event.frameId !== 0) return;
+  nbaWatchChanges = nbaWatchChanges.then(async () => {
+    const store = chrome.storage.session;
+    if (!store) return;
+    const saved = (await store.get(NBA_RELOAD_WATCH))[NBA_RELOAD_WATCH];
+    if (!saved || saved.tabId !== event.tabId || event.timeStamp < saved.at) return;
+    if (commit && !saved.documentHash && !saved.retryAt && event.documentId && event.transitionType === 'reload'
+      && !event.transitionQualifiers?.length && frameSourceKind(event.url) === 'tai888'
+      && event.timeStamp >= saved.at && event.timeStamp <= saved.at + 60_000
+      && await sha(event.url) === saved.urlHash) {
+      await store.set({ [NBA_RELOAD_WATCH]: { ...saved, documentHash: await sha(event.documentId) } });
+      return;
+    }
+    if (!saved.retryAt || !commit) await store.remove(NBA_RELOAD_WATCH);
+  }).catch(() => {});
+  return nbaWatchChanges;
+}
+chrome.webNavigation?.onCommitted?.addListener(e => updateNbaWatch(e, true));
+chrome.webNavigation?.onHistoryStateUpdated?.addListener(e => updateNbaWatch(e));
+chrome.webNavigation?.onReferenceFragmentUpdated?.addListener(e => updateNbaWatch(e));
+chrome.tabs.onActivated?.addListener(e => updateNbaWatch(e));
+chrome.tabs.onRemoved?.addListener(tabId => updateNbaWatch({tabId}));
+
+async function pendingNbaRecovery(tabs, scan, now) {
+  const store = chrome.storage.session;
+  await nbaWatchChanges;
+  const watch = (await store.get(NBA_RELOAD_WATCH))[NBA_RELOAD_WATCH];
+  if (!watch) return;
+  const tab = tabs.find(t => t.id === watch.tabId);
+  const doc = scan.documents?.get(watch.tabId);
+  const miss = doc?.outcomes?.get(0);
+  const sameTab = async t => t?.id === watch.tabId && frameSourceKind(t.url) === 'tai888'
+    && !t.pendingUrl && !t.discarded && !t.frozen && await sha(t.url) === watch.urlHash;
+  const clear = async status => { await store.remove(NBA_RELOAD_WATCH); return status; };
+  // A scan can overlap our own pending navigation, before Chrome publishes
+  // the new document. Keep the watch briefly, but grant no reload authority.
+  if (tab?.status === 'loading' && now >= watch.at && now - watch.at < 60_000
+    && !tab.discarded && !tab.frozen && await sha(tab.url) === watch.urlHash
+    && (!tab.pendingUrl || await sha(tab.pendingUrl) === watch.urlHash)) return 'RELOAD_PENDING';
+  if (now < watch.at || now - watch.at > NBA_WATCH_LIMIT || !tab || !doc || tab.embeddedDocument
+    || tab.soccerDocuments || !await sameTab(tab) || !onlyNbaInTab(scan, tab.id)) return clear('SOURCE_CHANGED');
+  if (scan.candidates.some(row => row.parsed.league === 'NBA')) return;
+  if (miss === 'versionMismatch' || miss === 'rejected')
+    return clear(miss === 'versionMismatch' ? 'VERSION_MISMATCH' : 'REJECTED');
+  if (watch.retryAt) return now - watch.retryAt < RECOVERY_COOLDOWN_MS ? 'RELOAD_PENDING' : 'RETRY_EXHAUSTED';
+  if (miss === 'replied') return clear('UNCONFIRMED');
+  // During normal loading and for two distinct scans, wait for the content
+  // listener. Missing a response never supplies a price or an idle signal.
+  if (doc.scanFailed || miss !== 'noReply' || tab.status !== 'complete') return 'RELOAD_PENDING';
+  if (!watch.documentHash) return now - watch.at < 60_000 ? 'RELOAD_PENDING' : clear('UNCONFIRMED');
+  const bound = async frames => {
+    const top = frames?.find(f => f.frameId === 0);
+    return top?.documentId && top.url === tab.url && (!top.documentLifecycle || top.documentLifecycle === 'active')
+      && await sha(top.documentId) === watch.documentHash
+      && frames.every(f => f.frameId === 0 || frameSourceKind(f.url) === 'other');
+  };
+  if (!await bound(doc.frames) || doc.anyAnswer || scan.sections.some(x=>x.tabId===tab.id)
+    || scan.emptyCaptures.some(x=>x.tabId===tab.id)) return clear('UNCONFIRMED');
+  const unattended = t => watch.background && t.active === false && t.status === 'complete'
+    && (t.lastAccessed ?? null) === watch.lastAccessed;
+  if (!unattended(tab)) return clear('PROTECTED');
+  if (watch.firstMiss == null) {
+    await store.set({ [NBA_RELOAD_WATCH]: { ...watch, firstMiss: now } });
+    await planNbaCheck(now + RECOVERY_COOLDOWN_MS).catch(() => {});
+    return 'RELOAD_PENDING';
+  }
+  if (now - watch.firstMiss < RECOVERY_COOLDOWN_MS) return 'RELOAD_PENDING';
+  // An unavailable listener may have come back since the scan. Prefer a
+  // normal capture then. No second reload of a responding, selected or
+  // newly navigated document, even if a previous read timed out.
+  const top = doc.frames.find(f => f.frameId === 0);
+  const pong = await messageFrame(tab.id, 0, 'TAI888_READER_PING', top.documentId).catch(() => null);
+  if (pong) {
+    scheduleBoardRead('frame-ready', null);
+    return clear('WAITING');
+  }
+  await nbaWatchChanges;
+  const active = (await store.get(NBA_RELOAD_WATCH))[NBA_RELOAD_WATCH];
+  if (active?.at !== watch.at || active?.documentHash !== watch.documentHash || active.retryAt) return 'SOURCE_CHANGED';
+  await store.set({ [NBA_RELOAD_WATCH]: { ...watch, retryAt: now } });
+  const liveFrames = await chrome.webNavigation.getAllFrames({tabId:tab.id});
+  const liveTab = await chrome.tabs.get(tab.id);
+  if (!await sameTab(liveTab) || !unattended(liveTab) || !await bound(liveFrames)
+    || (await chrome.storage.local.get('autoEnabled')).autoEnabled === false) return clear('PROTECTED');
+  await chrome.tabs.reload(tab.id, {bypassCache:true});
+  await planNbaCheck(Date.now()+30_000).catch(()=>{});
+  return 'RETRY_REQUESTED';
+}
+
+function quietNbaBlanks(doc, frameId) {
+  return frameId === 0 && doc?.topReplied && !doc.otherSourceMiss
+    && doc.silentBlanks.length > 0 && doc.frames.every(f => f.frameId === 0
+      || (f.url === 'about:blank' && doc.silentBlanks.includes(f.documentId)));
+}
+
 async function rememberNbaDocument(tabs, scan, sources, now = Date.now()) {
   const store = chrome.storage.session;
   if (!store || !sources.length) return;
   const { tabId, frameId } = sources[0].selected.candidate;
-  const complete = scan.documents.get(tabId);
-  if (!complete?.sourceFramesReplied || !onlyNbaInTab(scan, tabId)
+  const complete = scan.documents?.get(tabId);
+  const blanks = quietNbaBlanks(complete, frameId);
+  if ((!complete?.sourceFramesReplied && !blanks) || complete.scanFailed || !onlyNbaInTab(scan, tabId)
     || !sources.every(({ selected }) => selected.candidate.tabId === tabId && selected.candidate.frameId === frameId)) return;
   const key = await readerDocumentKey(tabs.find(tab => tab.id === tabId), complete.frames, frameId);
   if (!key) return;
   const old = (await store.get(NBA_DOCUMENT_RECEIPT))[NBA_DOCUMENT_RECEIPT];
   await store.set({ [NBA_DOCUMENT_RECEIPT]: { tabId, frameId, key, confirmedAt: now, firstMiss: null,
-    attemptedAt: old?.key === key ? old.attemptedAt : null } });
+    blanks, attemptedAt: old?.key === key ? old.attemptedAt : null } });
+  await store.remove(NBA_RELOAD_WATCH);
 }
 
 // Only an otherwise valid NBA document with expired quote evidence qualifies.
@@ -1093,12 +1227,14 @@ function staleNbaDocument(scan, saved, now) {
 
 // A selected tab can be an idle display. Every document must independently
 // confirm inactivity; silence, an unrelated frame or old content code veto it.
-async function unattendedNbaTab(tab, frames, early = false) {
+async function unattendedNbaTab(tab, frames, early = false, blanks = false) {
+  if (blanks) frames = frames.filter(f => f.frameId === 0);
   if (!frames.length || frames.some(frame => !frame.documentId ||
     !['tai888', 'inherited'].includes(frameSourceKind(frame.url)))) return false;
   const replies = await Promise.all(frames.map(frame =>
     messageFrame(tab.id, frame.frameId, 'TAI888_NBA_IDLE_CHECK', frame.documentId).catch(() => null)));
   return replies.every(reply => reply?.ok === true && reply.readerVersion === VERSION
+    && (!blanks || reply.noVisibleChild === true)
     && (early ? reply.canRenewBackground === true : reply.unattended === true));
 }
 
@@ -1106,18 +1242,34 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now(), early = fal
   const store = chrome.storage.session;
   if (!store) return 'NO_RECEIPT';
   const saved = (await store.get(NBA_DOCUMENT_RECEIPT))[NBA_DOCUMENT_RECEIPT];
-  if (!saved) return 'NO_RECEIPT';
-  const tab = tabs.find(item => item.id === saved.tabId), document = scan.documents.get(saved.tabId);
+  if (!saved) return !early && await pendingNbaRecovery(tabs, scan, now) || 'NO_RECEIPT';
+  const tab = tabs.find(item => item.id === saved.tabId), document = scan.documents?.get(saved.tabId);
+  if (tab && (!document || document.scanFailed)) return 'UNCONFIRMED';
   const key = await readerDocumentKey(tab, document?.frames, saved.frameId);
   if (!key || key !== saved.key || now < saved.confirmedAt || now - saved.confirmedAt > NBA_DOCUMENT_MAX_AGE
-    || !onlyNbaInTab(scan, saved.tabId)
-    || (document.anyAnswer && !scan.candidates.some(item => item.tabId === saved.tabId && item.frameId === saved.frameId && item.parsed.league === 'NBA'))) {
+    || !onlyNbaInTab(scan, saved.tabId)) {
+    await store.remove(NBA_DOCUMENT_RECEIPT);
+    return !early && await pendingNbaRecovery(tabs, scan, now) || 'SOURCE_CHANGED';
+  }
+  if (saved.attemptedAt != null) return 'ATTEMPTED';
+  // A responsive menu says nothing about the price frame. Distinguish no
+  // reply from an answer which explicitly no longer contains this market.
+  const answers = document.frames.filter(f=>['tai888','inherited'].includes(frameSourceKind(f.url)))
+    .map(f=>document.outcomes?.get(f.frameId));
+  if (answers.includes('versionMismatch') || answers.includes('rejected')) {
+    await store.remove(NBA_DOCUMENT_RECEIPT);
+    return answers.includes('versionMismatch') ? 'VERSION_MISMATCH' : 'REJECTED';
+  }
+  const silent = document.outcomes?.get(saved.frameId) === 'noReply';
+  if (!silent && !scan.candidates.some(item=>item.tabId === saved.tabId
+    && item.frameId === saved.frameId && item.parsed.league === 'NBA')) {
     await store.remove(NBA_DOCUMENT_RECEIPT);
     return 'SOURCE_CHANGED';
   }
-  if (saved.attemptedAt != null) return 'ATTEMPTED';
+  const blanks = saved.blanks && quietNbaBlanks(document, saved.frameId);
+  const responsive = document.sourceFramesReplied || blanks;
   if (early) {
-    if (tab.active !== false || !document.sourceFramesReplied) return 'NOT_ELIGIBLE';
+    if (tab.active !== false || !responsive) return 'NOT_ELIGIBLE';
     const candidates = scan.candidates.filter(item => item.parsed?.league === 'NBA');
     if (!candidates.length || candidates.some(row => row.tabId !== saved.tabId || row.frameId !== saved.frameId))
       return 'NOT_ELIGIBLE';
@@ -1125,30 +1277,40 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now(), early = fal
     if (!check.ok || !check.assessed?.length || !check.assessed.every(row => row.ok
       && row.pageActivityTime + NBA_SOURCE_TTL_MS <= now + NBA_RELOAD_LEAD_MS)) return 'NOT_ELIGIBLE';
   }
-  const stale = document.sourceFramesReplied && staleNbaDocument(scan, saved, now);
-  const selected = tab.active === true && stale;
-  if ((tab.active !== false && !selected) || tab.status !== 'complete' || tab.discarded || tab.pendingUrl
-    || (!early && !stale && (document.anyAnswer || scan.candidates.some(item => item.parsed.league === 'NBA')))) {
+  const stale = responsive && staleNbaDocument(scan, saved, now);
+  const selected = tab.active === true && (stale || silent);
+  if ((tab.active !== false && !selected) || tab.status !== 'complete' || tab.discarded || tab.frozen || tab.pendingUrl
+    || (!early && !stale && (!silent || scan.candidates.some(item => item.parsed.league === 'NBA')
+      || scan.sections.some(row=>row.tabId===tab.id) || scan.emptyCaptures.some(row=>row.tabId===tab.id)))) {
     if (saved.firstMiss != null) await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: null } });
     return 'NOT_ELIGIBLE';
   }
   if (!early && !stale && saved.firstMiss == null) {
     await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, firstMiss: now } });
-    return;
+    await planNbaCheck(now + RECOVERY_COOLDOWN_MS).catch(()=>{});
+    return 'WAITING';
   }
-  if (!early && !stale && now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return;
-  if ((selected || early) && !await unattendedNbaTab(tab, document.frames, early)) return 'PROTECTED';
+  if (!early && !stale && now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return 'WAITING';
+  if ((selected || early || blanks || saved.blanks)
+    && !await unattendedNbaTab(tab, document.frames, early, blanks)) return 'PROTECTED';
   const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
   if (await readerDocumentKey(tab, frames, saved.frameId) !== key) return 'SOURCE_CHANGED';
   const current = await chrome.tabs.get(tab.id);
   if (current.id !== tab.id || current.url !== tab.url || current.active !== tab.active
     || current.discarded || current.status !== 'complete' || current.pendingUrl) return 'SOURCE_CHANGED';
-  // A refused preflight must not spend this document's single reload.
+  if ((await chrome.storage.local.get('autoEnabled')).autoEnabled === false) return 'PROTECTED';
   await store.set({ [NBA_DOCUMENT_RECEIPT]: { ...saved, attemptedAt: now } });
+  await watchNbaReload(tab, saved.frameId, now);
   const finalTab = await chrome.tabs.get(tab.id);
   if (finalTab.url !== tab.url || finalTab.active !== tab.active || finalTab.status !== 'complete'
-    || finalTab.pendingUrl || finalTab.discarded) return 'SOURCE_CHANGED';
-  await chrome.tabs.reload(tab.id, { bypassCache: true });
+    || finalTab.pendingUrl || finalTab.discarded || finalTab.frozen
+    || await readerDocumentKey(finalTab, await chrome.webNavigation.getAllFrames({tabId:tab.id}), saved.frameId) !== key) {
+    await store.remove(NBA_RELOAD_WATCH);
+    return 'SOURCE_CHANGED';
+  }
+  try { await chrome.tabs.reload(tab.id, { bypassCache: true }); }
+  catch { await store.remove(NBA_RELOAD_WATCH); return 'FAILED'; }
+  await planNbaCheck(Date.now()+30_000).catch(()=>{});
   return 'REQUESTED';
 }
 
@@ -1380,6 +1542,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       const rejected = scan.sections.find(item => item.league === league && !item.accepted);
       const partial = scan.partialTabs?.length && ['EPL', 'UCL'].includes(league);
       statuses[league] = { ok: false, state: empty || rejected ? 'error' : disconnected ? 'disconnected' : 'missing', league,
+        ...(league === 'NBA' && !empty && !rejected && nbaRecovery ?
+          { sourceRecovery: nbaRecovery === 'NO_RECEIPT' && disconnected ? 'UNCONFIRMED' : nbaRecovery } : {}),
         diagnosticCode: empty ? 'no-parsed-games' : rejected ? 'no-board-table' : '',
         message: empty ? `${LABELS[league]}已偵測到聯盟標題，但無法組成賽事列；診斷將自動回傳，不代表未開盤`
           : rejected ? `${LABELS[league]}已看到盤面，但區段未通過辨識；診斷將自動回傳`
@@ -1601,8 +1765,10 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     // Only after all live receipts (including deduplicated dates) were verified.
     // The original timestamps remain in force until the new document arrives.
     if (league === 'NBA' && !manual && !failures.length && accepted.length && accepted.length === payloads.length
-      && sources.every(({ selected }) => selected.pageActivityTime + NBA_SOURCE_TTL_MS <= Date.now() + NBA_RELOAD_LEAD_MS)) {
-      await repairSilentNbaDocument(tabs, scan, Date.now(), true).catch(() => {});
+      && sources.length) {
+      const due = Math.max(...sources.map(({selected}) => selected.pageActivityTime + NBA_SOURCE_TTL_MS - NBA_RELOAD_LEAD_MS));
+      if (due <= Date.now()) await repairSilentNbaDocument(tabs, scan, Date.now(), true).catch(() => {});
+      else await planNbaCheck(due).catch(() => {});
     }
     if (soccer && !failures.length && accepted.length === payloads.length) {
       for (const { selected, sourceScopes } of sources) {

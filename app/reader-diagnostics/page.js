@@ -73,14 +73,16 @@ export default function ReaderDiagnosticsPage() {
       </div>
       {record.payload.exceptionCode && <p>同步例外：{reasons[record.payload.exceptionCode] || record.payload.exceptionCode}</p>}
       {Object.entries(record.payload.leagues || {}).filter(([id]) => !league || id === league).map(([id, row]) => <section key={id} style={{ borderTop: '1px solid #33465c', paddingTop: 10, marginTop: 10 }}>
-        <strong>{id}｜{row.state === 'synced' && record.computedCoverage?.[id]?.status === 'PARTIAL' ? '已同步部分盤口｜缺漏待查' : states[row.state] || row.state}</strong>
+        <strong>{id}｜{id === 'NBA' && row.state === 'disconnected' && row.rawGameCount === 0 && row.marketCount === 0
+          ? '未讀到場次' : row.state === 'synced' && record.computedCoverage?.[id]?.status === 'PARTIAL' ? '已同步部分盤口｜缺漏待查' : states[row.state] || row.state}</strong>
         {record.computedCoverage?.[id]?.status === 'PARTIAL' && <div role="note">
           <p>自動回報已收到，但盤面有未讀到的場次或市場，不能視為完整同步。</p>
           {record.computedCoverage[id].sourceGaps.map(gap => <p key={gap.sourceIndex}>盤面 {gap.sourceIndex}：標題 {gap.expected} 場，解析 {gap.parsed} 場，{gap.missing} 場未讀到。不同盤面的缺額可能重疊。</p>)}
           {record.computedCoverage[id].missingMarketCount > 0 && <p>已解析場次另有 {record.computedCoverage[id].missingMarketCount} 個市場未收到有效盤口，可能包含鎖盤；不能據此判定莊家未開盤。</p>}
         </div>}
         {row.errorCode && <p>{reasons[row.errorCode] || row.errorCode}</p>}
-        {id === 'NBA' && row.sourceRecovery && <p>{nbaRecoveryMessage(row)}</p>}
+        {id === 'NBA' && (row.sourceRecovery || row.state === 'disconnected')
+          && <p>{nbaRecoveryMessage(row, undefined, record.payload)}</p>}
         {row.conflictRecovery?.state === 'WAITING_FOR_MATCH'
           ? <p>保留原頁並等待重新核對｜涉及 {row.conflictRecovery.attemptedTabCount} 個分頁。若仍未同步，請只保留一個正確的同日同時段分頁，再按「立即同步」。</p>
           : row.conflictRecovery && <p>自動修復：{row.conflictRecovery.state === 'REQUESTED' ? '已要求重新整理，等待新盤面核對' : row.conflictRecovery.state === 'ALREADY_ATTEMPTED' ? '本次衝突已嘗試修復，仍待來源一致' : row.conflictRecovery.state === 'EXHAUSTED' ? '已達自動重整上限，仍待來源一致' : '來源重新整理請求未成功'}{id === 'NBA' && <>｜已嘗試 {row.conflictRecovery.attemptCount} 次，自動重整上限 {row.conflictRecovery.maxAutomaticAttempts} 次</>}｜已接受重新整理請求 {row.conflictRecovery.refreshedTabCount}／{row.conflictRecovery.attemptedTabCount} 個分頁｜{new Date(row.conflictRecovery.attemptedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</p>}
