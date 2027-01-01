@@ -126,7 +126,7 @@ try {
   diagnostic.sourceRecovery = 'REQUESTED';
   assert.equal(nbaReaderSyncFailure([latest], dated).sourceRecovery, undefined);
   const zeroId = '00000000-1111-4111-8111-111111111117';
-  const clean = (nba, readerVersion = '2.1.94') => sanitizeDiagnosticReport(sanitizeDiagnosticReport({
+  const clean = (nba, readerVersion = '2.1.95') => sanitizeDiagnosticReport(sanitizeDiagnosticReport({
     schema: DIAGNOSTIC_SCHEMA, readerVersion, reportId: zeroId, createdAt: stamp(-250),
     tabCount: 2, silentTabCount: nba.state === 'disconnected' ? 1 : 0,
     leagues: { NBA: nba, EPL: nba, UCL: nba, NHL: nba },
@@ -137,9 +137,10 @@ try {
   const [previous] = await latestNbaQuoteSourceDiagnostic(device, observedAt, { sql });
   assert.equal(previous.payload.readerVersion, '2.1.90');
   const oldFailure = nbaReaderSyncFailure([latest, previous], dated);
-  assert.match(oldFailure.message, /NBA 0 場.*無法確認是否為 NBA 分頁.*2\.1\.90.*2\.1\.94.*覆蓋原資料夾.*重新載入/);
+  assert.match(oldFailure.message, /NBA 0 場.*無法確認是否為 NBA 分頁.*2\.1\.90.*2\.1\.95.*覆蓋原資料夾.*重新載入/);
   assert.doesNotMatch(oldFailure.message, /莊家未開盤|已要求重整/);
-  for (const version of ['2.1.94','2.1.100','2.2.0','3.0.0']) {
+  assert.match(nbaReaderSyncFailure(onDevice(clean(row, '2.1.94')), dated).message, /2\.1\.95.*覆蓋原資料夾/);
+  for (const version of ['2.1.95','2.1.100','2.2.0','3.0.0']) {
     assert.doesNotMatch(nbaReaderSyncFailure(onDevice(clean(row, version)), dated).message, /覆蓋原資料夾/);
   }
   for (const state of ['disconnected','missing']) for (const [sourceRecovery, expected] of [

@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.94';
+const VERSION = '2.1.95';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -597,7 +597,7 @@ function noteBoardScanProgress(sender, evidence) {
 async function messageFrame(tabId, frameId, type, documentId) {
   let timer;
   const pending = { tabId, frameId, progress: false };
-  if (documentId && type === 'TAI888_CAPTURE_BASEBALL_TABLE') inFlightFrames.set(documentId, pending);
+  if (documentId && ['TAI888_CAPTURE_BASEBALL_TABLE', 'TAI888_READER_RECOVER'].includes(type)) inFlightFrames.set(documentId, pending);
   try {
     return await Promise.race([
       chrome.tabs.sendMessage(tabId, { type }, documentId ? { documentId } : { frameId }),
@@ -1030,8 +1030,10 @@ async function recoverTabs(tabs, tabIds, { force = false, partialTabs = [] } = {
     }
     const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => [{ frameId: 0 }]);
     for (const frame of frames || []) try {
+      // A large board can report SCAN progress before the full capture.
+      // Bind the retry to the enumerated document just like the initial read.
       const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_READER_RECOVER', frame.documentId);
-      requested = requested || answer?.ok === true;
+      requested ||= answer?.ok === true && answer.capture?.readerVersion === VERSION;
     } catch {}
   }
   if (requested) await wait(1600);
