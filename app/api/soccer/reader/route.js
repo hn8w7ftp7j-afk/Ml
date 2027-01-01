@@ -3,6 +3,7 @@ import { bearerToken, readerCorsHeaders, readerOriginAllowed, verifyReaderToken 
 import { checkRateLimit, readJsonBody, requireApiAuth } from '../../../../lib/security.js';
 import { validateSoccerCapture, matchSoccerReaderGames } from '../../../../lib/soccer/reader.js';
 import { loadSoccerReaderSnapshot, saveSoccerReaderSnapshot, soccerReaderStorageConfigured } from '../../../../lib/soccer/reader-store.js';
+import { liveSoccerReaderPrices } from '../../../../lib/soccer/market-board.js';
 import { fetchSoccerSchedule } from '../../../../lib/soccer/data.js';
 import { soccerLeague, validSoccerDate } from '../../../../lib/soccer/contracts.js';
 import { soccerReaderPeriodBindingDiagnostics } from '../../../../lib/soccer/reader-period-binding.js';
@@ -46,7 +47,13 @@ export async function GET(request){
     const capture=await loadSoccerReaderSnapshot(league.id,date);
     if(!capture)return response({ok:true,league:league.id,date,status:'WAITING_READER',games:[],executable:false});
     const official=await fetchSoccerSchedule(league.id,date);
-    const games=matchSoccerReaderGames(capture,official.ok?official.games:[]);
+    // A recent legacy scan alone must not set the public live flag. Keep
+    // historical replay semantics and the original market receipts unchanged.
+    const checkedAt=Date.now();
+    const games=matchSoccerReaderGames(capture,official.ok?official.games:[],checkedAt).map(game=>({
+      ...game,fresh:game.matchStatus==='MATCHED'&&game.prestart&&game.fresh
+        &&liveSoccerReaderPrices(game.markets,capture,checkedAt).length>0,
+    }));
     return response({ok:true,league:league.id,date,status:'CAPTURED_RULES_UNVERIFIED',observedAt:capture.observedAt,
       firstFetchedAt:capture.firstFetchedAt,receivedAt:capture.receivedAt||null,observationId:capture.observationId,
       isPeriodAggregate:capture.isPeriodAggregate===true,sourceObservations:capture.sourceObservations||[],sourceClocks:capture.sourceClocks||[],periodsCovered:capture.periodsCovered||[],

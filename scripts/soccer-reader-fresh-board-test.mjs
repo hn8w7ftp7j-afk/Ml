@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { loadSoccerAnalysisBoard } from '../lib/soccer/analysis-board.js';
-import { fetchSoccerMarketBoard } from '../lib/soccer/market-board.js';
+import { fetchSoccerMarketBoard, liveSoccerReaderPrices } from '../lib/soccer/market-board.js';
 import { matchSoccerReaderGames, soccerReaderGameHasFreshGoalMarket } from '../lib/soccer/reader.js';
 import { buildSoccerMarketDirections } from '../lib/soccer/market-directions.js';
 
@@ -20,6 +20,27 @@ const capture=(markets,observedAt=stale)=>({league:'EPL',isPeriodAggregate:true,
   games:[{league:'EPL',boardDate:hinted.date,boardTime:'21:00',
     homeKey:globalThis.Tai888SoccerTeams.key(hinted.home.name),awayKey:globalThis.Tai888SoccerTeams.key(hinted.away.name),markets}]});
 const mixed=capture([market('FT',at),market('HT',stale),market('UNKNOWN',stale)]);
+// A 60-second-old scan was recently received, but only a matching source
+// receipt proves the age of the price. One period must not validate another.
+{
+  const observedAt=new Date(now-60000).toISOString();
+  const clock={period:'FT',observationId:'a'.repeat(64),observedAt,scannedAt:at,sourceUpdateKind:'SOCCER_QUOTE_RENDER'};
+  const quote=market('FT',observedAt);
+  quote.serverObservation.observationId=clock.observationId;
+  const raw={...capture([quote]),boardDate:hinted.date};
+  const schedule=async(league,date)=>({ok:true,league:{id:league},date,until:date,coverage:{complete:true},games:[hinted]});
+  for(const [sourceClocks,expected] of [[[clock],true],[[{...clock,sourceUpdateKind:'DOCUMENT_LOAD'}],true],
+    [[{...clock,sourceUpdateKind:null,readerVersion:'2.1.87'}],false],[[{...clock,period:'HT'}],false],
+    [[],false],[[clock,clock],false],[[{...clock,scannedAt:future}],false],[[{...clock,observationId:'b'.repeat(64)}],false]]){
+    const snapshot={...raw,sourceClocks};
+    const current=liveSoccerReaderPrices([quote],snapshot,now);
+    const display=await fetchSoccerMarketBoard('EPL',selected.date,{now:()=>now,listDates:async()=>[hinted.date],
+      loadReader:async()=>snapshot,schedule,storageConfigured:()=>true});
+    assert.equal(current.length,expected?2:0);
+    assert.equal(display.games[0].readerMarketFresh,expected);
+    assert.deepEqual(display.games[0].readerPrices,current);
+  }
+}
 const original=JSON.stringify(mixed),matched=matchSoccerReaderGames(mixed,[hinted],now);
 assert.equal(matched[0].matchStatus,'MATCHED');assert.equal(matched[0].fresh,true);
 assert.equal(JSON.stringify(mixed),original,'freshness checks preserve original source times and periods');
