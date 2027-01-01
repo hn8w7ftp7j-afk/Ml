@@ -208,7 +208,8 @@ export function sanitizeDiagnosticReport(input) {
     if (!row || !STATES.has(row.state)) continue;
     const authority = ['NBA', 'EPL', 'UCL'].includes(league) ? authorityEvidence(row.authority, league) : null;
     const conflictRecovery = ['NBA', 'EPL', 'UCL'].includes(league) ? sanitizeConflictRecovery(row.conflictRecovery, league) : null;
-    const sourceRecovery = league === 'NBA' && row.state === 'error' && row.errorCode === 'stale-nba-source-update'
+    const sourceRecovery = row.state === 'error' && (league === 'NBA' && row.errorCode === 'stale-nba-source-update'
+      || ['EPL','UCL'].includes(league) && row.errorCode === 'stale-soccer-source-update')
       && ['NO_RECEIPT','SOURCE_CHANGED','ATTEMPTED','NOT_ELIGIBLE','PROTECTED','REQUESTED','FAILED'].includes(row.sourceRecovery)
       ? row.sourceRecovery : null;
     leagues[league] = { state: row.state, errorCode: row.errorCode ? diagnosticCode(row.errorCode) : '',

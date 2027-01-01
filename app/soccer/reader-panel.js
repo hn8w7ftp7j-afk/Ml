@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-const READER_VERSION='2.1.88';
-const DOWNLOAD='/downloads/Tai888-Reader-v2.1.88-EPL-UCL.zip';
+const READER_VERSION='2.1.89';
+const DOWNLOAD='/downloads/Tai888-Reader-v2.1.89-EPL-UCL.zip';
 const taipeiTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 function observationTime(value,now){
   const observed=Date.parse(value||'');
@@ -163,6 +163,11 @@ export default function SoccerReaderPanel({league,date,scheduleGames=[],showDown
   const now=Date.now(),periodSources=soccerReaderPeriods(data,now),fresh=observedIsFresh(data?.observedAt,now);
   const legacySnapshot=Array.isArray(data?.sourceClocks)&&!periodSources.length&&data.timeEvidence==='LEGACY_ACQUISITION_UNKNOWN';
   const legacy=legacySnapshot||periodSources.some(source=>source.legacy);
+  const waitingForSource=games.length>0&&!current?.error&&(periodSources.length?periodSources.every(source=>!source.fresh):!fresh)
+    &&(scheduleGames.some(game=>game.date===date&&game.status==='scheduled'&&game.league===league.toLowerCase())
+      ||(!scheduleGames.length&&games.some(game=>game.prestart===true)));
+  // A saved observation identifies the uploader at that time, not the extension currently installed.
+  const savedVersions=[...new Set(periodSources.map(source=>source.clock?.readerVersion).filter(version=>/^\d+\.\d+\.\d+$/.test(version)))];
   const boards=games.map(game=>readerRows(game,periodSources,now,Boolean(current?.error)));
   const currentCount=boards.reduce((count,board)=>count+board.current.length,0);
   const savedCount=boards.reduce((count,board)=>count+board.saved.length+board.moneyline.length,0);
@@ -217,15 +222,23 @@ export default function SoccerReaderPanel({league,date,scheduleGames=[],showDown
     <div className="soccerBoardHeading"><h2>Tai888 足球原盤｜{date}</h2><button type="button" className="secondary" disabled={!date||current?.loading} onClick={()=>setRevision(n=>n+1)}>{current?.loading?'讀取原盤中…':'更新原盤'}</button></div>
     <p className="soccerAvailability">{boardStatus()}</p>
     {periodSources.length>0&&<p className="soccerAvailability" style={{whiteSpace:'pre-line'}}>Reader 時間（台灣）{"\n"}{sourceLabels.join('\n')}</p>}
-    {legacy&&<div className="soccerAvailability" role="status">舊版 Reader 只記錄掃描時間，無法確認盤口何時更新。這些報價僅供歷史查閱。請在讀盤電腦升級到 Reader {READER_VERSION}，重新整理足球頁面後按「立即同步」。<br/><SoccerReaderDownload/></div>}
-    {games.length>0&&!legacy&&!current?.error&&(periodSources.length?periodSources.every(source=>!source.fresh):!fresh)
-      &&scheduleGames.some(game=>game.date===date&&game.status==='scheduled'&&game.league===league.toLowerCase())
-      &&<p className="soccerAvailability" role="status">尚未收到新水位。請在讀盤電腦確認同日同時段只開一個正確的足球分頁，按 Reader「立即同步」。若分頁沒有回應，請按「修復讀取」。</p>}
+    {(legacy||waitingForSource)&&<div className="soccerAvailability" role="status">
+      {legacy&&<>舊版 Reader 只記錄掃描時間，無法確認盤口何時更新。這些報價僅供歷史查閱。<br/></>}
+      {savedVersions.length>0&&<>存檔版本為 Reader {savedVersions.join('、')}，目前安裝版本請看讀盤電腦。<br/></>}
+      {waitingForSource&&'尚未收到新水位。'}
+      {waitingForSource&&<>
+        {savedVersions.includes(READER_VERSION)
+          ?'等待泰8足球原盤重新載入。若持續未更新，'
+          :<>若仍用 Reader 2.1.88 或更早版本，足球盤口過期後不會自動重整，請升級至 {READER_VERSION}。</>}
+        請在讀盤電腦重新整理泰8足球原盤分頁，再按 Reader「立即同步」。若分頁沒有回應，請按「修復讀取」。
+      </>}
+      <br/><SoccerReaderDownload/>
+    </div>}
     {periodBindingMessages.length>0&&<div className="soccerAvailability" role="status" aria-label="全場期間核對原因">{periodBindingMessages.map(message=><p key={message}>{message}</p>)}</div>}
     {resumeCurrent&&(resumeCurrent.message||resumeCurrent.error)&&<p className="soccerAvailability" role="status" aria-label="盤口預測補存狀態">{resumeCurrent.error?`補存未確認：${resumeCurrent.error}`:resumeCurrent.message}</p>}
     <details className="soccerDetails soccerReaderDetails"><summary>原盤明細與同步工具{games.length?`｜${games.length} 場・賽前 ${currentCount} 筆`:''}</summary>
     {data&&(games.length>0||periodSources.length>0)&&<div className="soccerAvailability"><button type="button" className="secondary" disabled={resumeCurrent?.busy||current?.loading} onClick={resumeCapture}>{resumeCurrent?.busy?'正在啟動補存…':'補存盤口預測'}</button></div>}
-    {showDownload&&!legacy&&<SoccerReaderDownload/>}
+    {showDownload&&!legacy&&!waitingForSource&&<SoccerReaderDownload/>}
     {games.length>0&&<p className="soccerAvailability">只列出 3 分鐘內讀取且已配對的賽前讓球與大小。{data?.sourceClocks?'以頁面載入或盤口重繪時間計算盤齡，重新掃描不會延長有效時間。':'讀盤時間指 Reader 擷取畫面的時間。'}足球結算規格與模型仍在驗證。</p>}
     {games.map((game,index)=>{
       const {current:prices,saved,moneyline}=boards[index];

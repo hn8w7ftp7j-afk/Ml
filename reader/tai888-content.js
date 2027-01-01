@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.88';
+  const READER_VERSION = '2.1.89';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -1256,6 +1256,16 @@
   }
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === 'TAI888_SOCCER_IDLE_CHECK') {
+      // Only the top-level page can attest that its silent child frames are
+      // not being used. A focused child or an uncommitted edit forbids reload.
+      const safe = !document.activeElement?.matches?.('iframe,frame')
+        && !Array.from(document.querySelectorAll('iframe,frame')).some(visible);
+      sendResponse({ ok: true, readerVersion: READER_VERSION,
+        unattended: safe && unattendedDocument(),
+        canRenewBackground: safe && document.visibilityState === 'hidden' && unattendedDocument(true) });
+      return;
+    }
     if (message?.type === 'TAI888_NBA_IDLE_CHECK') {
       sendResponse({ ok: true, readerVersion: READER_VERSION, unattended: unattendedDocument(),
         canRenewBackground: document.visibilityState === 'hidden' && unattendedDocument(true) });

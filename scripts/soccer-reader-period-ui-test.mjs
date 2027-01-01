@@ -161,6 +161,17 @@ assert.doesNotMatch(markup,/舊版 Reader|來源時間未驗證/);
 assert.match(active(markup),/全場 頁面載入 2026-10-19 07:59:59（1 秒前）｜掃描/);
 assert.match(active(markup),/上半場 盤口重繪 2026-10-19 07:59:58（2 秒前）｜掃描/);
 assert.match(active(markup),/大 0\.84.*大 0\.96/);
+for(const readerVersion of ['2.1.88',manifest.version]){
+  await ui.load({...dated,sourceObservations:[oldFull],
+    sourceClocks:[{...sourceClock(oldFull,'DOCUMENT_LOAD'),readerVersion}],
+    games:[{...game,markets:[priced(oldFull,.88)]}]});
+  const expired=withSchedule(futureGame);
+  assert.ok(active(expired).includes('存檔版本為 Reader '+readerVersion));
+  assert.equal(expired.split(downloadHref).length,2);
+  assert.equal(active(expired).includes('請升級至'),readerVersion==='2.1.88');
+  assert.doesNotMatch(active(expired),/大 0\.88/);
+  assert.doesNotMatch(withSchedule({...futureGame,status:'final'}),/尚未收到新水位/);
+}
 const recentScan={...dated,sourceClocks:[sourceClock(oldFull,'DOCUMENT_LOAD'),sourceClock(newHalf,'SOCCER_QUOTE_RENDER')]};
 await ui.load(recentScan);markup=withSchedule(futureGame);
 assert.match(active(markup),/全場 頁面載入 2026-10-18.*掃描 2026-10-19.*待更新/);

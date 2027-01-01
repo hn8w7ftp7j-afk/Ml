@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.88';
+const VERSION = '2.1.89';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -17,6 +17,10 @@ const NBA_SOURCE_TTL_MS = 180_000; // Same window as assessBoardCandidate.
 // Allow one scan interval plus the observed document reload and upload delay.
 // This schedules a real refresh. It never extends the 3-minute price lifetime.
 const NBA_RELOAD_LEAD_MS = AUTO_SYNC_PERIOD_MINUTES * 60_000 + 15_000;
+// A real navigation can take a scan interval plus loading and delivery time.
+// No scan or reload request supplies quote evidence.
+const SOCCER_RELOAD_AFTER_MS = 180_000 - AUTO_SYNC_PERIOD_MINUTES * 60_000 - 15_000;
+const SOCCER_DOCUMENT_MAX_AGE = 30 * 60_000;
 let seenOutbox;
 function getSeenOutbox() { return seenOutbox ||= createSeenCaptureOutbox({storage:chrome.storage.local,
   upload:async (wire,stored) => {
@@ -1138,6 +1142,77 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now(), early = fal
   return 'REQUESTED';
 }
 
+// Only a standalone, top-level football document may renew itself. Blank
+// tracking frames often cannot answer. They must already have been silent at
+// the verified save, and the top document must still veto any visible child.
+function standaloneSoccerPage(tab, scan) {
+  const doc = scan.documents?.get(tab.id);
+  if (!doc?.topReplied || doc.scanFailed || doc.otherSourceMiss || !doc.frames?.length
+    || tab.status !== 'complete' || tab.discarded || tab.pendingUrl || tab.soccerDocuments || tab.embeddedDocument
+    || typeof tab.active !== 'boolean' || frameSourceKind(tab.url) !== 'tai888') return false;
+  if (doc.frames.some(frame => !frame.documentId || frame.documentLifecycle && frame.documentLifecycle !== 'active'
+    || frame.frameId !== 0 && frameSourceKind(frame.url) !== 'other' && frame.url !== 'about:blank')) return false;
+  if (scan.emptyCaptures.some(item => item.tabId === tab.id)) return false;
+  return ![...scan.candidates, ...scan.sections, ...scan.soccerLayouts].some(item =>
+    item.tabId === tab.id && (item.frameId !== 0 || !['EPL','UCL'].includes(item.parsed?.league || item.league)));
+}
+
+async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, now) {
+  const store = chrome.storage.session;
+  const leagues = [...new Set(rows.map(row => row.parsed.league))].sort();
+  if (!store || !standaloneSoccerPage(tab, scan) || rows.length !== leagues.length
+    || leagues.some(league => !statuses[league]?.ok && statuses[league]?.diagnosticCode !== 'stale-soccer-source-update'))
+    return 'NOT_ELIGIBLE';
+  // Never reload one side of an unresolved duplicate, or a source whose
+  // valid dates were withheld because a peer, a POST or a receipt failed.
+  for (const row of rows) {
+    const league = row.parsed.league;
+    const days = new Set(row.parsed.games.map(game => game.boardDate));
+    if (scan.candidates.some(other => other.tabId !== tab.id && other.parsed.league === league
+      && other.parsed.games.some(game => days.has(game.boardDate)))
+      || statuses[league].dateErrors?.some(item => item.diagnosticCode !== 'stale-soccer-source-update')
+      || assessBoardCandidate(row, now).issues.some(issue => issue !== 'stale-soccer-source-update')) return 'NOT_ELIGIBLE';
+  }
+  const doc = scan.documents.get(tab.id);
+  const key = await readerDocumentKey(tab, doc.frames, 0);
+  if (!key) return 'SOURCE_CHANGED';
+  const name = 'soccerDocumentRecoveryV1:' + tab.id;
+  let saved = (await store.get(name))[name];
+  // A single-page navigation may replace the fixtures without changing the
+  // URL. Match the stored board independently of any line or water movement.
+  const scope = await sha(JSON.stringify(rows.flatMap(({ parsed }) => parsed.games.map(game =>
+    [parsed.league, game.boardDate, game.boardTime, game.awayCode, game.homeCode,
+      [...(game.periodsCovered || [])].sort()])).sort()));
+  // A heartbeat or a partial ACK cannot arm a new page. Keep the one-shot
+  // spent until a different top document produces its own verified receipt.
+  const top = doc.frames.find(frame => frame.frameId === 0);
+  const documentKey = await sha(top.documentId);
+  if (rows.every(row => confirmed.has(row))) {
+    saved = { key, scope, documentKey, confirmedAt: now,
+      attempted: saved?.documentKey === documentKey && saved.attempted === true };
+    await store.set({ [name]: saved });
+  }
+  if (!automatic || !saved) return 'NO_RECEIPT';
+  if (saved.key !== key || saved.scope !== scope || saved.documentKey !== documentKey
+    || !Number.isFinite(saved.confirmedAt) || now < saved.confirmedAt || now - saved.confirmedAt > SOCCER_DOCUMENT_MAX_AGE)
+    return 'SOURCE_CHANGED';
+  if (saved.attempted) return 'ATTEMPTED';
+  const oldest = Math.min(...rows.map(row => Date.parse(row.capture.soccerSourceUpdatedAt || '')));
+  if (!Number.isFinite(oldest) || now - oldest < (tab.active ? 180_000 : SOCCER_RELOAD_AFTER_MS)) return 'NOT_ELIGIBLE';
+  const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId);
+  if (idle?.ok !== true || idle.readerVersion !== VERSION
+    || (tab.active ? idle.unattended !== true : idle.canRenewBackground !== true)) return 'PROTECTED';
+  const unchanged = current => current?.id === tab.id && current.url === tab.url
+    && current.active === tab.active && current.status === 'complete' && !current.discarded && !current.pendingUrl;
+  if (!unchanged(await chrome.tabs.get(tab.id))) return 'SOURCE_CHANGED';
+  const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+  if (await readerDocumentKey(tab, frames, 0) !== key) return 'SOURCE_CHANGED';
+  await store.set({ [name]: { ...saved, attempted: true } });
+  if (!unchanged(await chrome.tabs.get(tab.id))) return 'SOURCE_CHANGED';
+  await chrome.tabs.reload(tab.id, { bypassCache: true });
+  return 'REQUESTED';
+}
+
 async function pair(password, deviceName) {
   const current = await chrome.storage.local.get('deviceId'); const deviceId = current.deviceId || crypto.randomUUID();
   await chrome.storage.local.set({ deviceId });
@@ -1203,7 +1278,7 @@ async function performSync(reason, preferredTabId, foregroundRequest) {
         for (const league of LEAGUES) {
           const status = stored.readerStatuses?.[league];
           if (status) leagues[league] = { state: status.state, errorCode: status.diagnosticCode || '',
-            ...(league === 'NBA' && status.sourceRecovery ? { sourceRecovery: status.sourceRecovery } : {}),
+            ...(status.sourceRecovery ? { sourceRecovery: status.sourceRecovery } : {}),
             issues: status.diagnosticIssues || [], rawGameCount: status.rawGameCount || 0,
             marketCount: status.marketCount || 0, boards: context.leagues[league] || [],
             ...(status.conflictRecovery ? { conflictRecovery: status.conflictRecovery } : {}),
@@ -1257,6 +1332,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     }
   }
   let candidates = scan.candidates;
+  const confirmedSoccerPages = new Set();
   const statuses = { ...(stored.readerStatuses || {}) }; const hashes = { ...(stored.lastSuccessfulPayloadHashes || {}) }; const times = { ...(stored.lastSuccessfulSyncAts || {}) }; const results = [];
   for (const league of LEAGUES) {
     const own = candidates.filter(item => item.parsed.league === league);
@@ -1490,12 +1566,35 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       && sources.every(({ selected }) => selected.pageActivityTime + NBA_SOURCE_TTL_MS <= Date.now() + NBA_RELOAD_LEAD_MS)) {
       await repairSilentNbaDocument(tabs, scan, Date.now(), true).catch(() => {});
     }
+    if (soccer && !failures.length && accepted.length === payloads.length) {
+      for (const { selected, sourceScopes } of sources) {
+        if (sourceScopes.some(scope => results.some(result => result.league === league && result.ok
+          && !result.skipped && result.boardDate === scope.boardDate
+          && scope.periodsCovered.every(period => result.periodsCovered.includes(period)))))
+          confirmedSoccerPages.add(selected.candidate);
+      }
+    }
     if (soccer && accepted.length && failures.length === withheld.length && confirmedSoccerScopes.length) {
       const cleared = [...new Set(confirmedSoccerScopes)];
       try { await chrome.storage.session?.remove?.(cleared); } catch {}
       try { await chrome.storage.local.remove(cleared); } catch {}
     }
 
+  }
+  // Decide after both leagues and every dated upload have finished. A
+  // requested navigation never marks the old source as current or saved.
+  if (chrome.storage.session && stored.autoEnabled !== false) for (const tab of tabs) {
+    const rows = candidates.filter(row => row.tabId === tab.id && ['EPL','UCL'].includes(row.parsed.league));
+    if (!rows.length) continue;
+    const recovery = await renewSoccerPage(tab, scan, rows, statuses, confirmedSoccerPages, !manual, Date.now())
+      .catch(() => 'FAILED');
+    for (const row of rows) {
+      const status = statuses[row.parsed.league];
+      if (manual || status?.diagnosticCode !== 'stale-soccer-source-update') continue;
+      status.sourceRecovery = recovery;
+      if (recovery === 'REQUESTED') status.message = '足球原盤已逾時，已要求重整。收到新盤後才恢復同步。';
+      if (recovery === 'PROTECTED') status.message = '足球原盤已逾時。為避免中斷操作，請在泰8足球頁完成操作後按「修復讀取」。';
+    }
   }
   await chrome.storage.local.set({ readerStatuses: statuses, lastSuccessfulPayloadHashes: hashes, lastSuccessfulSyncAts: times, pairError: '' });
   const successes = LEAGUES.filter(league => statuses[league]?.ok === true && statuses[league]?.state === 'synced').length;
@@ -1538,8 +1637,8 @@ async function nbaRepairSource(tab, scan) {
 // into another scan of the same DOM. Preserve unrelated and mixed tabs.
 async function soccerRepairSource(tab, scan) {
   const document = scan.documents?.get(tab.id);
-  if (!document?.sourceFramesReplied || !scan.candidates.length || tab.active !== true
-    || tab.status !== 'complete' || tab.pendingUrl || tab.discarded) return null;
+  if (!scan.candidates.length || tab.active !== true || tab.status !== 'complete' || tab.pendingUrl || tab.discarded
+    || (!document?.sourceFramesReplied && !standaloneSoccerPage(tab, scan))) return null;
   const { frameId } = scan.candidates[0];
   if (!scan.candidates.every(row => row.tabId === tab.id && row.frameId === frameId)
     || [...scan.candidates, ...scan.sections, ...scan.emptyCaptures, ...scan.soccerLayouts]
