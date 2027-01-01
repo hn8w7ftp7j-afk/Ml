@@ -2,7 +2,7 @@
 // piped into psql in the existing CI PostgreSQL service. Without --sql it tests
 // SQL transport/scoping only, and does not claim a live database check.
 import assert from 'node:assert/strict';
-import {saveNbaLiveHistory,loadNbaLiveHistory,NBA_LIVE_HISTORY_SCHEMA} from '../lib/nba/live-history-store.js';
+import {saveNbaLiveHistory,loadNbaLiveHistory,loadNbaPreviousGames,NBA_LIVE_HISTORY_SCHEMA} from '../lib/nba/live-history-store.js';
 import {createLiveHistoryFixture,resealLiveHistoryFixture} from './fixtures/nba-live-history-fixture.mjs';
 const emit = process.argv.includes('--sql');
 const literal = value => value == null ? 'NULL' : typeof value === 'number' ? String(value) : `'${String(value).replaceAll("'","''")}'`;
@@ -36,6 +36,13 @@ if (emit) {
    IF (SELECT captured_at FROM sports_nba_live_history_v1) <> ${literal(row.capturedAt)}::timestamptz THEN RAISE EXCEPTION 'original NBA acquisition time overwritten'; END IF;
    IF EXISTS (SELECT 1 FROM sports_nba_live_history_v1 WHERE game_date < ${literal(row.date)}::date) THEN RAISE EXCEPTION 'same-date training leak'; END IF;
   END $$;`);
+  await loadNbaPreviousGames({beforeDate:'2025-10-24',seasonYear:2026},{now,sql:async(parts,...values)=>{
+    const query = parts.reduce((out,part,i)=>out+part+(i<values.length?literal(values[i]):''),'');
+    console.log(`DO $$ BEGIN
+      IF (SELECT count(*) FROM (${query}) AS previous_games) <> 1 THEN RAISE EXCEPTION 'previous NBA game missing or duplicated'; END IF;
+    END $$;`);
+    return [];
+  }});
   const conflict = structuredClone(row); conflict.game.home.score++; conflict.homeScore++;
   conflict.game.home.periodScores[3].score++;
   conflict.game.home.statistics.find(stat => stat.name==='freeThrowsMade-freeThrowsAttempted').displayValue='32-36';

@@ -115,6 +115,7 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
         {entry.previousAnalysis && <div className="warningLine">歷史盤｜不列入即時候選</div>}
         <div className="scorePick">{entry.previousAnalysis ? '上次分析｜' : '分析盤口｜'}{totalLabels[entry.marketKey] || entry.market}｜{entry.side === 'home' || entry.side === 'away' ? `${name(entry.game[entry.side])} ${entry.role}` : entry.role}｜{entry.line}</div>
         {entry.previousAnalysis && <div className="scoreMeta">原讀盤 {originalRead(entry.observedAt)}</div>}
+        {entry.favoriteReview && <div className="scoreMeta">{entry.favoriteReview.label}</div>}
         {entry.observationOnly && <strong className="warningLine">觀察中｜不列入候選或提醒</strong>}
         <div className="scoreMeta">W {num(entry.expectedNet)}%｜R {entry.robustExpectedNet == null ? '—' : `${num(entry.robustExpectedNet)}%`}</div>
         {entry.score == null && <div className="scoreMeta">{entry.scoreUnavailableReason}</div>}
@@ -139,6 +140,8 @@ export default function NbaShadowRanking({ rows, date, now, onAnalyze, busy, rea
     <div className="panelHead"><h2>{view === 'order' ? hasOpening ? '候選順序｜通過門檻・W/R 為正' : '候選順序｜7.0 分以上・W/R 為正' : '全部方向'}</h2><span className="state shadow">模型估計</span></div>
     {hasReadOnlyRows && <p className="noticeBox" role="status">賽程待核對的賽事僅供查閱已保存分析，不代表目前盤口；暫不開放新增下注紀錄或重新分析。</p>}
     {view === 'ranking' && (filter === 'all' || filter === 'firstHalfTotal') && <p className="muted">上半場大分觀察中。仍顯示評分，也可手動紀錄實際下注，暫不列入候選順序與高分提醒。</p>}
+    {(filter === 'all' || filter === 'fullRunline') && ranking.entries.some(entry => entry.favoriteReview) &&
+      <p className="muted">全場讓分另核對主客場和休息差。觀察盤保留原分數，不列入候選或提醒，也不改選受讓。</p>}
     {hasOpening && <p className="muted">開季跨季模型：S ≥ 7.2、W &gt; 0、R &gt; 0 才列入候選順序。各市場須通過對應驗證才產生評分。</p>}
     <div className="rankingViewTabs" aria-label="NBA 排名盤口篩選">
       {[['all', '全部方向'], ...NBA_RANK_MARKETS].map(([key, label]) => <button key={key} className={filter === key ? 'active' : ''} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}
