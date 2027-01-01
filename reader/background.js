@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.92';
+const VERSION = '2.1.93';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -368,8 +368,12 @@ function needsNbaSourceRefresh(payload, confirmedDay, now) {
 function needsSoccerSourceRefresh(payload, confirmedDay, now) {
   if (!['EPL', 'UCL'].includes(payload.league)) return false;
   const previous = Date.parse(confirmedDay.saveReceipt?.observedAt || '');
-  return !Number.isFinite(previous) || Date.parse(payload.pageActivityAt) > previous
-    && previous + 180_000 <= now + AUTO_SYNC_PERIOD_MINUTES * 60_000;
+  // A heartbeat just before navigation can suppress the replacement for
+  // 45s. Use the same deadline as planSoccerCheck so an equal-price load
+  // or verified quote redraw can obtain its own receipt immediately.
+  // Never substitute scan time, lastSyncAt or the requested navigation.
+  return !Number.isFinite(previous) || (Date.parse(payload.pageActivityAt) > previous
+    && now >= previous + SOCCER_RELOAD_AFTER_MS);
 }
 function confirmedReaderSaveReceipt(data, payload, payloadHash) {
   const invalid = () => { throw Object.assign(new Error('伺服器未確認盤口永久保存，將自動重試'), { code: 'INVALID_RESPONSE' }); };

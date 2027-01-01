@@ -483,6 +483,42 @@ function renderedBoard(league, ftTime=now, htTime=ftTime) {
       {day:'10-19',period:'HT',at:htTime,kind:htTime===ftTime?'DOCUMENT_LOAD':'SOCCER_QUOTE_RENDER'}]};
 }
 const renewalOptions={...peerOptions,background:true};
+for (const league of ['EPL','UCL']) {
+  // A same-price replacement can appear just after a heartbeat of the
+  // previous document. Its receipt must arrive before the next missed poll.
+  const pages=[renderedBoard(league)];
+  const flow=await execute(pages,renewalOptions);
+  flow.advance(59000);
+  await flow.run('alarm');
+  flow.advance(46000);
+  await flow.wake();
+  assert.deepEqual(flow.reloadCalls,[1]);
+  assert.ok(flow.uploads.every(payload=>payload.pageActivityAt===at));
+  flow.replaced.add(1);
+  const loaded=flow.advance(4000);
+  pages[0]=renderedBoard(league,Date.parse(loaded));
+  await flow.run('tab-loaded');
+  assert.equal(flow.state.readerStatuses[league].dateStatuses[0].saveReceipt.observedAt,loaded,
+    'a genuine same-price document in the renewal window must get a new ACK');
+  assert.equal(flow.alarms[0].scheduledTime,now+214000);
+  const count=flow.uploads.length;
+  flow.advance(10000);
+  await flow.run('alarm');
+  assert.equal(flow.uploads.length,count,'rereading that same DOM does not add an extra post');
+  flow.silent.add(1);
+  flow.advance(60000);
+  await flow.run('alarm');
+  flow.advance(35000);
+  await flow.wake();
+  flow.advance(25000);
+  await flow.run('alarm');
+  flow.silent.clear();
+  flow.advance(60000);
+  await flow.run('alarm');
+  assert.deepEqual(flow.reloadCalls,[1,1],'a verified replacement can safely recover after missed polls');
+  assert.equal(flow.diagnosticReports.at(-1).leagues[league].sourceRecovery,'REQUESTED');
+  assert.equal(flow.uploads.length,count,'recovery alone may not refresh the receipt');
+}
 {
   // Synthetic topology matching the affected scan's aggregate counts. The
   // report has no frame URLs, so only their source classes are reproduced.
