@@ -1,6 +1,7 @@
 import { readFileSync as readNbaRecoverySource } from 'node:fs';
 import { installArchiveWorkerFixture } from './reader-archive-receipt-fixture.mjs';
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { readerSaveReceiptFixture } from './reader-save-receipt-fixture.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -131,6 +132,9 @@ assert.notEqual(canonicalReaderPayload(dates[0]), canonicalReaderPayload({ ...da
 
 // Execute the real service worker upload loop. The sink validates the exact
 // NHL envelope and the old NBA date route independently; no database writes.
+// The source rows only specify MM-DD. Use the capture's season for both
+// the worker and the server so the fixture cannot roll over on New Year's Day.
+mock.timers.enable({ apis: ['Date'], now: now.getTime() });
 const liveNow = new Date();
 const liveCapture = structuredClone(capture); liveCapture.observedAt = liveNow.toISOString(); liveCapture.diagnostics.lastMutationAt = liveNow.toISOString();
 const nbaCapture = { league: 'NBA', nbaSourceUpdatedAt: liveNow.toISOString(), nbaSourceUpdateKind: 'DOCUMENT_LOAD', sourceHost: 'www1.tai888.in', pageUrl: 'https://www1.tai888.in/newapp/#/BS', observedAt: liveNow.toISOString(), tables: [{ headers: names.slice(0, 4), rows: [{ cells: [{ pair: ['10-13', '07:00'] }, { pair: ['BOS-塞爾提克', 'TOR-暴龍[主]'] }, { pair: ['1+50 0.950', '0.950'] }, { pair: ['225.5 大 0.950', '小 0.950'] }] }] }], diagnostics: { expectedGameCount: 1, gameCount: 1, lastMutationAt: liveNow.toISOString() } };
@@ -166,4 +170,5 @@ assert.equal(state.readerStatuses.NHL.executable, false);
 assert.equal(state.readerStatuses.NHL.captureOnly, true);
 assert.deepEqual([...state.readerStatuses.NHL.boardDates], ['2026-10-13', '2026-10-14']);
 assert.equal(Object.hasOwn(state.lastSuccessfulPayloadHashes, 'NHL:2026-10-13'), true);
+mock.timers.reset();
 console.log('NHL Reader synthetic raw DOM → isolated authority → multi-date signed upload → server reparse/evidence persistence boundaries PASS; live Tai888 DOM/quotes/rules NOT VERIFIED');
