@@ -291,6 +291,12 @@ try {
   };
   corruptSql.transaction = sql.transaction;
   await assert.rejects(() => save(bodies.NBA, { sql: corruptSql }), 'a write acknowledgement without matching full-content readback is rejected');
+  const scannedLater = wrap({ ...football('EPL'), readerVersion: '2.1.88', soccerSourceUpdateKind: 'SOCCER_QUOTE_RENDER',
+    pageActivityAt: '2026-10-24T21:58:11.000Z' });
+  const delayedReceipt = await save(scannedLater, {headerVersion:'2.1.88'});
+  assert.equal(delayedReceipt.observedAt,observedAt);
+  assert.equal(delayedReceipt.pageActivityAt,scannedLater.payload.pageActivityAt);
+  assert.equal(delayedReceipt.currentBoardUpdated,false);
   for (const query of statements) assert.doesNotMatch(query, /\b(?:tai888_market_line_history_v1|tai888_market_capture_receipts_v1|sports_soccer_reader_observations_v2|sports_soccer_source_heads_v2|sports_soccer_analysis_heads_v2|sports_soccer_reader_period_heads_v2)\b/i,
     'historical-only persistence never reads or advances current analysis/source state');
   console.log('PASS seven-league delayed Reader archive: original source identity/time/hash, sports allowlists, soccer period scope/reparse, partial/locked markets, real PostgreSQL idempotence/immutable/readback, safe inventory and unchanged live freshness guards; Production NOT VERIFIED');

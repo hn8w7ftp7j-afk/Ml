@@ -1,5 +1,6 @@
 'use client';
 import { createContext,useContext,useEffect,useRef,useState } from 'react';
+import { soccerReaderPricesMatch } from '../../lib/soccer/reader-price-check.js';
 import { SoccerMarketDirections, SoccerHalfTimeResearch, SoccerProvisionalMarketResearch } from './market-panel.js';
 import { SoccerDeferredDetails } from './deferred-details.js';
 import { SoccerManualSimulation } from './manual-simulation-panel.js';
@@ -640,6 +641,13 @@ export function SoccerAnalysisProvider({games,children,openMode=false,openRevisi
   },[busyLeague,date,busy]);
   const scopes=new Map(games.map(game=>[game.id,scopeKey(game)]));
   const displayStates=Object.fromEntries(Object.entries(states).filter(([id,state])=>!scopes.has(id)||!savedScope(state)||savedScope(state)===scopes.get(id)));
+  // The cross-date Reader board can arrive before the analysis status poll.
+  // Veto only this render. Keep the original run, timestamps and ledger intact.
+  for(const game of games){
+    const state=displayStates[game.id];
+    if(state?.data&&Object.hasOwn(game,'readerPrices')&&!soccerReaderPricesMatch(game,state.data,Date.now()))
+      displayStates[game.id]={...state,currentResearch:null,readerChanged:true};
+  }
   const workspaceStates=Object.fromEntries(Object.entries(displayStates).map(([id,state])=>[id,state.data?{...state,data:{...state.data,publishedCurrent:soccerResearchIsCurrent(state)}}:state]));
   const counts=soccerAnalysisCounts(games,workspaceStates);
   return <Context.Provider value={{states:displayStates,run,externalBusy}}>{!reminderOnly&&<><div className="soccerAnalysisToolbar">{!openMode&&<button type="button" className="primary soccerLeagueAnalyzeButton" disabled={busy||externalBusy||!available} onClick={runAll}>{busy?`${batchLeagueName}分析中…`:`一鍵分析${batchLeagueName}（${targets.length} 場）`}</button>}<button type="button" className="secondary" onClick={()=>refreshSaved.current?.()}>載入已保存分析</button>{!openMode&&<span>{available?`僅分析本頁${batchLeagueName}未開賽賽事，不包含其他聯盟。`:'目前沒有可分析的未開賽賽事。'}</span>}<span>依現有資料預測・缺項已標示</span><a href="/soccer/specification">分析規格 2.2</a></div>{background?.message&&<p className="soccerAvailability" role="status">{background.message}</p>}{background?.error&&<p className="soccerAnalysisWarning" role="alert">{background.error}；可按「載入已保存分析」重試。</p>}<div className="soccerAnalysisSummary" role="status" aria-live="polite"><strong>{readIncomplete?`已載回 ${readProgress.loaded}/${readProgress.total} 場`:`評分達標 ${counts.candidates} 場`}</strong>{readIncomplete&&counts.candidates>0&&<span>已載回資料有 {counts.candidates} 場評分達標</span>}<span>本頁範圍 {counts.total} 場</span>{counts.restoring>0&&<span>讀取已保存分析 {counts.restoring}</span>}{counts.recoveryFailed>0&&<span>已保存分析讀取失敗 {counts.recoveryFailed}</span>}<span>待分析／重核 {counts.waiting}</span><span>處理中 {counts.processing}</span><span>比分研究完成 {counts.completed}</span>{counts.historical>0&&<span>已開賽／歷史 {counts.historical}</span>}<span>資料不足 {counts.insufficient}</span><span>失敗 {counts.failed}</span><span>研究中 {counts.research}</span></div></>}<SoccerWorkspace reminderReady={reminderReady} coverageComplete={coverageComplete} reminderOnly={reminderOnly} games={games} states={workspaceStates} readProgress={readProgress} onRetryReads={retryReads} run={run} league={league} date={date} analysisReady={!batchPending&&!batch&&background?.status!=='running'} onHighScoreStatusChange={onHighScoreStatusChange} externalBusy={externalBusy}>{children}</SoccerWorkspace></Context.Provider>;
@@ -734,6 +742,7 @@ export default function SoccerAnalysisPanel({game}){
   return <section className="soccerAnalysis" aria-label={`${game.home.name}對${game.away.name}資料核對`}><button type="button" className="secondary" disabled={busy||Boolean(context.externalBusy)} onClick={()=>context.run(game)}>{state?.status==='queued'?'等待核對…':busy?'核對中…':prestart?data?'重新核對賽前資料':'核對賽前資料':'檢視賽後資料'}</button>
     <div className="soccerAnalysisStatuses" data-analysis-status={presentation.analysisStatus}><span>分析：<strong>{presentation.analysisLabel}</strong></span><span>篩選：<strong>{presentation.selectionLabel}</strong></span>{qaFlag&&<span>{qaLabels[qaFlag]||'檢核狀態待確認'}</span>}</div>
     {state?.error&&<p className="soccerAnalysisWarning" role="alert">{state.error}{data?'；上次資料僅供歷史查閱，不代表本次完成。':''}</p>}
+    {state?.readerChanged&&<p className="soccerAnalysisWarning" role="status">原盤已變動或逾期，舊評分已移出排名。請查看上方原盤並等候更新。</p>}
     {state?.recoveryError&&<p className="soccerAnalysisWarning" role="alert">已保存分析載入失敗：{state.recoveryError}；可按「載入已保存分析」重試。</p>}
     {data&&<div className={`soccerAnalysisResult${historical?' soccerHistoricalResult':''}`}><p className="soccerAvailability">{historical?'上次資料・僅供歷史查閱':presentation.analysisStatus==='INSUFFICIENT_DATA'?'本次資料不足・尚無研究分布':data.status==='POSTSTART_AUDIT'?'賽後資料核對':data.predictionContext?.mode==='PREDICTION'?'預測分析・依現有資料':'比分研究・不列入正式排名'}｜{clock(data.observedAt)}{stale?'｜資料待更新':''}{data.persisted?'｜版本已保存':'｜本次未保存'}</p>
       {data.analysisStatus==='COMPLETED'&&!presentation.current&&presentation.analysisStatus!=='HISTORICAL'&&<p className="soccerAnalysisWarning">目前有效狀態待重新核對；此版本僅供歷史查閱。</p>}

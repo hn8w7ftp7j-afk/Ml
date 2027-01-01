@@ -45,7 +45,7 @@ function assertFootball(capture) {
   assert.equal(parsed.executable, false);
   assert.equal(JSON.stringify(parsed.sourceCapture).includes('角球數'), false);
   assert.equal(JSON.stringify(parsed.sourceCapture).includes('罰牌數'), false);
-  const wire = { ...parsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() };
+  const wire = { ...parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() };
   const checked = validateSoccerCapture(wire, { now, headerVersion: manifest.version });
   assert.equal(checked.ok, true, JSON.stringify(checked));
   const official = {
@@ -65,6 +65,52 @@ function assertFootball(capture) {
 const captures = ['EPL', 'UCL'].map(league => {
   const capture = captureDesktop(league); assertFootball(capture); return capture;
 });
+for (const league of ['EPL', 'UCL']) {
+  captureDesktop(league, { secondGame: true, exercise({ document, context, observer, scan }) {
+    let clock = now;
+    context.Date = class extends Date {
+      static now() { return clock; }
+      constructor(...args) { super(...(args.length ? args : [clock])); }
+    };
+    const choose = capture => selectAuthoritativeSoccerBoards([{ tabId: 1, frameId: 0, capture,
+      parsed: parseTai888Capture(capture, new Date(clock)) }], { league, now: clock });
+    const paint = (...addedNodes) => observer([{ type: 'childList', target: document.body, addedNodes }]);
+    const initial = scan(), origin = new Date(now).toISOString();
+    assert.equal(initial.soccerSourceUpdateKind, 'DOCUMENT_LOAD');
+    assert.equal(initial.soccerSourceUpdatedAt, origin);
+    clock += 180000;
+    document.visibilityState = 'hidden';
+    context.performance.getEntriesByType = () => [{ name: 'https://tai888.in/clock', initiatorType: 'fetch', responseEnd: clock-now }];
+    const rows = document.querySelectorAll('tr').filter(row => row.top >= 155);
+    paint(rows[0].children[2], rows[0].children[8], rows[3]); // moneyline, odd/even, corner
+    const frozen = scan();
+    assert.notEqual(frozen.observedAt, origin);
+    assert.equal(frozen.soccerSourceUpdatedAt, origin);
+    assert.equal(choose(frozen).ok, false, 'clock, network and unrelated cells cannot renew a frozen board');
+    clock += 10;
+    paint(rows[0]);
+    assert.equal(choose(scan()).ok, false, 'an updated match cannot renew its neighbours or alternate lines');
+    clock += 10;
+    paint(...rows.slice(1, 3).map(row => row.children[10]));
+    const onlyHalf = choose(scan());
+    assert.equal(onlyHalf.ok, true);
+    assert.deepEqual(onlyHalf.selections[0].periodsCovered, ['HT']);
+    assert.deepEqual(onlyHalf.expiredScopes, [{ boardDate: '2026-10-20', period: 'UNKNOWN' }]);
+    assert.equal(onlyHalf.selections[0].sourceScopes[0].pageActivityAt, new Date(clock-10).toISOString());
+    clock += 10;
+    paint(...rows.slice(1, 3).map(row => row.children[4]));
+    assert.deepEqual(choose(scan()).selections[0].periodsCovered, ['HT'], 'stale totals still veto their dated period');
+    paint(...rows.slice(1, 3).map(row => row.children[6]));
+    clock += 10;
+    const renewed = scan();
+    assert.equal(renewed.soccerSourceUpdateKind, 'SOCCER_QUOTE_RENDER');
+    assert.deepEqual(renewed.tables, initial.tables, 'an actual same-price repaint is allowed');
+    assert.equal(renewed.soccerSourceUpdatedAt, new Date(now + 180010).toISOString());
+    assert.deepEqual(choose(renewed).selections[0].periodsCovered, ['HT', 'UNKNOWN']);
+    clock += 180000;
+    assert.equal(choose(scan()).ok, false, 'repeated background scans never extend the quote clock');
+  } });
+}
 assertFootball(captureDesktop('EPL', { homeFirst: false }));
 assertFootball(captureDesktop('EPL', { separatedRows: true }));
 for (const [layout, textOnlyHeading] of [['split-tables', 'DIV'], ['nested-tables', 'SPAN'], ['div-grid', 'H3']]) {
@@ -89,7 +135,7 @@ for (const layout of ['table', 'split-tables', 'nested-tables', 'div-grid']) for
   const healthy = parseTai888Capture(captureDesktop('UCL', { layout, headingCount: 36 }), new Date(now));
   for (const market of parsed.games[0].markets) assert.ok(healthy.games[0].markets.some(value => JSON.stringify(value) === JSON.stringify(market)), 'all retained contracts and prices remain exact');
   assert.equal(selectAuthoritativeSoccerBoards([{ capture, parsed, tabId: 1, frameId: 0 }], { now, league: 'UCL' }).ok, true);
-  assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
+  assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
   assert.ok(JSON.stringify(capture.diagnostics.samples[0]).includes('UNKNOWN'), 'diagnostics prioritise the actual rejected alternative rather than the first healthy rows');
 }
 // IMG_3535: the (36) heading counts displayed rows, including card props.
@@ -162,7 +208,7 @@ for (const [lockMarket, lockCount, cellIndex] of [['runline', 2, 2], ['total', 2
   assert.equal(parsed.games.length, 1); assert.equal(parsed.games[0].marketStatus, 'locked');
   assert.deepEqual(parsed.games[0].markets, []);
   assert.deepEqual(parsed.games[0].periodStates, { UNKNOWN: 'locked', HT: 'locked' });
-  assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
+  assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
   assert.equal(selectAuthoritativeSoccerBoards([{ tabId: 1, frameId: 0, active: true, capture, parsed }], { now, league: 'EPL' }).ok, true);
 }
 {
@@ -277,7 +323,7 @@ await import('../reader/soccer-table-normalizer.js');
   function candidate(tables) {
     const result = globalThis.Tai888SoccerTableNormalizer.normalizeCreditTables(tables, 'EPL');
     const capture = { league: 'EPL', sourceHost: 'www.tai888.in', pageUrl: 'https://www.tai888.in/newapp/index.html',
-      observedAt, tables: result?.tables || [], diagnostics: result?.diagnostics || {},
+      observedAt, soccerSourceUpdatedAt: observedAt, soccerSourceUpdateKind: 'DOCUMENT_LOAD', tables: result?.tables || [], diagnostics: result?.diagnostics || {},
       pageLeagueLabel: result?.diagnostics?.pageLeagueLabel || '' };
     return { tabId: 1, frameId: 0, capture, parsed: parseTai888Capture(capture, new Date(clock)) };
   }
@@ -314,7 +360,7 @@ await import('../reader/soccer-table-normalizer.js');
   assert.ok(game.markets.every(value => value.periodEvidence.status === (value.period === 'HT' ? 'EXPLICIT' : 'UNKNOWN')));
   const authority = selectAuthoritativeSoccerBoards([board], { league: 'EPL', now: clock });
   assert.equal(authority.ok, true, JSON.stringify(authority.assessed));
-  const wire = { ...board.parsed, readerVersion: manifest.version, pageActivityAt: observedAt };
+  const wire = { ...board.parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: observedAt };
   const checked = validateSoccerCapture(wire, { headerVersion: manifest.version, now: clock });
   assert.equal(checked.ok, true, JSON.stringify(checked.errors));
   assert.deepEqual(checked.payload.games, board.parsed.games);
@@ -336,7 +382,7 @@ await import('../reader/soccer-table-normalizer.js');
   assert.deepEqual(compactBoard.capture.diagnostics.tableIssues, []);
   const choose = rows => selectAuthoritativeSoccerBoards([candidate([table(rows)])], {league:'EPL',now:clock}).ok;
   assert.equal(choose([short, ...compact]),true);
-  assert.equal(validateSoccerCapture({...compactBoard.parsed,readerVersion:manifest.version,pageActivityAt:observedAt},
+  assert.equal(validateSoccerCapture({...compactBoard.parsed,readerVersion:manifest.version,soccerSourceUpdateKind:'DOCUMENT_LOAD',pageActivityAt:observedAt},
     {headerVersion:manifest.version,now:clock}).ok,true);
   assert.equal(choose(compact),false,'a four-column price cannot establish its own period');
   assert.equal(choose([primary, ...compact]),false,'two-period layout cannot certify a short alternative');

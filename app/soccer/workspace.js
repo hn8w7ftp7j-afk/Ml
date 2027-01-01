@@ -10,7 +10,15 @@ import { SoccerForwardValidationPanel } from './forward-validation-panel.js';
 import { SoccerModelFamilyPanel } from './model-family-panel.js';
 import { soccerHighScoreCandidates } from '../../lib/soccer/league-bet-status.js';
 const num=v=>Number.isFinite(v)?v.toFixed(2):'—';
-const time=v=>Number.isFinite(Date.parse(v))?new Date(v).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'—';
+const taipeiClock=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const time=v=>Number.isFinite(Date.parse(v))?taipeiClock.format(new Date(v)):'—';
+function QuoteTime({observedAt,now}){
+  const seconds=Math.floor((now-Date.parse(observedAt))/1000);
+  if(!Number.isFinite(seconds)||seconds<0)return <p>原盤時間待核對</p>;
+  const age=seconds<60?`${seconds} 秒前`:seconds<3600?`${Math.floor(seconds/60)} 分 ${seconds%60} 秒前`
+    :seconds<86400?`${Math.floor(seconds/3600)} 小時 ${Math.floor(seconds/60)%60} 分前`:`${Math.floor(seconds/86400)} 天前`;
+  return <p>原盤時間 <time dateTime={observedAt}>{time(observedAt)}</time>（台灣）｜{age}</p>;
+}
 function matchTeam(game,side){
   return soccerTeamLabel(game[side],game.readerTeamNames?.[side]);
 }
@@ -36,15 +44,14 @@ export function SoccerValidationPanel({league}){
     <SoccerModelFamilyPanel league={league}/>
     <p>模型驗證持續收集。預測 S 使用現有資料與模型情境；正式模型驗收狀態另行保留。球員、原盤與分析版本的依據可在各場分析結果內查閱。</p><a href="/soccer/specification">完整分析規格 2.2</a></section>;
 }
-export function SoccerRanking({games,states,run,now,externalBusy=false,onShowResults,readProgress,onRetryReads}){
+export function SoccerRanking({games,states,run,now=Date.now(),externalBusy=false,onShowResults,readProgress,onRetryReads}){
   const [view,setView]=useState('ranking'),[filter,setFilter]=useState('all');
   const ledger=useSoccerRecordLedger();
   if(ledger?.status!=='ready')return <section className="panel soccerRanking" aria-label="足球分析排名"><h2>足球分析排名</h2><p role="status">{ledger?.status==='failed'?'下注紀錄讀取失敗，排名待核對。':'正在核對已下注方向…'}</p></section>;
   const ranking=buildSoccerRanking(games,states,{now,market:filter,includePrevious:true,records:ledger.directionRecords??ledger.records,pending:ledger.pending}),entries=view==='order'?ranking.order:ranking.entries;
   const watch=view==='order'?ranking.watchOrder:ranking.watchEntries;
   const previous=view==='order'?ranking.previousOrder:ranking.previousEntries;
-  const previousRanks=new Map(previous.filter(entry=>!entry.watchOnly).map((entry,index)=>[entry,index+1]));
-  const previousWatch=previous.length-previousRanks.size;
+  const previousWatch=previous.filter(entry=>entry.watchOnly).length;
   const incomplete=readProgress&&readProgress.loaded<readProgress.total;
   const loading=incomplete&&readProgress.loaded+readProgress.failed<readProgress.total;
   const gameById=new Map(games.map(game=>[game.id,game]));
@@ -75,14 +82,18 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
       data-soccer-rank-key={watching?undefined:e.stableKey} data-soccer-watch-key={watching?e.stableKey:undefined}>
     {!watching&&<b aria-label={`方向第 ${i+1} 名`}>{i+1}</b>}
     <div className="soccerRankScore">{e.score==null?'—':e.score.toFixed(1)}<small>{e.prediction?'預測 S':'S 分數'}</small></div>
-    <div className="soccerRankBody">{showMatch&&<h3>{matchTitle(e.game)}</h3>}<p className="soccerRankSelection">{watching?'上半觀察｜':'下注方向：'}{rankingPickLabel(e.game,e.quote)}</p><p className="soccerRankPick">{e.market}｜{e.quote.label||e.quote.line}｜水位 {e.quote.water}</p><p>W {num(e.W==null?null:e.W*100)}%｜{e.prediction?'模型情境 R':'R'} {num(e.R==null?null:e.R*100)}%</p>{showMatch&&<time dateTime={e.game.startTime}>{time(e.game.startTime)}（台灣）</time>}
+    <div className="soccerRankBody">{showMatch&&<h3>{matchTitle(e.game)}</h3>}<p className="soccerRankSelection">{watching?'上半觀察｜':'下注方向：'}{rankingPickLabel(e.game,e.quote)}</p>
+      <p className="soccerRankPick">{e.market}｜{e.quote.label||e.quote.line}｜水位 {e.quote.water}</p>
+      <QuoteTime observedAt={e.quote.provenance?.observedAt} now={now}/>
+      <p>W {num(e.W==null?null:e.W*100)}%｜{e.prediction?'模型情境 R':'R'} {num(e.R==null?null:e.R*100)}%</p>
+      {showMatch&&<time dateTime={e.game.startTime}>開賽時間 {time(e.game.startTime)}（台灣）</time>}
       <details className="soccerDetails soccerRankDetails"><summary>評分明細</summary>
         {e.quote.waterReview?.passed===true&&<p>
           {e.quote.waterReview.delta>0
             ? `水位減 ${num(e.quote.waterReview.delta)} 至 ${e.quote.waterReview.trialWater}，${e.quote.waterReview.secondaryTrial?'兩個模型均通過':'通過'}複核。`
             : '原水位通過兩個模型複核。'}排名顯示原盤分數。
         </p>}
-        <p>{e.prediction?'依現有資料預測・完整模型誤差未驗證':'已通過目前盤口資格核對'}。</p><p>原盤時間：{time(e.quote.provenance?.observedAt)}（台灣）</p></details>
+        <p>{e.prediction?'依現有資料預測・完整模型誤差未驗證':'已通過目前盤口資格核對'}。</p></details>
     </div><div className="soccerRankActions"><SoccerRecordButton game={e.game} result={e.result} quote={e.quote}/><button className="mini secondary" disabled={externalBusy||['queued','loading'].includes(states[e.game.id]?.status)} onClick={()=>run(e.game)}>重新分析</button></div>
     </article>;
   };
@@ -91,8 +102,10 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
     const {game,record,saving,score}=row;
     return <article className="soccerRankRow" key={record.id||game.id+':'+record.key} data-soccer-receipt={saving?'pending':record.id}>
       <div/><div className="soccerRankScore">{Number.isFinite(score)?score.toFixed(1):'—'}<small>{saving?'送出時 S':'原注 S'}</small></div>
-      <div className="soccerRankBody">{view!=='order'&&<><h3>{matchTitle(game)}</h3><time dateTime={game.startTime}>{time(game.startTime)}（台灣）</time></>}
+      <div className="soccerRankBody">{view!=='order'&&<><h3>{matchTitle(game)}</h3><time dateTime={game.startTime}>開賽時間 {time(game.startTime)}（台灣）</time></>}
         <p className="soccerRankSelection">{SOCCER_RANK_MARKETS.find(([key])=>key===row.marketKey)?.[1]}｜{rankingPickLabel(game,record)}</p>
+        {!saving&&<><p><strong>已鎖定下注時的盤口與水位</strong></p>
+          <QuoteTime observedAt={record.sourceQuote?.provenance?.observedAt??record.provenance?.observedAt??record.observedAt} now={now}/></>}
         {saving?<p role="status">正在確認下注｜原盤 {record.line}｜水位 {record.water}</p>:<SoccerSavedDirection ledger={ledger} record={record}/>}
       </div>
     </article>;
@@ -101,10 +114,10 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
     <h2>{view==='order'?'時間順序排名':'全部排名'}</h2><div className="rankingViewTabs" aria-label="足球排名盤口篩選">{SOCCER_RANK_MARKETS.map(([key,label])=><button key={key} className={filter===key?'active':''} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label}</button>)}</div>
     {incomplete&&<div role="status"><p>{loading?'正在讀取已保存分析，':''}已載回 {readProgress.loaded}/{readProgress.total} 場{readProgress.failed>0&&`，${readProgress.failed} 場讀取失敗`}。</p>
       {readProgress.failed>0&&onRetryReads&&<button type="button" className="secondary" onClick={onRetryReads}>重試讀取</button>}</div>}
-    {(!incomplete||entries.length>0||watch.length>0||previous.length>0)&&<p>{ranking.currentGames} 場分析有效｜{incomplete?'已載回範圍':'目前'} {entries.length} 個候選方向{watch.length>0&&`｜上半觀察 ${watch.length} 筆`}{savedCount>0&&`｜已下注 ${savedCount} 筆`}{previousRanks.size>0&&`｜上次達標 ${previousRanks.size} 個方向`}{previousWatch>0&&`｜上次觀察 ${previousWatch} 筆`}</p>}
+    {(!incomplete||entries.length>0||watch.length>0||previous.length>0)&&<p>{ranking.currentGames} 場分析有效｜{incomplete?'已載回範圍':'目前'} {entries.length} 個候選方向{watch.length>0&&`｜上半觀察 ${watch.length} 筆`}{savedCount>0&&`｜已下注 ${savedCount} 筆`}</p>}
     {view==='order'?[...groups.values()].map((gameRows,index)=>{
       const game=gameRows[0].game;
-      return <section className="soccerOrderGame" key={game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{matchTitle(game)}</strong></div><time dateTime={game.startTime}>{time(game.startTime)}（台灣）</time></header>{gameRows.map(renderRow)}</section>;
+      return <section className="soccerOrderGame" key={game.id} aria-label={`第 ${index+1} 場`}><header className="soccerOrderGameHead"><div><span>第 {index+1} 場</span><strong>{matchTitle(game)}</strong></div><time dateTime={game.startTime}>開賽時間 {time(game.startTime)}（台灣）</time></header>{gameRows.map(renderRow)}</section>;
     }):rows.map(renderRow)}
     {watch.length>0&&<section className="soccerWatchList" aria-label="上半觀察">
       <h3>上半觀察</h3>
@@ -113,21 +126,21 @@ export function SoccerRanking({games,states,run,now,externalBusy=false,onShowRes
     </section>}
     {readProgress?.total===0&&<p>目前範圍沒有未開賽場次。</p>}
     {!incomplete&&readProgress?.total!==0&&!entries.length&&!watch.length&&!previous.length&&<div className="emptySmall"><p>目前沒有通過 S／W／R、盤口核對及適用複核的未下注方向。研究原盤仍可在「分析結果」查閱。</p>{onShowResults&&<button className="secondary" onClick={onShowResults}>查看全部分析分數</button>}</div>}
-    {previous.length>0&&<section aria-label="上次分析｜盤口待更新">
-      <h3>上次分析｜盤口待更新</h3>
-      <p>這是上次達標時的盤口。已自行下注且盤口、水位相符，可按「紀錄實際下注」。</p>
-      {previous.map(entry=><article key={entry.stableKey} className={entry.watchOnly?'soccerRankRow soccerWatchRow':'soccerRankRow'} data-soccer-history-key={entry.stableKey}>
-        {!entry.watchOnly&&<b>{previousRanks.get(entry)}</b>}<div className="soccerRankScore">{entry.score.toFixed(1)}<small>當時預測 S</small></div>
+    {previous.length>0&&<details className="soccerDetails soccerHistoricalResult" key={`${ledger.league}:${view}:${filter}`}>
+      <summary>歷史盤（非現盤）｜上次達標 {previous.length-previousWatch} 個方向{previousWatch>0&&`｜上次觀察 ${previousWatch} 筆`}</summary>
+      <p>歷史盤不列入目前排名。已自行下注且盤口、水位相符，可按「紀錄實際下注」。</p>
+      {previous.map(entry=><article key={entry.stableKey} className="soccerRankRow soccerHistoryRow" data-soccer-history-key={entry.stableKey}>
+        <div aria-hidden="true"/><div className="soccerRankScore">{entry.score.toFixed(1)}<small>當時預測 S</small></div>
         <div className="soccerRankBody"><h3>{matchTitle(entry.game)}</h3>
           {entry.watchOnly&&<p className="soccerRankSelection">上半觀察｜同隊全場優先</p>}
-          <p>{entry.market}｜{rankingPickLabel(entry.game,entry.quote)}｜{entry.quote.label||entry.quote.line}｜水位 {entry.quote.water}</p>
+          <p><strong>歷史盤</strong>｜{entry.market}｜{rankingPickLabel(entry.game,entry.quote)}｜{entry.quote.label||entry.quote.line}｜水位 {entry.quote.water}</p>
+          <QuoteTime observedAt={entry.observedAt} now={now}/>
           <p>W {num(entry.W*100)}%｜模型情境 R {num(entry.R*100)}%</p>
-          <p>原盤時間 <time dateTime={entry.observedAt}>{time(entry.observedAt)}</time>（台灣）</p>
           <p>開賽時間 <time dateTime={entry.game.startTime}>{time(entry.game.startTime)}</time>（台灣）</p>
         </div>
         <div className="soccerRankActions"><SoccerRecordButton game={entry.game} quote={entry.quote} historicalRevision={entry.recordRevision}/></div>
       </article>)}
-    </section>}
+    </details>}
     <p className="soccerAvailability">同場同隊讓球，兩盤都達標時全場優先，上半列入觀察。每場每個市場最多列一筆。先選未下注且達標的最高 W 原盤，水位複核未過就略過，不補下一筆。完整模型誤差未驗證。</p>
     {ranking.outdatedGames>0&&<p>{ranking.outdatedGames} 場賽前資料已過期或待核對，請重新核對。</p>}{!incomplete&&ranking.pendingGames>0&&<p>{ranking.pendingGames} 場尚無已核對的目前評分。</p>}
     <details className="soccerDetails"><summary>排序與評分說明</summary>

@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.87';
+  const READER_VERSION = '2.1.88';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -77,7 +77,7 @@
   }
   function publishSeenRecords(records, reason = seenCaptureReason) {
     try {
-      const observed = globalThis.Tai888SeenEvidence?.collect(records, seenMetadata(reason)) || [];
+      const observed = globalThis.Tai888SeenEvidence?.collect(records, seenMetadata(reason), carrySoccerPaint) || [];
       for (const evidence of observed) publishSeenCapture(evidence, 'ROWS');
       return observed;
     } catch (error) { notifyBackground({ type: 'SEEN_CAPTURE_FAILURE', code: error?.code === 'SEEN_SOURCE_INVALID' ? 'SEEN_SOURCE_INVALID' : 'SEEN_CAPTURE_FAILED', pendingCount: pendingSeenCaptures.size }); }
@@ -101,6 +101,49 @@
   // Use browser time for the original navigation, never the time this script
   // was injected (e.g. recovery of a long-open suspended tab).
   const loadedAt = Math.floor(Number(globalThis.performance?.timeOrigin) || 0);
+  // Carry only the event time of a rendered quote through the in-memory
+  // normalization path. Do not put DOM identities or metadata on raw cells.
+  const soccerPaints = new WeakMap();
+  function carrySoccerPaint(value, inputs) {
+    let newest = 0;
+    for (const item of inputs) newest = Math.max(newest, soccerPaints.get(item) || 0);
+    if (newest) soccerPaints.set(value, newest);
+    return value;
+  }
+  function soccerSourceEvidence(normalized) {
+    // A label, clock, moneyline, neighbouring league or unrelated network
+    // request proves nothing about this source's goal-market prices. A new
+    // paint of the same values does count, even in a background tab.
+    const scopes = new Map();
+    const navigation = loadedAt > 0 && loadedAt <= Date.now() ? loadedAt : 0;
+    for (const table of normalized.tables) for (const row of table.rows) {
+      const day = row.cells[0].pair[0].split(/[/-]/).map(value => value.padStart(2, '0')).join('-');
+      for (const index of [2, 3, 4]) {
+        const cell = row.cells[index];
+        if (!cell?.pair?.some(Boolean)) continue;
+        const proof = globalThis.Tai888LeagueRegistry.soccerPeriodEvidence({ sectionTitle: table.sectionTitle,
+          headers: table.headers, marketHeader: table.headers?.[index], truncated: table.periodEvidenceTruncated });
+        if (proof.status === 'EXCLUDED') continue;
+        const key = day + '|' + proof.period;
+        const scope = scopes.get(key) || { day, period: proof.period, oldest: Infinity, closedAt: 0 };
+        scopes.set(key, scope);
+        if (index === 4) continue;
+        const event = Math.max(navigation, soccerPaints.get(cell) || 0);
+        if (cell.pair.some(value => /\d/.test(value))) scope.oldest = Math.min(scope.oldest, event);
+        else scope.closedAt = Math.max(scope.closedAt, event);
+      }
+    }
+    // The storage unit is one date+period. Every open quote in that unit
+    // must have its own evidence, including alternatives and other fixtures.
+    const kind = at => !at ? null : at === navigation ? 'DOCUMENT_LOAD' : 'SOCCER_QUOTE_RENDER';
+    const soccerScopeTimes = [...scopes.values()].map(({day, period, oldest, closedAt}) => {
+      const at = Number.isFinite(oldest) ? oldest : closedAt || navigation;
+      return { day, period, at, kind: kind(at) };
+    });
+    const at = soccerScopeTimes.length ? Math.min(...soccerScopeTimes.map(scope => scope.at)) : 0;
+    return { soccerScopeTimes, soccerSourceUpdatedAt: at ? new Date(at).toISOString() : null,
+      soccerSourceUpdateKind: kind(at) };
+  }
   const nbaPaintedChanges = new WeakMap();
   const nbaPendingQuotes = new Map();
   let nbaSourceAt = loadedAt > 0 && loadedAt <= Date.now() ? loadedAt : 0;
@@ -226,8 +269,15 @@
       const rectangles = [...range.getClientRects()].filter(rectangle => rectangle.width > 0 && rectangle.height > 0);
       if (checkRect && rectangles.some(rectangle => !checkRect(rectangle, node.parentElement, node))) return [];
       if (!rectangles.length) continue;
+      let painted = 0;
+      if (/\d|^[-－—]$/.test(value)) {
+        for (let current = node; current; current = current.parentElement)
+          painted = Math.max(painted, soccerPaints.get(current) || 0);
+      }
       for (const rectangle of rectangles.slice(0, 4)) {
-        fragments.push({ text: value, top: rectangle.top, left: rectangle.left });
+        const fragment = { text: value, top: rectangle.top, left: rectangle.left };
+        if (painted) soccerPaints.set(fragment, painted);
+        fragments.push(fragment);
       }
     }
 
@@ -249,11 +299,11 @@
     }
     return rows
       .sort((left, right) => left.top - right.top)
-      .map(row => ({
+      .map(row => carrySoccerPaint({
         top: row.top,
         left: Math.min(...row.parts.map(part => part.left)),
         text: clean(row.parts.sort((left, right) => left.left - right.left).map(part => part.text).join(' ')),
-      }))
+      }, row.parts))
       .filter(row => row.text)
       .slice(0, 24);
   }
@@ -765,7 +815,7 @@
         const excluded = markets?.blank?.has(cell) || /^(FORM|INPUT|TEXTAREA|SELECT)$/i.test(cell.tagName)
           || Boolean(cell.querySelector?.('form,input,textarea,select,[contenteditable="true"]'));
         const fragments = excluded ? [] : textRows(cell, { fragmentsOnly: true, limit: Number.POSITIVE_INFINITY, preserveText: true });
-        return { pair: fragments.map(fragment => fragment.text), left: cellBox.left, right: cellBox.right };
+        return carrySoccerPaint({ pair: fragments.map(fragment => fragment.text), left: cellBox.left, right: cellBox.right }, fragments);
       });
       return { text: values.map(cell => cell.pair.join(' ')).join(' '), cells: values,
         top: box.top, left: box.left, right: box.right, marketLocked: hasExplicitMarketLock(element) };
@@ -953,7 +1003,7 @@
         if(slice&&!seen.has(slice.owner)){seen.add(slice.owner);sections.push({label,fragments:textRows(section,{fragmentsOnly:true,limit:2401,includeNode:slice.includeNode})});}break;
       }
     }
-    return globalThis.Tai888SoccerCardNormalizer?.normalize(sections,league)||{tables:[],diagnostics:{}};
+    return globalThis.Tai888SoccerCardNormalizer?.normalize(sections,league,carrySoccerPaint)||{tables:[],diagnostics:{}};
   }
 
   function collectSoccerTableRecords(elements, soccerRow) {
@@ -1065,8 +1115,8 @@
     for (const league of globalThis.Tai888LeagueRegistry.ids) {
       let normalized;
       if (['EPL', 'UCL'].includes(league)) {
-        const desktop = globalThis.Tai888SoccerTableNormalizer?.normalize(soccerTableRecords, league) || { tables: [], diagnostics: {} };
-        const geometry = globalThis.Tai888SoccerTableNormalizer?.normalize(geometryGroups, league) || { tables: [], diagnostics: {} };
+        const desktop = globalThis.Tai888SoccerTableNormalizer?.normalize(soccerTableRecords, league, carrySoccerPaint) || { tables: [], diagnostics: {} };
+        const geometry = globalThis.Tai888SoccerTableNormalizer?.normalize(geometryGroups, league, carrySoccerPaint) || { tables: [], diagnostics: {} };
         const cards = captureSoccerCards(league, dom);
         normalized = geometry.tables.length || geometry.diagnostics.sawLeagueMarker && geometry.diagnostics.headerCount
           ? geometry : desktop.tables.length ? desktop : cards.tables.length ? cards : desktop.diagnostics.sawLeagueMarker ? desktop : cards;
@@ -1074,7 +1124,7 @@
           // Only use cells just read from this document in this scan, before
           // archival delivery. Never load an outbox item or historical receipt.
           const cells = currentObservations?.find(item => item.league === league);
-          const credit = globalThis.Tai888SoccerTableNormalizer?.normalizeCreditTables?.(cells?.tables, league);
+          const credit = globalThis.Tai888SoccerTableNormalizer?.normalizeCreditTables?.(cells?.tables, league, carrySoccerPaint);
           if (credit) normalized = credit;
         }
         const marker = sectionDiagnostics.find(item => item.league === league && item.accepted);
@@ -1096,7 +1146,11 @@
       if (!normalized.tables.length && !normalized.diagnostics?.sawLeagueMarker) continue;
       const fingerprint = stableMarketFingerprint(normalized, { soccer: ['EPL','UCL'].includes(league) });
       const nbaSource = league === 'NBA' ? nbaSourceEvidence(normalized, nbaEvidence.changes) : null;
-      if (nbaSource) {
+      const soccerSource = ['EPL','UCL'].includes(league) ? soccerSourceEvidence(normalized) : null;
+      if (soccerSource) {
+        if (updateActivity) fingerprintByLeague[league] = fingerprint;
+        activityByLeague[league] = Date.parse(soccerSource.soccerSourceUpdatedAt || '') || 0;
+      } else if (nbaSource) {
         if (updateActivity) fingerprintByLeague[league] = fingerprint;
         activityByLeague[league] = nbaSourceAt;
       } else {
@@ -1119,6 +1173,7 @@
         observedAt: new Date().toISOString(),
         frameUrl: currentTai888PageUrl(),
         ...nbaSource,
+        ...soccerSource,
         activityAt: activityAt ? new Date(activityAt).toISOString() : null,
         marketHash: fingerprint,
         tables: normalized.tables,
@@ -1258,8 +1313,11 @@
     // keys so detached nodes and their text are never retained by this map.
     const nbaEvidence = { at: Date.now(), targets: new WeakSet() };
     for (const mutation of mutations) {
-      if (mutation.type === 'characterData') nbaEvidence.targets.add(mutation.target);
-      if (mutation.type === 'childList') for (const node of mutation.addedNodes || []) nbaEvidence.targets.add(node);
+      const targets = mutation.type === 'characterData' ? [mutation.target] : mutation.type === 'childList' ? mutation.addedNodes || [] : [];
+      for (const node of targets) {
+        nbaEvidence.targets.add(node);
+        soccerPaints.set(node, nbaEvidence.at);
+      }
     }
     // Persist this observed state now. The existing live-analysis debounce can
     // rescan later without erasing a transient/invalid/conflicting quote here.

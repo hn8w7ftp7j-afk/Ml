@@ -18,7 +18,7 @@ const plain=value=>JSON.parse(JSON.stringify(value));
 const cell=pair=>({pair});
 function board(period,{line='1平',water='0.90',date='10-19',locked=false}={}){
   const prefix=period==='FT'?'全場':period==='HT'?'上半場':'';
-  return {version:'TAI888-DOM-CAPTURE-v2.2.0',league:'EPL',pageLeagueLabel:'英格蘭超級聯賽',sourceHost:'www.tai888.in',pageUrl:'https://www.tai888.in/newapp/',observedAt:at,
+  return {version:'TAI888-DOM-CAPTURE-v2.2.0',league:'EPL',pageLeagueLabel:'英格蘭超級聯賽',sourceHost:'www.tai888.in',pageUrl:'https://www.tai888.in/newapp/',observedAt:at,soccerSourceUpdatedAt:at,soccerSourceUpdateKind:'DOCUMENT_LOAD',
     tables:[{...(period==='UNKNOWN'?{}:{sectionTitle:'英格蘭超級聯賽',headers:['時間','主客隊伍',`${prefix}讓球`,`${prefix}大小`,`${prefix}獨贏`]}),rows:[{cells:[cell([date,'22:00']),cell(['水晶宮','白禮頓[主]']),cell(locked?['-','-']:[`${line} ${water}`,'0.95']),cell(locked?['-','-']:['大3+50 0.88','小 0.92']),cell(['主勝 -','和 -','客勝 -'])]}]}],diagnostics:{gameCount:1,expectedGameCount:1,lastMutationAt:at}};
 }
 const candidate=(capture,tabId=1,frameId=0)=>({capture,parsed:parseTai888Capture(capture,new Date(now)),tabId,frameId,active:tabId===1,lastAccessed:tabId});
@@ -90,7 +90,7 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
       const original=captures.find(capture=>capture&&JSON.stringify(capture.tables)===JSON.stringify(body.sourceCapture.tables));
       assert.ok(original,'uploaded sourceCapture must be an entire actual source, never an authority projection or recombined frames');
       if(shouldFail&&body.periodsCovered?.includes(shouldFail))return{ok:false,status:503,text:async()=>JSON.stringify({ok:false,error:'synthetic scope failure'})};
-      return{ok:true,status:200,text:async()=>JSON.stringify(readerSaveReceiptFixture(body,{marketCount:body.games.reduce((sum,game)=>sum+game.markets.length,0),executable:false}))};
+      return{ok:true,status:200,text:async()=>JSON.stringify(readerSaveReceiptFixture(body,{observedAt:checked.payload.observedAt,marketCount:body.games.reduce((sum,game)=>sum+game.markets.length,0),executable:false}))};
     }});
   installArchiveWorkerFixture(worker);
   const archived=[],send=worker.fetch;
@@ -102,6 +102,7 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
   return{state,session,uploads,archived,diagnosticReports,reloadCalls,run,first,silent,partial,replaced,
+    repair:()=>vm.runInContext('repairReader()',worker),
     closeTab(id){const index=tabs.findIndex(tab=>tab.id===id);assert.ok(index>=0);tabs.splice(index,1);},
     clearFailure(){shouldFail=null;}};
 }
@@ -119,6 +120,36 @@ const conflictWorker=await execute([ft,changed,ht]);
 assert.equal(conflictWorker.first.ok,false);assert.equal(conflictWorker.uploads.length,0);assert.equal(conflictWorker.state.readerStatuses.EPL.state,'error');
 const combinedWorker=await execute([combined]);
 assert.equal(combinedWorker.first.ok,true);assert.equal(combinedWorker.uploads.length,1);assert.equal(combinedWorker.uploads[0].sourceCapture.tables.length,2);assert.deepEqual(combinedWorker.uploads[0].periodsCovered,['FT','HT']);
+{
+  const stale = new Date(now - 6 * 3600000).toISOString();
+  const oldPage = { ...ft, soccerSourceUpdatedAt: stale, diagnostics: { ...ft.diagnostics, lastMutationAt: at } };
+  const stopped = await execute([oldPage], { withDiagnostics: true, withDocuments: true, enableRecovery: true });
+  assert.equal(stopped.state.readerStatuses.EPL.diagnosticCode, 'stale-soccer-source-update');
+  assert.equal(stopped.diagnosticReports[0].leagues.EPL.errorCode, 'stale-soccer-source-update');
+  assert.equal(stopped.uploads.length + stopped.archived.length, 0);
+  assert.deepEqual(stopped.reloadCalls, [], 'a heartbeat must preserve the user’s tab');
+  await stopped.repair();
+  await stopped.repair();
+  assert.deepEqual(stopped.reloadCalls, [1], 'explicit repair rechecks the same expired document, with a cooldown');
+  for (const overrides of [{ soccerSourceUpdatedAt: null }, { soccerSourceUpdateKind: 'SCAN' },
+    { soccerSourceUpdatedAt: new Date(now + 1).toISOString() }]) {
+    const invalid = await execute([{ ...ft, ...overrides }]);
+    assert.equal(invalid.uploads.length, 0);
+  }
+  const mixed = { ...combined, soccerSourceUpdatedAt: stale, soccerScopeTimes: [
+    { day: '10-19', period: 'FT', at: Date.parse(stale), kind: 'DOCUMENT_LOAD' },
+    { day: '10-19', period: 'HT', at: now - 12000, kind: 'SOCCER_QUOTE_RENDER' },
+  ] };
+  const half = await execute([mixed]);
+  assert.deepEqual(half.uploads.map(p => p.periodsCovered), [['HT']]);
+  assert.equal(half.uploads[0].observedAt, at);
+  assert.equal(half.uploads[0].pageActivityAt, new Date(now - 12000).toISOString());
+  assert.equal(half.archived[0].soccerSourceUpdateKind, 'SOCCER_QUOTE_RENDER');
+  assert.equal(half.state.readerStatuses.EPL.dateStatuses[0].saveReceipt.observedAt, half.uploads[0].pageActivityAt);
+  assert.equal(half.state.readerStatuses.EPL.diagnosticCode, 'stale-soccer-source-update');
+  const newest = await execute([{ ...ft, soccerSourceUpdatedAt: new Date(now - 120000).toISOString() }, ft]);
+  assert.equal(newest.uploads[0].pageActivityAt, at, 'equivalent fresh tab wins over older active one');
+}
 const dateWorker=await execute([multi]);assert.equal(dateWorker.uploads.length,2);assert.deepEqual(dateWorker.uploads.map(body=>[body.boardDate,body.periodsCovered]),[['2026-10-19',['FT']],['2026-10-20',['HT']]]);
 const partialWorker=await execute([ft,ht],{failPeriod:'HT'});
 assert.equal(partialWorker.state.readerStatuses.EPL.ok,false);assert.equal(partialWorker.state.readerStatuses.EPL.dateStatuses.length,1);assert.deepEqual(plain(partialWorker.state.readerStatuses.EPL.dateErrors[0].periodsCovered),['HT']);

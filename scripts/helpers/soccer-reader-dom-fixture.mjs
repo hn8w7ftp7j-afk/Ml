@@ -234,15 +234,21 @@ export function desktopDocument(league, { homeFirst = true, separatedRows = fals
 
 export function captureDesktop(league, options = {}) {
   const { document, label } = desktopDocument(league, options);
-  let handler;
+  let handler, observer;
   const context = vm.createContext({ document, location: document.location, Element: RenderedElement,
     NodeFilter: { SHOW_TEXT: 4, FILTER_REJECT: 2, FILTER_ACCEPT: 1 }, Node: { ELEMENT_NODE: 1, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
     performance: { timeOrigin: now, now: () => 0, getEntriesByType: () => [] },
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { constructor(callback) { observer = callback; } observe() {} disconnect() {} },
     chrome: { runtime: { id: 'desktop-fixture', sendMessage: async message => { options.messages?.push(message); return {}; }, onMessage: { addListener(value) { handler = value; } } } },
     addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {}, URL, Date: Clock, console });
   for (const file of manifest.content_scripts[0].js) vm.runInContext(options.sourceOverrides?.[file] || fs.readFileSync(`reader/${file}`, 'utf8'), context);
+  if (options.exercise) options.exercise({ document, context, observer, scan() {
+    let result;
+    handler({ type: 'TAI888_CAPTURE_BASEBALL_TABLE' }, {}, value => { result = value; });
+    assert.equal(result?.ok, true);
+    return JSON.parse(JSON.stringify(result.capture)).captures.find(value => value.league === league);
+  } });
   let response;
   handler({ type: 'TAI888_CAPTURE_BASEBALL_TABLE' }, {}, value => { response = value; });
   assert.equal(response?.ok, true, JSON.stringify(response));

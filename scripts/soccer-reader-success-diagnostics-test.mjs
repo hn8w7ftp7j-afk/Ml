@@ -25,7 +25,7 @@ function capture(league, day, period) {
   const label = league === 'EPL' ? '英格蘭超級聯賽' : '歐洲冠軍聯賽';
   const prefix = period === 'FT' ? '全場' : '上半場';
   return { league, pageLeagueLabel: label, sourceHost: 'www.tai888.in',
-    pageUrl: 'https://www.tai888.in/newapp/', observedAt: at,
+    pageUrl: 'https://www.tai888.in/newapp/', observedAt: at, soccerSourceUpdatedAt: at, soccerSourceUpdateKind: 'DOCUMENT_LOAD',
     tables: [{ sectionTitle: label, headers: ['時間', '主客隊伍', `${prefix}讓球`, `${prefix}大小`, `${prefix}獨贏`],
       rows: [{ cells: [cell([day, '01:30']), cell(['阿仙奴', '利物浦[主]']),
         cell(['1平 0.95', '0.91']), cell(['大3+50 0.95', '小 0.89']), cell(['主勝 -', '和 -', '客勝 -'])] }] }],

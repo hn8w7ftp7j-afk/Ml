@@ -48,14 +48,18 @@
 
   // Use the complete header cell boundaries. A neighbouring odd/even or half
   // market never contributes text to a goal quote, including the final column.
-  function bands(records, column) {
+  function bands(records, column, carryPaint) {
     const parts = [];
     for (const record of records) for (const cell of record.cells || []) {
       if (cell.left < column.left - 2 || cell.right > column.right + 2) continue;
       const rows = cell.rows?.length ? cell.rows : (cell.lines || [cell.text]).map((text, index) => ({ text, top: cell.top + index * 18, left: cell.left }));
       for (const part of rows) {
         const text = clean(part.text);
-        if (text && Number.isFinite(part.top)) parts.push({ text, top: part.top, left: part.left ?? cell.left });
+        if (text && Number.isFinite(part.top)) {
+          const item = { text, top: part.top, left: part.left ?? cell.left };
+          carryPaint?.(item, [part]);
+          parts.push(item);
+        }
       }
     }
     const result = [];
@@ -64,7 +68,11 @@
       if (!band) { band = { top: part.top, parts: [] }; result.push(band); }
       if (!band.parts.some(value => value.text === part.text && Math.abs(value.left - part.left) < 2)) band.parts.push(part);
     }
-    return result.map(band => ({ top: band.top, text: clean(band.parts.sort((a, b) => a.left - b.left).map(part => part.text).join(' ')) }));
+    return result.map(band => {
+      const item = { top: band.top, text: clean(band.parts.sort((a, b) => a.left - b.left).map(part => part.text).join(' ')) };
+      carryPaint?.(item, band.parts);
+      return item;
+    });
   }
 
   function teamQuoteRows(rows, teams) {
@@ -109,7 +117,7 @@
     return null;
   }
 
-  function normalize(groups, league) {
+  function normalize(groups, league, carryPaint) {
     const registry = globalThis.Tai888LeagueRegistry, tables = new Map(), identities = new Set(), issues = new Set();
     let label = '', excludedProps = 0, rawTableRowCount = 0, headerCount = 0, markerCount = 0, skippedAlternativeCount = 0;
     const samples = [], rejectedSamples = [], quoteFailures = [];
@@ -156,7 +164,7 @@
         const boardTime = clock[0].padStart(5, '0');
         const identity = [day[0], boardTime, teams[1 - home].team.key, teams[home].team.key].join('|');
         const quoteColumns = header.filter(cell => ['runline', 'total', 'moneyline'].includes(cell.key));
-        const quoteBands = quoteColumns.map(column => ({ column, rows: bands(records, column) }));
+        const quoteBands = quoteColumns.map(column => ({ column, rows: bands(records, column, carryPaint) }));
         // Resolve unreadable quote rows after scanning every alternative, so
         // a healthy row may appear before or after the failed row. Never fill
         // its missing outcomes from another row or mark it locked.
@@ -170,7 +178,7 @@
             quoteFailures.push({ identity, hasLock });
             return;
           }
-          evidence.push({ key: column.key, header: column.text, period: period.period, ...raw });
+          evidence.push({ key: column.key, header: column.text, period: period.period, rows, ...raw });
         }
         if (!evidence.some(item => item.pair.some(Boolean))) return;
         if (new Set(evidence.map(item => `${item.key}:${item.period}`)).size !== evidence.length) { issues.add('SOCCER_TABLE_HEADERS_AMBIGUOUS'); return; }
@@ -183,10 +191,13 @@
           const headers = rawHeaders.slice(0, 12).map(value => value.slice(0, 160));
           const tableKey = JSON.stringify({ sectionTitle, headers, periodEvidenceTruncated });
           if (!tables.has(tableKey)) tables.set(tableKey, { sectionTitle, headers, ...(periodEvidenceTruncated ? { periodEvidenceTruncated: true } : {}), rows: [] });
-          tables.get(tableKey).rows.push({ cells: [
+          const output = { cells: [
             { pair: [day[0], boardTime] }, { pair: [teams[1 - home].text, teams[home].text] },
             ...['runline', 'total', 'moneyline'].map(key => ({ pair: selected.find(item => item.key === key)?.pair || ['', ''] })),
-          ] });
+          ] };
+          for (const [index, key] of [[2, 'runline'], [3, 'total']])
+            carryPaint?.(output.cells[index], selected.find(item => item.key === key)?.rows || []);
+          tables.get(tableKey).rows.push(output);
         }
       }
       for (const record of records) {
@@ -261,7 +272,7 @@
   // each token in a parsing copy, preserving column order and interior spaces.
   const trimCreditToken = value => typeof value === 'string' ? value.trim() : value;
 
-  function normalizeCreditTables(sourceTables, league) {
+  function normalizeCreditTables(sourceTables, league, carryPaint) {
     const tables = new Map(), games = new Set(), issues = new Set();
     let label = '', headerCount = 0, rawTableRowCount = 0, excludedProps = 0;
     if (!['EPL', 'UCL'].includes(league)) return null;
@@ -335,7 +346,10 @@
             creditHeader[5], creditHeader[8]];
           const key = JSON.stringify([sectionTitle, headers]);
           if (!tables.has(key)) tables.set(key, { sectionTitle, headers, rows: [] });
-          tables.get(key).rows.push({ cells: [matchTime, [team[1], team[0]], ...values].map(pair => ({ pair })) });
+          const output = { cells: [matchTime, [team[1], team[0]], ...values].map(pair => ({ pair })) };
+          carryPaint?.(output.cells[2], [row.cells[groups[index][0]]]);
+          carryPaint?.(output.cells[3], [row.cells[groups[index][1]]]);
+          tables.get(key).rows.push(output);
         }
       }
     }

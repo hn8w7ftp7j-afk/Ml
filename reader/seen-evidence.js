@@ -77,7 +77,7 @@
     return { partial: privateRow, row: { marketLocked: row?.marketLocked === true,
       cells: cells.map(cell => ({ pair: parts(cell).map(value => privateRow || typeof value !== 'string' ? '' : value) })) } };
   }
-  function collect(records, meta = {}) {
+  function collect(records, meta = {}, carryPaint) {
     const lanes = [], pending = [], outputs = new Map();
     const ordered = (Array.isArray(records) ? records : []).map((row, index) => ({ row, index }))
       .sort((a, b) => Number(a.row.top || 0) - Number(b.row.top || 0) || Number(a.row.left || 0) - Number(b.row.left || 0) || a.index - b.index);
@@ -133,6 +133,8 @@
       const text = recordText(row);
       if (/(?:每\s*60\s*秒更新|更新倒數|更新倒计时)/i.test(text)) continue;
       const safe = safeRow(row);
+      if (!safe.partial && carryPaint && ['EPL', 'UCL'].includes(target.league))
+        safe.row.cells.forEach((cell, index) => carryPaint(cell, [cells[index]]));
       output(target.league).partial ||= safe.partial;
       target.table.rows.push(safe.row);
     }
