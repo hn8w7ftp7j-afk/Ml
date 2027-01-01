@@ -15,11 +15,18 @@ const content = fs.readFileSync(new URL('../reader/tai888-content.js', import.me
 const start = content.indexOf('  function hasExplicitMarketLock(element) {');
 const end = content.indexOf('\n  }\n', start) + 5;
 assert.ok(start > 0 && end > start);
-const lock = new Function('clean', 'getComputedStyle', `return (${content.slice(start, end)})`)(
-  value => String(value || '').trim(), (element, pseudo) => element.styles?.[pseudo || 'normal'] || {});
+const classifier = new Function('clean', 'getComputedStyle', 'layout', `return (${content.slice(start, end)})`);
+const createLock = layout => classifier(value => String(value || '').trim(),
+  (element, pseudo) => element.styles?.[pseudo || 'normal'] || {}, layout);
+const lock = createLock({unlocked:new WeakSet()});
 const node = (attributes = {}, styles = {}, children = []) => ({
   innerText: '', textContent: '', styles, getAttribute: key => attributes[key] || '', querySelectorAll: () => children,
 });
+const changing = {}, icon = node(changing), rowWithIcon = node({}, {}, [icon]);
+assert.equal(lock(rowWithIcon), false);
+changing.class = 'fa-lock';
+assert.equal(createLock({unlocked:new WeakSet()})(rowWithIcon),true,'a new read sees a lock on the same node');
+assert.equal(createLock(null)(rowWithIcon),true,'outside a shared traversal the classifier still checks every icon');
 for (const value of ['clock', 'block', 'market-clock', 'inline-block', 'unlocked', 'fa-lock-open', 'unlock']) {
   assert.equal(lock(node({ class: value, id: value, title: value, 'aria-label': value })), false, value);
 }
