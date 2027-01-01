@@ -4,8 +4,9 @@ import {defaultTraining} from '../lib/nba/analysis-training.js';
 import {quarterTraining} from '../lib/nba/quarter-training.js';
 import {analyzeNbaModel} from '../lib/nba/analysis-model.js';
 import {nbaMarketScore} from '../lib/nba/market-score.js';
-import {validRegularResult,nbaResultQuoteCurrent,mergeNbaAnalysisResults} from '../lib/nba/analysis-job-display.js';
-import {buildNbaShadowRanking} from '../lib/nba/shadow-ranking.js';
+import {staleNbaSpreadKey,validRegularResult,nbaResultQuoteCurrent,mergeNbaAnalysisResults} from '../lib/nba/analysis-job-display.js';
+import {nbaMarketDisplayState} from '../lib/nba/market-display-state.js';
+import {buildNbaShadowRanking,buildNbaPreviousRanking,buildNbaShadowOrder,buildNbaBetReminder} from '../lib/nba/shadow-ranking.js';
 const h=defaultTraining.history.find(r=>r.date>='2026-04-01'&&r.seasonType==='regular');
 const game={id:h.gameId,sourceId:h.gameId.split(':').at(-1),league:'NBA',taipeiDate:h.date,season:{year:h.year,type:h.seasonType},seasonType:h.seasonType,home:{id:h.homeId},away:{id:h.awayId},neutralSite:h.neutralSite,startTime:h.date+'T20:00:00Z'};
 const total={line:'220+50',overWater:.94,underWater:.96},spread={line:'4-50',lineSide:'home',homeWater:.95,awayWater:.95};
@@ -33,3 +34,78 @@ assert.equal(nbaResultQuoteCurrent({...row,quote:{...quotes,firstHalfTotal:{...q
 const merged=mergeNbaAnalysisResults({league:'NBA',date:h.date,results:[{ok:true,task:{nbaQuery:{id:game.sourceId,date:h.date,observedAt},game:{...game,gamePk:Number(game.sourceId)}},payload}]},[row],h.date);assert.equal(merged.length,1);
 const newYear=analyzeNbaRegularMarkets({...game,season:{year:2027,type:'regular'},taipeiDate:'2026-10-25'},quotes);assert.equal(newYear.status,'insufficient');
 console.log('NBA four-market PASS: actual quarter scores, old-total numerical parity, independent quote gates, favorite reversal, temporal isolation, stress evidence, ranking and stale half quote rejection; new-season insufficient remains honest.');
+
+// Three complete, non-overlapping windows with known relative weights 1:2:4.
+// Small positive/negative projections map to a one-point final margin.
+// Exact zero divides the mass equally, leaving the total sample size intact.
+const otDate = '2026-04-01';
+const otRows = [.2, 0, -.2].flatMap((error, index) => Array.from({length: 30}, () => ({
+  date: new Date(Date.parse(otDate) - [70, 40, 10][index] * 86400000).toISOString().slice(0, 10), error,
+})));
+const near = (value, expected) => assert.ok(Math.abs(value - expected) < 1e-9, `${value} versus ${expected}`);
+const checkPrice = (value, percentages) => {
+  const [a, b, c] = percentages;
+  near(value.expectedNet, (a + 2 * b + 4 * c) / 7);
+  near(value.robustExpectedNet, Math.min(a, b, c));
+  assert.equal(value.scoreEvidence.blocks.length, 3);
+  value.scoreEvidence.blocks.forEach((block, index) => {
+    assert.equal(block.samples, 30);
+    near(block.expectedNet, percentages[index]);
+  });
+  assert.ok(nbaMarketScore(value));
+};
+const otQuote = line => ({...spread, line});
+for (const line of ['0', 'PK', '0-50', '0.5', '1平', '1+50', '1-50', '1.5']) {
+  const quote = otQuote(line);
+  const full = regularMarket('fullRunline', quote, 0, otRows, otDate);
+  const reverse = regularMarket('fullRunline', {...quote, lineSide: 'away'}, 0,
+    otRows.map(r => ({...r, error: -r.error})), otDate);
+  assert.deepEqual(full.sides.home, reverse.sides.away);
+  assert.deepEqual(full.sides.away, reverse.sides.home);
+  const half = regularMarket('firstHalfRunline', quote, 0, otRows, otDate);
+  assert.equal(full.samples, 90);
+  if (line === '1-50' || line === '1.5') assert.equal(full.sides.away.winProbability, 1);
+  near(full.effectiveN, half.effectiveN);
+  const {home: fav, away: dog} = full.sides;
+  assert.equal(fav.scoreEvidence.fullMarginVersion, 'nba-regular-full-margin-ot-v1');
+  assert.equal(dog.scoreEvidence.fullMarginVersion, fav.scoreEvidence.fullMarginVersion);
+  assert.equal(half.sides.home.scoreEvidence.fullMarginVersion, undefined);
+  const atOne = ({'1平': 0, '1+50': .5, '1-50': -.5, '1.5': -1})[line] ?? 1;
+  const net = fraction => 100 * fraction * (fraction > 0 ? .965 : .985);
+  for (const [side, sign] of [[fav, 1], [dog, -1]]) {
+    const win = net(sign * atOne), lose = net(-sign);
+    checkPrice(side, [win, (win + lose) / 2, lose]);
+    near(side.pushProbability, atOne === 0 ? 2/7 : 0);
+    near(side.winProbability + side.pushProbability + side.lossProbability, 1);
+  }
+  // Unlike a final, a tied half can settle a line at 0 or with a credit tail.
+  near(half.sides.home.pushProbability, line === '0' || line === 'PK' ? 1 : 0);
+  near(half.sides.home.expectedNet, net(line === '0' || line === 'PK' ? 0 : line === '0-50' ? -.5 : -1));
+}
+assert.equal(result.marketAnalyses.fullTotal.sides.over.scoreEvidence.fullMarginVersion, undefined);
+
+// Do not invalidate a saved historical result. Only the possibly changed
+// spread needs reanalysis. Other markets are still eligible for live use.
+for (const line of ['0', '0.5', '1-50', '1.5', '4平']) {
+  const quote = {...quotes, fullRunline: otQuote(line)};
+  const fresh = analyzeNbaRegularMarkets(game, quote);
+  const updated = {...row, quote, result: {...payload, ...fresh}};
+  assert.equal(buildNbaShadowRanking([updated], h.date, now).entries.length, 8);
+  const archived = structuredClone(updated);
+  for (const value of Object.values(archived.result.marketAnalyses.fullRunline.sides))
+    delete value.scoreEvidence.fullMarginVersion;
+  assert.ok(validRegularResult(archived.result, h.date));
+  const stale = ['0', '0.5', '1-50'].includes(line);
+  assert.equal(staleNbaSpreadKey(archived.result), stale ? 'fullRunline' : null);
+  assert.equal(nbaMarketDisplayState(archived, 'fullRunline', now).matches, !stale);
+  assert.equal(nbaMarketDisplayState(archived, 'firstHalfRunline', now).matches, true);
+  const ranking = buildNbaShadowRanking([archived], h.date, now);
+  assert.equal(ranking.entries.length, stale ? 6 : 8);
+  assert.equal(buildNbaShadowRanking([archived], h.date, now, 'fullRunline').pendingGames, stale ? 1 : 0);
+  const previous = buildNbaPreviousRanking([archived], h.date, now).entries;
+  assert.equal(previous.length, stale ? 2 : 0);
+  assert.ok(previous.every(entry => entry.marketKey === 'fullRunline' && entry.requiresReanalysis));
+  assert.equal(buildNbaShadowOrder(previous).length, 0);
+  if (stale) assert.ok(buildNbaBetReminder([archived], h.date, now).candidates.every(entry => entry.marketKey !== 'fullRunline'));
+}
+console.log('NBA regular OT PASS: exact and rounded ties, partial win/loss, real one-point pushes, both directions, all stress windows, half isolation, historical capture and refresh.');
