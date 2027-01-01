@@ -10,6 +10,7 @@ import { soccerReaderPeriodBindingDiagnostics } from '../../../../lib/soccer/rea
 import { enqueueSoccerReaderAnalysis } from '../../../../lib/soccer/reader-auto-analysis.js';
 import { launchSoccerReaderContinuation } from '../../../../lib/soccer/reader-analysis-launcher.js';
 import { registerSoccerReaderPeriodDevice } from '../../../../lib/soccer/reader-period-device-registry.js';
+import { soccerReaderSyncDiagnostic } from '../../../../lib/soccer/reader-sync-diagnostic.js';
 export const dynamic='force-dynamic';
 export const runtime='nodejs';
 export const maxDuration=60;
@@ -45,7 +46,7 @@ export async function GET(request){
   if(!soccerReaderStorageConfigured())return response({ok:false,error:'足球原盤儲存尚未設定'},503);
   try{
     const capture=await loadSoccerReaderSnapshot(league.id,date);
-    if(!capture)return response({ok:true,league:league.id,date,status:'WAITING_READER',games:[],executable:false});
+    if(!capture)return response({ok:true,league:league.id,date,status:'WAITING_READER',games:[],readerReport:null,executable:false});
     const official=await fetchSoccerSchedule(league.id,date);
     // A recent legacy scan alone must not set the public live flag. Keep
     // historical replay semantics and the original market receipts unchanged.
@@ -54,7 +55,12 @@ export async function GET(request){
       ...game,fresh:game.matchStatus==='MATCHED'&&game.prestart&&game.fresh
         &&liveSoccerReaderPrices(game.markets,capture,checkedAt).length>0,
     }));
-    return response({ok:true,league:league.id,date,status:'CAPTURED_RULES_UNVERIFIED',observedAt:capture.observedAt,
+    let readerReport=null;
+    if(games.length){
+      try {readerReport=await soccerReaderSyncDiagnostic(capture,games,checkedAt);}
+      catch { /* Diagnostics are optional. A missing table or timeout cannot hide the saved board. */ }
+    }
+    return response({ok:true,league:league.id,date,status:'CAPTURED_RULES_UNVERIFIED',observedAt:capture.observedAt,readerReport,
       firstFetchedAt:capture.firstFetchedAt,receivedAt:capture.receivedAt||null,observationId:capture.observationId,
       isPeriodAggregate:capture.isPeriodAggregate===true,sourceObservations:capture.sourceObservations||[],sourceClocks:capture.sourceClocks||[],periodsCovered:capture.periodsCovered||[],
       timeEvidence:capture.timeEvidence,historicalAvailabilityVerified:false,revision:capture.revision,contentHash:capture.contentHash,games,
