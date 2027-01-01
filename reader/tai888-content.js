@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.90';
+  const READER_VERSION = '2.1.91';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -191,7 +191,23 @@
     return candidates.find(host => host === 'tai888.in' || host?.endsWith('.tai888.in')) || '';
   }
 
+  // A raw observation, the live parser and nested row/cell paths can all
+  // visit the same node. Share only synchronous layout reads. Discard the
+  // entire memo on return, even on error or re-entry. Never cache a quote.
+  let layout = null;
+  function withLayout(read) {
+    const previous = layout;
+    layout = { visible: new WeakMap(), unlocked: new WeakSet(), cells: new WeakMap(), rects: new WeakMap() };
+    try { return read(); }
+    finally { layout = previous; }
+  }
+
   function visible(element) {
+    if (!layout || !element || !(element instanceof Element)) return measureVisibility(element);
+    if (!layout.visible.has(element)) layout.visible.set(element, measureVisibility(element));
+    return layout.visible.get(element);
+  }
+  function measureVisibility(element) {
     if (!element || !(element instanceof Element)) return false;
     const style = getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
@@ -264,9 +280,13 @@
       const node = walker.currentNode;
       const value = preserveText && typeof node.nodeValue === 'string' ? node.nodeValue : clean(node.nodeValue || '');
       if (!value.trim()) continue;
-      const range = owner.createRange();
-      range.selectNodeContents(node);
-      const rectangles = [...range.getClientRects()].filter(rectangle => rectangle.width > 0 && rectangle.height > 0);
+      let rectangles = layout?.rects.get(node);
+      if (!rectangles) {
+        const range = owner.createRange();
+        range.selectNodeContents(node);
+        rectangles = [...range.getClientRects()].filter(rectangle => rectangle.width > 0 && rectangle.height > 0);
+        layout?.rects.set(node, rectangles);
+      }
       if (checkRect && rectangles.some(rectangle => !checkRect(rectangle, node.parentElement, node))) return [];
       if (!rectangles.length) continue;
       let painted = soccerPaints.get(node);
@@ -313,6 +333,12 @@
   }
 
   function rowCellElements(row) {
+    if (layout?.cells.has(row)) return layout.cells.get(row);
+    const cells = readRowCells(row);
+    layout?.cells.set(row, cells);
+    return cells;
+  }
+  function readRowCells(row) {
     let cells = [...row.children].filter(cell => /^(TD|TH)$/i.test(cell.tagName) && visible(cell));
     if (cells.length < 1 && row.getAttribute?.('role') === 'row') {
       cells = [...row.children].filter(cell => /^(cell|columnheader|rowheader)$/i.test(cell.getAttribute?.('role') || '') && visible(cell));
@@ -610,6 +636,7 @@
       // an image URL, so inspect rendered styles without reading page secrets.
       const nodes = [element, ...(element?.querySelectorAll?.('*') || [])].slice(0, 160);
       for (const node of nodes) {
+        if (layout?.unlocked.has(node)) continue;
         const labels = ['class', 'id', 'title', 'aria-label', 'alt'].map(name => attribute(node, name));
         if (labels.some(value => openToken.test(value))) continue;
         if (labels.some(value => semanticLock(value) || /(?:鎖盤|锁盘|封盤|封盘)/u.test(value))
@@ -621,9 +648,10 @@
           if (/[🔒🔐]/u.test(content)) return true;
           // Private-use glyphs have no universal meaning. Only the closed-lock
           // codepoint of a known font profile establishes this evidence.
-          if (knownLockFont(style?.fontFamily) && /^(?:\uf023|\\f023\s*)$/i.test(content)) return true;
+          if (/^(?:\uf023|\\f023\s*)$/i.test(content) && knownLockFont(style?.fontFamily)) return true;
           if (lockImage(image)) return true;
         }
+        layout?.unlocked.add(node);
       }
       return false;
     } catch {
@@ -1082,7 +1110,10 @@
       .sort((a, b) => a.top - b.top || a.left - b.left || b.right - a.right);
   }
 
-  function captureAll({ updateActivity = true, verifiedBoardRefreshAt = 0, captureReason = 'SCAN' } = {}) {
+  function captureAll(options) {
+    return withLayout(() => readAll(options));
+  }
+  function readAll({ updateActivity = true, verifiedBoardRefreshAt = 0, captureReason = 'SCAN' } = {}) {
     sectionDiagnostics = [];
     soccerLayouts = [];
     frameEvidence = {
@@ -1222,7 +1253,7 @@
     observer?.disconnect();
     observerRoot = root;
     observer = new MutationObserver(handleMutations);
-    observer.observe(root, { childList: true, subtree: true, characterData: true });
+    observer.observe(root, { childList: true, subtree: true, characterData: true, characterDataOldValue: true });
     return true;
   }
 
@@ -1346,7 +1377,31 @@
 
   let mutationTimer = null;
   let pendingMutations = [];
+  // Do not let a one-second toolbar clock continuously queue whole-page
+  // captures ahead of a real read. Require both the previous and current
+  // text to be clock values, with an isolated, unambiguous label. No
+  // mutation content is persisted here. Mixed batches take the full path.
+  function clockOnly(change) {
+    const textChange = change.type === 'characterData';
+    if (!textChange && (change.type !== 'childList' || change.addedNodes?.length !== 1
+      || change.removedNodes?.length !== 1 || change.removedNodes[0].nodeType !== 3)) return false;
+    const node = textChange ? change.target : change.addedNodes[0];
+    const parent = node?.parentElement;
+    if (node?.nodeType !== 3 || !parent || parent.childNodes?.length !== 1
+      || parent.closest?.('table,form,button,[role="table"],[role="grid"],[role="row"],[contenteditable]')) return false;
+    const before = (textChange ? change.oldValue : change.removedNodes[0].nodeValue)?.trim();
+    const after = node.nodeValue?.trim();
+    if (!before || !after || before.length > 60 || after.length > 60) return false;
+    const clock = /^\d{4}[-/]\d{2}[-/]\d{2}\s+\d{1,2}:\d{2}:\d{2}\s*(?:[ap]m)?\s*\+0800$/i;
+    if (clock.test(before) && clock.test(after)) return true;
+    const label = /^(?:更新倒數|更新倒计时|更新倒計時)\s*[:：]?\s*\d{1,3}\s*(?:秒)?(?:\s*每\s*60\s*秒更新)?$/;
+    if (label.test(before) && label.test(after)) return true;
+    const wrapper = parent.parentElement;
+    return /^\d{1,3}$/.test(before) && /^\d{1,3}$/.test(after)
+      && wrapper?.childElementCount === 1 && label.test(wrapper.textContent.trim());
+  }
   function handleMutations(mutations) {
+    if (mutations.length && mutations.every(clockOnly)) return;
     // Record the real event time before persistence or debounce. Use weak
     // keys so detached nodes and their text are never retained by this map.
     const nbaEvidence = { at: Date.now(), targets: new WeakSet() };
@@ -1360,7 +1415,7 @@
     // Persist this observed state now. The existing live-analysis debounce can
     // rescan later without erasing a transient/invalid/conflicting quote here.
     const nbaQuotePending = nbaPendingQuotes.size > 0;
-    captureSeenMutation('MUTATION', captureDom(), nbaEvidence);
+    withLayout(() => captureSeenMutation('MUTATION', captureDom(), nbaEvidence));
     if (!liveNormalizerAvailable) return;
     pendingMutations.push(...mutations);
     // Pin the first candidate's deadline. Later updates are still archived
@@ -1405,6 +1460,6 @@
   addEventListener('pagehide', () => {
     for (const item of pendingSeenCaptures.values()) void persistSeenCapture(item);
   });
-  captureSeenMutation('SCAN');
+  withLayout(() => captureSeenMutation('SCAN'));
   announceFrameReady('content-ready');
 })();

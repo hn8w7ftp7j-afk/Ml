@@ -1,8 +1,9 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-const READER_VERSION='2.1.90';
-const DOWNLOAD='/downloads/Tai888-Reader-v2.1.90-EPL-UCL.zip';
+const READER_VERSION='2.1.91';
+const readerNeedsUpgrade=version=>String(version).localeCompare(READER_VERSION,'en',{numeric:true})<0;
+const DOWNLOAD='/downloads/Tai888-Reader-v2.1.91-EPL-UCL.zip';
 const taipeiTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 function observationTime(value,now){
   const observed=Date.parse(value||'');
@@ -155,7 +156,7 @@ function reportMessage(report,league,now){
     sourceRecovery==='REQUESTED'?'已要求重整，等待新盤。':
     Object.hasOwn(blocks,sourceRecovery)?blocks[sourceRecovery]+'。'+repair:'原盤已逾時。'+repair;
   const count=Number.isSafeInteger(parsedGameCount)&&parsedGameCount>0?`辨識 ${parsedGameCount} 場，`:'';
-  const upgrade=/^2\.1\.\d+$/.test(readerVersion)&&Number(readerVersion.split('.')[2])<90?`請升級至 R ${READER_VERSION}。`:'';
+  const upgrade=readerNeedsUpgrade(readerVersion)?`請升級至 R ${READER_VERSION}。`:'';
   return prefix+'｜'+count+'原盤超過 3 分鐘，暫停使用。'+reason+upgrade;
 }
 export default function SoccerReaderPanel({league,date,scheduleGames=[],showDownload=true,openRevision,onResume}) {
@@ -275,9 +276,9 @@ export default function SoccerReaderPanel({league,date,scheduleGames=[],showDown
       {!message&&savedVersions.length>0&&<>存檔版本為 Reader {savedVersions.join('、')}，目前安裝版本請看讀盤電腦。<br/></>}
       {!message&&waitingForSource&&'尚未收到新水位。'}
       {!message&&waitingForSource&&<>
-        {savedVersions.includes(READER_VERSION)
+        {savedVersions.some(version=>!readerNeedsUpgrade(version))
           ?'等待泰8足球原盤重新載入。若持續未更新，'
-          :<>若使用 Reader 2.1.89 或更早版本，請升級至 {READER_VERSION}。</>}
+          :<>若使用 Reader 2.1.90 或更早版本，請升級至 {READER_VERSION}。</>}
         重新整理泰8足球分頁後按「立即同步」。若 R 顯示保護中，請先完成操作再按「修復讀取」。
       </>}
       <br/><SoccerReaderDownload/>
