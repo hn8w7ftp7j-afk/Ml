@@ -64,6 +64,7 @@ for (const line of ['0', 'PK', '0-50', '0.5', '1平', '1+50', '1-50', '1.5']) {
   assert.deepEqual(full.sides.away, reverse.sides.home);
   const half = regularMarket('firstHalfRunline', quote, 0, otRows, otDate);
   assert.equal(full.samples, 90);
+  if (line === '1-50' || line === '1.5') assert.equal(full.sides.away.winProbability, 1);
   near(full.effectiveN, half.effectiveN);
   const {home: fav, away: dog} = full.sides;
   assert.equal(fav.scoreEvidence.fullMarginVersion, 'nba-regular-full-margin-ot-v1');
