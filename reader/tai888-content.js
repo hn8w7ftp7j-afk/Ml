@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.93';
+  const READER_VERSION = '2.1.94';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -1399,6 +1399,29 @@
 
   let mutationTimer = null;
   let pendingMutations = [];
+  // Tai888's desktop toolbar also appears as a row of independent cells.
+  // Inspect only the two adjacent labels, never the containing board.
+  function adjacentLabel(element, direction) {
+    let part = element[direction];
+    if (part?.nodeType === 3 && !part.nodeValue.trim()) part = part[direction];
+    for (let depth = 0; depth < 3 && part?.childNodes?.length === 1; depth++) part = part.firstChild;
+    return part?.nodeType === 3 && part.nodeValue.length < 40 ? part.nodeValue.trim() : '';
+  }
+  function refreshCountdown(parent, before, after) {
+    const full = /^更新(?:時間|时间)\s*[:：]?\s*(?:[0-5]?\d|60)\s*秒?\s*每\s*60\s*秒更新$/;
+    if (full.test(before) && full.test(after)) return true;
+    const seconds = /^(?:[0-5]?\d|60)$/;
+    if (!seconds.test(before) || !seconds.test(after)) return false;
+    let cell = parent;
+    for (let depth = 0; depth < 3 && cell; depth++) {
+      if (/^更新(?:時間|时间)\s*[:：]?$/.test(adjacentLabel(cell, 'previousSibling'))
+        && /^(?:秒\s*)?每\s*60\s*秒更新$/.test(adjacentLabel(cell, 'nextSibling'))) return true;
+      const wrapper = cell.parentElement;
+      if (wrapper?.childElementCount !== 1 || wrapper.textContent.trim() !== after) break;
+      cell = wrapper;
+    }
+    return false;
+  }
   // Do not let a one-second toolbar clock continuously queue whole-page
   // captures ahead of a real read. Require both the previous and current
   // text to be clock values, with an isolated, unambiguous label. No
@@ -1410,10 +1433,12 @@
     const node = textChange ? change.target : change.addedNodes[0];
     const parent = node?.parentElement;
     if (node?.nodeType !== 3 || !parent || parent.childNodes?.length !== 1
-      || parent.closest?.('table,form,button,[role="table"],[role="grid"],[role="row"],[contenteditable]')) return false;
+      || parent.closest?.('form,button,select,textarea,[contenteditable]')) return false;
     const before = (textChange ? change.oldValue : change.removedNodes[0].nodeValue)?.trim();
     const after = node.nodeValue?.trim();
     if (!before || !after || before.length > 60 || after.length > 60) return false;
+    if (refreshCountdown(parent, before, after)) return true;
+    if (parent.closest?.('table,[role="table"],[role="grid"],[role="row"]')) return false;
     const clock = /^\d{4}[-/]\d{2}[-/]\d{2}\s+\d{1,2}:\d{2}:\d{2}\s*(?:[ap]m)?\s*\+0800$/i;
     if (clock.test(before) && clock.test(after)) return true;
     const label = /^(?:更新倒數|更新倒计时|更新倒計時)\s*[:：]?\s*\d{1,3}\s*(?:秒)?(?:\s*每\s*60\s*秒更新)?$/;

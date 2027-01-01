@@ -269,6 +269,50 @@ def check_soccer_toolbar_and_layout(browser, scripts):
         assert result['reads'][-2:] == [[None, None], [False, '1+50 0.860']], result
 
 
+def check_refresh_time_toolbar(browser, scripts):
+    toolbar = (
+        '<div>更新時間 <em id="inlineCount">60</em> 每60秒更新</div>'
+        '<table><tr><td>讓分大小</td><td>更新時間</td> <td><b id="tableCount">60</b></td> '
+        '<td>每60秒更新</td><td>切換</td></tr></table>'
+        '<div><span>更新时间</span><span id="cells">60</span><span>每60秒更新</span></div>'
+        '<div id="whole">更新時間 60 每60秒更新</div>'
+        '<div>更新時間 <span id="partial">60</span> 水位 0.900</div>'
+        '<div>更新時間 <span id="decimal">60</span> 每60秒更新</div>'
+        '<div>更新時間 <span id="tooBig">115</span> 每60秒更新</div>'
+        '<form>更新時間 <span id="form">60</span> 每60秒更新</form>'
+        '<table><tr><td>時間</td><td id="line">2</td><td>0.920</td></tr></table>'
+    )
+    with reader_page(browser, toolbar + market_board(LABEL), scripts) as page:
+        scans = page.evaluate("""async () => {
+          const counts = {};
+          const all = document.querySelectorAll.bind(document);
+          let queries = 0;
+          document.querySelectorAll = selector => { queries++; return all(selector); };
+          for (const [id, value] of Object.entries({
+            inlineCount:'59', tableCount:'59', cells:'59', whole:'更新時間 59 每60秒更新',
+            partial:'59', decimal:'0.930', tooBig:'114', form:'59', line:'3'})) {
+            const target = document.getElementById(id);
+            queries = 0;
+            if (id === 'cells') target.textContent = value;
+            else target.firstChild.data = value;
+            await Promise.resolve();
+            counts[id] = queries;
+          }
+          queries = 0;
+          window.seen = [];
+          document.getElementById('tableCount').textContent = '58';
+          document.querySelector('.row:last-child').children[3].firstChild.firstChild.data = '1+50 0.870';
+          await Promise.resolve();
+          counts.mixed = queries;
+          counts.price = window.seen.filter(s => s.league === 'EPL')
+            .flatMap(s => s.tables.flatMap(t => t.rows)).find(r => r.cells[0].pair[0] === '12-03')?.cells[3].pair[0];
+          return counts;
+        }""")
+        assert all(scans[k] == 0 for k in ['inlineCount', 'tableCount', 'cells', 'whole']), scans
+        assert all(scans[k] > 0 for k in ['partial', 'decimal', 'tooBig', 'form', 'line', 'mixed']), scans
+        assert scans['price'] == '1+50 0.870', scans
+
+
 def check_long_run(browser, scripts):
     # Count walks of the first time cell, not wall-clock milliseconds. A
     # repeated backwards search used to reread it for every later row.
@@ -433,6 +477,7 @@ def main():
         check_credit_competition_boundary(browser, scripts)
         check_soccer_partial_render(browser, scripts)
         check_soccer_toolbar_and_layout(browser, scripts)
+        check_refresh_time_toolbar(browser, scripts)
         check_long_run(browser, scripts)
         check_soccer_idle(browser, scripts)
         browser.close()

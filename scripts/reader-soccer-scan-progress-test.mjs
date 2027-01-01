@@ -4,9 +4,10 @@ import vm from 'node:vm';
 
 const listener = { addListener() {} };
 const timers = new Map();
-let answer, sequence = 0;
+let answer, target, sequence = 0;
 const worker = vm.createContext({
   setTimeout(callback, milliseconds) {
+    if (milliseconds === 1600) { callback(); return 0; }
     assert.equal(milliseconds, 8000);
     timers.set(++sequence, callback);
     return sequence;
@@ -15,7 +16,11 @@ const worker = vm.createContext({
   chrome: {
     runtime: { onInstalled: listener, onStartup: listener, onMessage: listener },
     alarms: { onAlarm: listener },
-    tabs: { onUpdated: listener, sendMessage: () => new Promise(resolve => { answer = resolve; }) },
+    webNavigation: { getAllFrames: async () => [{frameId:0, documentId:'doc'}] },
+    tabs: { onUpdated: listener, sendMessage: (tab, message, options) => new Promise(resolve => {
+      target = options;
+      answer = resolve;
+    }) },
   },
 });
 const run = text => vm.runInContext(text, worker);
@@ -55,3 +60,20 @@ answer({ok:true});
 assert.equal(run('inFlightFrames.size'),0);
 assert.equal(timers.size,0);
 console.log('PASS same-document football progress: a single bounded wait, no raw substitution or late reuse');
+
+// A fully silent tab needs the same document-scoped progress checks as
+// a partially silent frame. No old worker or previous navigation can renew it.
+for (const scenario of ['same', 'different', 'version']) {
+  const pending = run("recoverTabs([{id:8}], [8], {force:true})");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(target.documentId, 'doc');
+  progress('EPL', 'SCAN', scenario === 'different' ? 'previous' : 'doc');
+  tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timers.size, scenario === 'different' ? 0 : 1);
+  answer({ok:true, capture:{readerVersion:scenario === 'version' ? '2.0.0' : run('VERSION')}});
+  assert.equal(await pending, scenario === 'same');
+  assert.equal(run('inFlightFrames.size'),0);
+  assert.equal(timers.size,0);
+}
+console.log('PASS silent tab retry bound to current document and Reader version');
