@@ -20,7 +20,9 @@ export async function POST(request){
   if(request.headers.get('x-device-id')!==token.deviceId)return response({ok:false,error:'Reader裝置不符'},403);
   if(!checkRateLimit(request,{id:'soccer-reader',limit:60,windowMs:60000}).allowed)return response({ok:false,error:'請稍後再同步'},429);
   try{
-    const raw=await readJsonBody(request,384000);const checked=validateSoccerCapture(raw,{headerVersion:request.headers.get('x-reader-version')});
+    const raw=await readJsonBody(request,384000);const checked=validateSoccerCapture(raw,{requireSourceActivity:true,headerVersion:request.headers.get('x-reader-version')});
+    if(!checked.ok&&checked.errors?.includes('SOCCER_READER_UPDATE_REQUIRED'))
+      return response({ok:false,error:'足球來源時間無法核對，請更新 Reader 至 2.1.88 以上並重新整理足球分頁',issues:checked.errors},422);
     if(!checked.ok)return response({ok:false,error:'足球原盤核對未通過',issues:checked.errors},422);
     const payload={...checked.payload,deviceId:token.deviceId};
     const saved=await saveSoccerReaderSnapshot(payload);
@@ -47,7 +49,7 @@ export async function GET(request){
     const games=matchSoccerReaderGames(capture,official.ok?official.games:[]);
     return response({ok:true,league:league.id,date,status:'CAPTURED_RULES_UNVERIFIED',observedAt:capture.observedAt,
       firstFetchedAt:capture.firstFetchedAt,receivedAt:capture.receivedAt||null,observationId:capture.observationId,
-      isPeriodAggregate:capture.isPeriodAggregate===true,sourceObservations:capture.sourceObservations||[],periodsCovered:capture.periodsCovered||[],
+      isPeriodAggregate:capture.isPeriodAggregate===true,sourceObservations:capture.sourceObservations||[],sourceClocks:capture.sourceClocks||[],periodsCovered:capture.periodsCovered||[],
       timeEvidence:capture.timeEvidence,historicalAvailabilityVerified:false,revision:capture.revision,contentHash:capture.contentHash,games,
       periodContinuationStatus:capture.periodContinuationStatus||'NOT_VERIFIED',
       periodBindingDiagnostics:soccerReaderPeriodBindingDiagnostics(games,capture),officialAvailable:official.ok,executable:false});

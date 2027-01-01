@@ -23,7 +23,7 @@ const cell = pair => ({ pair });
 function board(league, dates, { period = 'FT', water = '0.95', locked = false, titleScope = false } = {}) {
   const prefix = period === 'FT' ? '全場' : period === 'HT' ? '上半場' : '';
   return { league, pageLeagueLabel: labels[league], sourceHost: 'www.tai888.in',
-    pageUrl: 'https://www.tai888.in/newapp/', observedAt: at,
+    pageUrl: 'https://www.tai888.in/newapp/', observedAt: at, soccerSourceUpdatedAt: at, soccerSourceUpdateKind: 'DOCUMENT_LOAD',
     tables: [{ sectionTitle: `${labels[league]}${titleScope ? ` ${prefix}` : ''}`,
       headers: ['時間', '主客隊伍', `${titleScope ? '' : prefix}讓球`, `${titleScope ? '' : prefix}大小`, `${titleScope ? '' : prefix}獨贏`],
       rows: dates.map(date => ({ cells: [cell([date, '22:00']), cell(['布倫特福德', '侯城[主]']),
@@ -166,7 +166,7 @@ for (const mutate of [
 }
 const extraRaw = structuredClone(scopeBody); extraRaw.sourceCapture.tables[1].rows[0].cells[1].pair = ['侯城', '侯城[主]'];
 assert.equal(validateSoccerCapture(extraRaw, { now, headerVersion: version }).ok, false, 'a bad unselected source period is checked before filtering');
-const legacy = { ...parseTai888Capture(combined, new Date(now)), readerVersion: version, pageActivityAt: at };
+const legacy = { ...parseTai888Capture(combined, new Date(now)), readerVersion: version, pageActivityAt: at, soccerSourceUpdateKind: 'DOCUMENT_LOAD' };
 assert.equal(validateSoccerCapture(legacy, { now, headerVersion: version }).ok, true, 'older unscoped whole-date Reader uploads retain their existing contract');
 console.log('PASS dated football authority: real EPL/UCL parsing, exact date+period transport fences and hashed source scope, full raw reparse, selected provenance, heartbeat receipts, legacy compatibility and same-scope conflict rejection; generic selector unchanged');
 

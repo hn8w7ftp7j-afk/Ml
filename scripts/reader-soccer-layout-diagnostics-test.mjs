@@ -98,7 +98,7 @@ const soccer = (league = 'EPL', period = 'FT', water = '0.95') => {
   const label = league === 'EPL' ? '英格蘭超級聯賽' : '歐洲冠軍聯賽';
   const prefix = period === 'FT' ? '全場' : '上半場';
   return { version: 'TAI888-DOM-CAPTURE-v2.2.0', league, pageLeagueLabel: label,
-    sourceHost: 'www.tai888.in', observedAt: at,
+    sourceHost: 'www.tai888.in', observedAt: at, soccerSourceUpdatedAt: at, soccerSourceUpdateKind: 'DOCUMENT_LOAD',
     tables: [{ sectionTitle: `${label} ${prefix}`, headers: ['時間', '主客隊伍', `${prefix}讓球`, `${prefix}大小`, `${prefix}獨贏`],
       rows: [{ marketLocked: false, cells: [cell(['10-25', '22:00']), cell(['布倫特福德', '侯城[主]']),
         cell([`1平 ${water}`, '0.91']), cell(['大3+50 0.95', '小 0.89']), cell(['主勝 -', '和 -', '客勝 -'])] }] }],

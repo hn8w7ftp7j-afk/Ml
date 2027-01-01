@@ -30,7 +30,7 @@ for (const league of ['EPL', 'UCL']) for (const foreignHeading of [false, true])
   assert.equal(JSON.stringify(parsed.sourceCapture).includes('角球數'), false);
   assert.equal(JSON.stringify(parsed.sourceCapture).includes('罰牌數'), false);
   assert.equal(selectAuthoritativeSoccerBoards([{ tabId: 1, frameId: 0, active: true, capture, parsed }], { now, league }).ok, true);
-  const checked = validateSoccerCapture({ ...parsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() },
+  const checked = validateSoccerCapture({ ...parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() },
     { now, headerVersion: manifest.version });
   assert.equal(checked.ok, true, JSON.stringify(checked));
 }
@@ -53,7 +53,7 @@ for (const league of ['EPL', 'UCL']) for (const options of [
   if (options.precedingTables) assert.ok(paths.physical.tableCount > 0,
     'physical table traversal reaches the league after more than 32 preceding foreign tables');
   assert.equal(selectAuthoritativeSoccerBoards([{ tabId: 1, frameId: 0, active: true, capture, parsed }], { now, league }).ok, true);
-  assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() },
+  assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() },
     { now, headerVersion: manifest.version }).ok, true);
 }
 console.log('PASS large football page: EPL/UCL after 7100 unrelated DOM nodes, 1201 foreign rows and 33 preceding tables retain exact contracts, periods, foreign exclusions, authority and server reparse. Live Reader verification remains separate.');

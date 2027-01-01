@@ -217,12 +217,16 @@ export function desktopDocument(league, { homeFirst = true, separatedRows = fals
     body.children.unshift(...prefix);
   }
   let rangeNode;
+  const textNodes = new WeakMap();
   const document = {
     documentElement: root, body, visibilityState: 'visible', readyState: 'complete', referrer: '', addEventListener() {},
     location: { protocol: 'https:', hostname: 'tai888.in', origin: 'https://tai888.in', pathname: '/newapp/', hash: '#/FT', ancestorOrigins: [] },
     querySelectorAll(selector) { return root.querySelectorAll(selector); },
     createTreeWalker(element) {
-      const nodes = [element, ...element.descendants()].flatMap(parentElement => parentElement.fragments.filter(fragment => fragment.text).map(fragment => ({ nodeValue: fragment.text, parentElement, fragment })));
+      const nodes = [element, ...element.descendants()].flatMap(parentElement => parentElement.fragments.filter(fragment => fragment.text).map(fragment => {
+        if (!textNodes.has(fragment)) textNodes.set(fragment, { parentElement, fragment });
+        return Object.assign(textNodes.get(fragment), { nodeValue: fragment.text });
+      }));
       let index = -1;
       return { currentNode: null, nextNode() { index += 1; this.currentNode = nodes[index]; return Boolean(this.currentNode); } };
     },
@@ -234,15 +238,21 @@ export function desktopDocument(league, { homeFirst = true, separatedRows = fals
 
 export function captureDesktop(league, options = {}) {
   const { document, label } = desktopDocument(league, options);
-  let handler;
+  let handler, observer;
   const context = vm.createContext({ document, location: document.location, Element: RenderedElement,
     NodeFilter: { SHOW_TEXT: 4, FILTER_REJECT: 2, FILTER_ACCEPT: 1 }, Node: { ELEMENT_NODE: 1, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2 },
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
     performance: { timeOrigin: now, now: () => 0, getEntriesByType: () => [] },
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { constructor(callback) { observer = callback; } observe() {} disconnect() {} },
     chrome: { runtime: { id: 'desktop-fixture', sendMessage: async message => { options.messages?.push(message); return {}; }, onMessage: { addListener(value) { handler = value; } } } },
     addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {}, URL, Date: Clock, console });
   for (const file of manifest.content_scripts[0].js) vm.runInContext(options.sourceOverrides?.[file] || fs.readFileSync(`reader/${file}`, 'utf8'), context);
+  if (options.exercise) options.exercise({ document, context, observer, scan() {
+    let result;
+    handler({ type: 'TAI888_CAPTURE_BASEBALL_TABLE' }, {}, value => { result = value; });
+    assert.equal(result?.ok, true);
+    return JSON.parse(JSON.stringify(result.capture)).captures.find(value => value.league === league);
+  } });
   let response;
   handler({ type: 'TAI888_CAPTURE_BASEBALL_TABLE' }, {}, value => { response = value; });
   assert.equal(response?.ok, true, JSON.stringify(response));

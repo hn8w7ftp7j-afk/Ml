@@ -354,9 +354,12 @@ function SoccerRawMarketQuote({quote,unassigned=false,expectedPeriod=null,index=
   const scoreLabel=historical?'歷史預測 S':presentation.scoreKind==='PREDICTION'?'預測 S':'S 分數';
   const reason=unavailable && predictionMode ? predictionBlocker(q,result) : null;
   const blockers=unavailable && !predictionMode ? soccerQuoteScoringBlockers(q.scoring) : [];
-  return <article className="soccerMarketQuote" data-quote-key={q.key||undefined}>
+  const observed=q.provenance?.observedAt,age=now-Date.parse(observed||'');
+  const prior=result?.publishedCurrent===false||!q.fresh||!q.prestart||!(age>=0&&age<180000);
+  const card=<article className="soccerMarketQuote" data-quote-key={q.key||undefined}>
     <div className="soccerQuoteScoreRow"><div className={`soccerQuoteScore ${historical?'muted':presentation.tone}`} aria-label={scoreValue==null?'尚未產生 S 分數':`${scoreLabel} ${scoreValue.toFixed(1)}`}><span>{scoreLabel}</span><strong>{scoreValue==null?'—':scoreValue.toFixed(1)}</strong><small>10 分制</small></div><div className="soccerQuoteScoreBody">
       <div className="soccerMarketQuoteHeading"><strong>{textValue(q.label)||`原盤 ${index+1}`}</strong><span className="soccerMarketResearchTag">{period||'期間待確認'}</span></div>
+      <p className="soccerMarketNote">{prior?'歷史盤':'原盤時間'} {clock(observed)||'時間待核對'}（台灣）{!prior&&`｜${Math.floor(age/1000)} 秒前`}</p>
       <p className="soccerMarketPrice">球頭 <strong>{line||'未提供'}</strong><span>水位 <strong>{water??'未提供'}</strong></span></p>
       <p className="soccerMarketNote">{historical?'當時 W':'W'} {returnPct(historical?.W ?? presentation.W)}｜{historical||presentation.scoreKind==='PREDICTION'?'模型情境 R':'R'} {returnPct(historical?.R ?? presentation.R)}</p>
       <p className="soccerScoreStatus" data-score-status={historical?'HISTORICAL':presentation.status}>{historical?`評分時間 ${clock(historical.calculatedAt)}（台灣時間）｜歷史預測，不列目前排名`:presentation.status==='UNAVAILABLE'&&periodConfirmed?(result?.predictionContext?.mode==='PREDICTION'?'預測資料尚未通過核對':'正式評分尚未完成'):presentation.label}</p>
@@ -371,6 +374,9 @@ function SoccerRawMarketQuote({quote,unassigned=false,expectedPeriod=null,index=
         periodConfirmed={periodConfirmed} scoreKind={presentation.scoreKind}/>}
     </SoccerDeferredDetails>
   </article>;
+  return prior&&periodConfirmed&&game?.readerPrices
+    ?<details className="soccerDetails"><summary>歷史盤・{clock(observed)||'時間待核對'}（台灣）</summary>{card}</details>
+    :card;
 }
 
 export function SoccerProvisionalMarketResearch({value,result,game,shownDirections=[],now=Date.now()}){

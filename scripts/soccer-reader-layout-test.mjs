@@ -29,7 +29,7 @@ for (const league of ['EPL', 'UCL']) {
         `${layout}: table ownership and DIV/TR display structure cannot change teams, quotes, original headers or observed period evidence`);
       assert.equal(JSON.stringify(parsed.sourceCapture).includes('角球數'), false);
       assert.equal(JSON.stringify(parsed.sourceCapture).includes('罰牌數'), false);
-      const wire = { ...parsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() };
+      const wire = { ...parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() };
       const checked = validateSoccerCapture(wire, { now, headerVersion: manifest.version });
       assert.equal(checked.ok, true, JSON.stringify(checked));
       const official = { id: `soccer:${league.toLowerCase()}:layout`, league: league.toLowerCase(), date: '2026-10-20', startTime: '2026-10-19T19:00:00.000Z', status: 'scheduled',
@@ -59,7 +59,7 @@ for (const league of ['EPL', 'UCL']) {
       assert.equal(canonicalSoccerPayload(nestedParsed), canonicalSoccerPayload(reference), `${layout}: DIV/SPAN ownership cannot alter original quotes or period evidence`);
       assert.equal(selectAuthoritativeSoccerBoards([{ tabId: 1, frameId: 0, active: true, capture: nestedCapture, parsed: nestedParsed }], { now, league }).ok, true,
         `${layout}: correctly parsed nested fragments must remain an uploadable authoritative board`);
-      assert.equal(validateSoccerCapture({ ...nestedParsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
+      assert.equal(validateSoccerCapture({ ...nestedParsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
       const unknownCapture = captureDesktop(league, { layout, iconText: 'UnexpectedThirdTeam' });
       assert.ok(unknownCapture.diagnostics.tableIssues.includes('SOCCER_TABLE_IDENTITY_INVALID'), `${layout}: arbitrary extra team text must remain an identity error`);
       const unknownParsed = parseTai888Capture(unknownCapture, new Date(now));
@@ -82,7 +82,7 @@ for (const league of ['EPL', 'UCL']) {
     assert.equal(parsed.games[0].markets.length, emptyMarket === 'all' ? 6 : 9);
     assert.equal(parsed.games[0].marketStatus, 'open');
     assert.equal(selectAuthoritativeSoccerBoards([{ tabId: 1, frameId: 0, active: true, capture, parsed }], { now, league }).ok, true);
-    assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
+    assert.equal(validateSoccerCapture({ ...parsed, readerVersion: manifest.version, soccerSourceUpdateKind: 'DOCUMENT_LOAD', pageActivityAt: new Date(now).toISOString() }, { now, headerVersion: manifest.version }).ok, true);
     for (const invalidIdentity of ['same-team', 'duplicate-home', 'time']) {
       const invalid = captureDesktop(league, { ...options, nestedFragments: true, invalidIdentity });
       assert.ok(invalid.diagnostics.tableIssues.includes('SOCCER_TABLE_IDENTITY_INVALID'));

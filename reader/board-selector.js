@@ -195,15 +195,16 @@ export function assessBoardCandidate(candidate, now = Date.now()) {
   if (!Number.isFinite(observedTime)) issues.push('missing-observed-time');
   else if (observedAgeMs < -30_000 || observedAgeMs > 60_000) issues.push('stale-observation');
 
-  // For NBA a successful scan proves the document answered, not that its
-  // quotes are still being updated. Other sports retain their own policy.
+  // Rescanning a suspended tab cannot advance its source clock.
   const marketActivityAt = String(diagnostics.lastMutationAt || '');
   const marketActivityTime = Date.parse(marketActivityAt);
   if (Number.isFinite(marketActivityTime) && marketActivityTime > Number(now) + 30_000) {
     issues.push('future-market-activity');
   }
   const nba = parsed.league === 'NBA';
-  const pageActivityTime = nba ? Date.parse(capture.nbaSourceUpdatedAt || '') : observedTime;
+  const soccer = ['EPL','UCL'].includes(parsed.league);
+  const pageActivityTime = nba ? Date.parse(capture.nbaSourceUpdatedAt || '')
+    : soccer ? Date.parse(capture.soccerSourceUpdatedAt || '') : observedTime;
   const pageActivityAt = Number.isFinite(pageActivityTime) ? new Date(pageActivityTime).toISOString() : '';
   if (nba) {
     if (!pageActivityAt || !['DOCUMENT_LOAD', 'NBA_MARKET_CHANGE', 'NBA_QUOTE_RENDER'].includes(capture.nbaSourceUpdateKind))
@@ -211,6 +212,13 @@ export function assessBoardCandidate(candidate, now = Date.now()) {
     else if (pageActivityTime > observedTime + 5_000 || pageActivityTime > Number(now) + 5_000)
       issues.push('future-nba-source-update');
     else if (Number(now) - pageActivityTime > 180_000) issues.push('stale-nba-source-update');
+  }
+  if (soccer) {
+    if (!pageActivityAt || !['DOCUMENT_LOAD','SOCCER_QUOTE_RENDER'].includes(capture.soccerSourceUpdateKind))
+      issues.push('missing-soccer-source-update');
+    else if (pageActivityTime > observedTime || pageActivityTime > Number(now) + 5_000)
+      issues.push('future-soccer-source-update');
+    else if (Number(now) - pageActivityTime >= 180_000) issues.push('stale-soccer-source-update');
   }
 
   return {
@@ -247,7 +255,7 @@ function tabPriority(left, right, preferredTabId) {
 function framePriority(left, right) {
   // After conflict and coverage checks an equivalent NBA source can still
   // predate the server's last accepted quote. Prefer the actual source clock.
-  if (left.candidate.parsed.league === 'NBA' && left.pageActivityTime !== right.pageActivityTime)
+  if (['NBA','EPL','UCL'].includes(left.candidate.parsed.league) && left.pageActivityTime !== right.pageActivityTime)
     return right.pageActivityTime - left.pageActivityTime;
   const leftBoardUrl = /\/newapp\/(?:#\/)?BS(?:\b|[/?#])/i.test(String(left.candidate?.capture?.pageUrl || '')) ? 1 : 0;
   const rightBoardUrl = /\/newapp\/(?:#\/)?BS(?:\b|[/?#])/i.test(String(right.candidate?.capture?.pageUrl || '')) ? 1 : 0;
@@ -421,7 +429,7 @@ function selectSingleAuthoritativeBoard(candidates, { now = Date.now(), preferre
       usableTabs.every(other => coversNbaContracts(row.selected, other.selected))) : usableTabs;
     if (!authoritativeTabs.length) return { ok: false, error: 'no-complete-tab', authorityTabId: null, assessed };
     const authority = [...authoritativeTabs].sort((left, right) => {
-      if (league === 'NBA' && left.selected.pageActivityTime !== right.selected.pageActivityTime)
+      if (['NBA','EPL','UCL'].includes(league) && left.selected.pageActivityTime !== right.selected.pageActivityTime)
         return right.selected.pageActivityTime - left.selected.pageActivityTime;
       return tabPriority(left.tab, right.tab, preferredTabId);
     })[0];
@@ -512,7 +520,15 @@ function soccerAuthorityProjection(candidate, period, boardDate) {
       awayCode: game.awayCode, homeCode: game.homeCode, marketStatus,
       markets, periodsCovered: [period], periodStates: { [period]: marketStatus }, executable: false }];
   });
-  return { ...candidate, parsed: { ...candidate.parsed, games,
+  let capture = candidate.capture;
+  if (Array.isArray(capture.soccerScopeTimes)) {
+    const matched = capture.soccerScopeTimes.filter(item => item?.day === boardDate.slice(5) && item.period === period);
+    const scope = matched.length === 1 ? matched[0] : null;
+    capture = { ...capture, soccerSourceUpdateKind: scope?.kind,
+      soccerSourceUpdatedAt: Number.isSafeInteger(scope?.at) && scope.at > 0 && scope.at <= 8.64e15
+        ? new Date(scope.at).toISOString() : '' };
+  }
+  return { ...candidate, capture, parsed: { ...candidate.parsed, games,
     boardDate,
     pageLeagueLabel: candidate.parsed.league, periodsCovered: [period] } };
 }
@@ -540,15 +556,23 @@ export function selectAuthoritativeSoccerBoards(candidates, { now = Date.now(), 
   if (assessed.some(row => row.issues.some(issue => /conflict/i.test(issue)))) {
     return { ok: false, error: 'conflicting-duplicate-rows', assessed, selections: [] };
   }
-  const valid = assessed.filter(row => row.ok);
+  // An expired period may sit alongside fresh dates or a fresh other half.
+  // Permit only that single issue to reach the scoped time recheck below.
+  const valid = assessed.filter(row => row.ok || row.issues.length === 1
+    && row.issues[0] === 'stale-soccer-source-update' && Array.isArray(row.candidate.capture.soccerScopeTimes));
   const dates = [...new Set(valid.flatMap(row => row.candidate.parsed.games.map(game => game.boardDate)))].sort();
-  const selectedSources = new Map(), scopeSelections = [], conflicts = [], winners = [];
+  const selectedSources = new Map(), scopeSelections = [], conflicts = [], winners = [], expiredScopes = [];
   for (const boardDate of dates) for (const period of ['FT', 'HT', 'UNKNOWN']) {
     const projections = valid.map(row => ({ original: row, projection: soccerAuthorityProjection(row.candidate, period, boardDate) }))
       .filter(row => row.projection.parsed.games.length);
     if (!projections.length) continue;
     const selection = selectAuthoritativeBoard(projections.map(row => row.projection), { now, preferredTabId, league });
     if (!selection.ok) {
+      if (selection.error === 'no-complete-tab' && selection.assessed.every(row =>
+        row.issues.length === 1 && row.issues[0] === 'stale-soccer-source-update')) {
+        expiredScopes.push({ boardDate, period });
+        continue;
+      }
       const conflict = { ...selection, boardDate, period, assessed, selections: [], scopeSelections: [] };
       if (selection.error !== 'conflicting-duplicate-tabs') return { ...conflict, ok: false,
         diagnosticEvidence: soccerConflictEvidence(sources, league, period) };
@@ -557,7 +581,7 @@ export function selectAuthoritativeSoccerBoards(candidates, { now = Date.now(), 
     }
     const original = projections.find(row => row.projection === selection.selected.candidate)?.original;
     if (!original) return { ok: false, error: 'soccer-authority-source-missing', period, assessed, selections: [] };
-    winners.push({ boardDate, period, authorityTabId: selection.authorityTabId, original });
+    winners.push({ boardDate, period, authorityTabId: selection.authorityTabId, original, proof: selection.selected });
   }
   const blocked = new Set(conflicts.map(row => row.boardDate));
   if (blocked.size) {
@@ -573,32 +597,42 @@ export function selectAuthoritativeSoccerBoards(candidates, { now = Date.now(), 
   }
   // Commit winners only after all periods have been compared. An HT veto
   // must also discard the already selected FT projection of the same day.
-  for (const { boardDate, period, authorityTabId, original } of winners) {
+  for (const { boardDate, period, authorityTabId, original, proof } of winners) {
     if (blocked.has(boardDate)) continue;
     scopeSelections.push({ boardDate, period, authorityTabId });
     if (!selectedSources.has(original.candidate)) selectedSources.set(original.candidate, {
-      selected: original, authorityTabId: original.candidate.tabId,
+      selected: { ...original, ok: true, issues: [], pageActivityTime: proof.pageActivityTime,
+        pageActivityAt: proof.pageActivityAt }, authorityTabId: original.candidate.tabId,
       periodsCovered: [],
       boardDates: [],
       sourceScopes: [],
     });
     const source = selectedSources.get(original.candidate);
+    if (proof.pageActivityTime < source.selected.pageActivityTime) {
+      source.selected.pageActivityTime = proof.pageActivityTime;
+      source.selected.pageActivityAt = proof.pageActivityAt;
+    }
     if (!source.periodsCovered.includes(period)) source.periodsCovered.push(period);
     if (!source.boardDates.includes(boardDate)) source.boardDates.push(boardDate);
     let scope = source.sourceScopes.find(value => value.boardDate === boardDate);
     if (!scope) { scope = { boardDate, periodsCovered: [] }; source.sourceScopes.push(scope); }
     if (!scope.periodsCovered.includes(period)) scope.periodsCovered.push(period);
+    if (Array.isArray(original.candidate.capture.soccerScopeTimes)
+      && (!scope.pageActivityAt || proof.pageActivityTime < Date.parse(scope.pageActivityAt))) {
+      scope.pageActivityAt = proof.pageActivityAt;
+      scope.soccerSourceUpdateKind = proof.candidate.capture.soccerSourceUpdateKind;
+    }
   }
   const selections = [...selectedSources.values()];
   if (conflicts.length) {
     const diagnosticEvidence = soccerConflictEvidence(sources, league, conflicts[0].period);
-    return selections.length ? { ok: true, selections, scopeSelections, assessed, conflicts, diagnosticEvidence }
+    return selections.length ? { ok: true, selections, scopeSelections, assessed, conflicts, expiredScopes, diagnosticEvidence }
       : { ...conflicts[0], ok: false, conflicts, diagnosticEvidence };
   }
   // A saved subset is not proof that every scheduled match was captured.
   // Keep the bounded, read-only source dates/topology even when selection
   // succeeds so automatic diagnostics can explain a missing future board.
-  return selections.length ? { ok: true, selections, scopeSelections, assessed,
+  return selections.length ? { ok: true, selections, scopeSelections, assessed, expiredScopes,
     diagnosticEvidence: soccerConflictEvidence(sources, league, null) }
     : { ok: false, error: 'no-complete-tab', assessed, selections: [] };
 }
@@ -638,6 +672,10 @@ export function readerPayloadsByDate(payload, { soccerScopes = null } = {}) {
     if (scopes.length !== 1) return [];
     const scoped = scopeSoccerPayload(value, { version: SOCCER_SOURCE_SCOPE_VERSION,
       boardDate: value.boardDate, periodsCovered: scopes[0].periodsCovered });
+    if (scoped && scopes[0].pageActivityAt) {
+      scoped.pageActivityAt = scopes[0].pageActivityAt;
+      scoped.soccerSourceUpdateKind = scopes[0].soccerSourceUpdateKind;
+    }
     return scoped ? [scoped] : [];
   });
 }

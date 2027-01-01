@@ -22,7 +22,7 @@ function card(top,{corner=false,alt=false}={}){
 card(0);card(650,{alt:true});card(1300,{corner:true});
 const normalized=globalThis.Tai888SoccerCardNormalizer.normalize([{label:'英格蘭超級聯賽',fragments}],'EPL');
 assert.equal(normalized.tables[0].rows.length,2);assert.equal(normalized.diagnostics.excludedProps,1);
-const capture={...normalized,league:'EPL',pageLeagueLabel:'英格蘭超級聯賽',sourceHost:'www.tai888.in',pageUrl:'https://www.tai888.in/newapp/',observedAt:at};
+const capture={...normalized,league:'EPL',pageLeagueLabel:'英格蘭超級聯賽',sourceHost:'www.tai888.in',pageUrl:'https://www.tai888.in/newapp/',observedAt:at,soccerSourceUpdatedAt:at,soccerSourceUpdateKind:'DOCUMENT_LOAD'};
 const payload=parseTai888Capture(capture,new Date(now));
 assert.deepEqual(payload.parseIssues,[]);assert.equal(payload.games.length,1);
 assert.equal(payload.games[0].markets.length,4,'alternative lines remain distinct; unavailable 1X2 is not a zero quote');
@@ -70,16 +70,29 @@ if(process.argv.includes('--api')){
     const {createSessionToken}=await import('../lib/security.js');
     const {POST,GET,OPTIONS}=await import('../app/api/soccer/reader/route.js');
     const token=await createReaderToken({deviceId:'soccer-local-fixture'}),session=await createSessionToken();
-    const post=(body=wire,headers={})=>POST(new Request('https://fixture.invalid/api/soccer/reader',{method:'POST',headers:{Origin:`chrome-extension://${'a'.repeat(32)}`,Authorization:`Bearer ${token}`,'x-device-id':'soccer-local-fixture','x-reader-version':'2.1.34','content-type':'application/json',...headers},body:JSON.stringify(body)}));
+    const currentWire={...wire,readerVersion:'2.1.88',soccerSourceUpdateKind:'SOCCER_QUOTE_RENDER',
+      pageActivityAt:new Date(now-90000).toISOString()};
+    const post=(body=currentWire,headers={})=>POST(new Request('https://fixture.invalid/api/soccer/reader',{method:'POST',headers:{Origin:`chrome-extension://${'a'.repeat(32)}`,Authorization:`Bearer ${token}`,'x-device-id':'soccer-local-fixture','x-reader-version':body.readerVersion,'content-type':'application/json',...headers},body:JSON.stringify(body)}));
     assert.equal((await post(wire,{Authorization:''})).status,401);
     assert.equal((await post(wire,{Origin:'https://evil.invalid'})).status,403);
     assert.equal((await post(wire,{'x-device-id':'another-device'})).status,403);
     assert.equal((await post(corrupted)).status,422);assert.equal((await db.query("SELECT count(*)::int AS n FROM pg_tables WHERE tablename='sports_soccer_reader_observations_v2'")).rows[0].n,0);
+    const legacy=await post(wire);assert.equal(legacy.status,422);
+    assert.ok((await legacy.json()).issues.includes('SOCCER_READER_UPDATE_REQUIRED'));
+    for(const edit of [{soccerSourceUpdateKind:undefined},{soccerSourceUpdateKind:'SCAN'},
+      {pageActivityAt:new Date(now-180000).toISOString()},{pageActivityAt:new Date(now+1).toISOString()}]){
+      assert.equal((await post({...currentWire,...edit})).status,422);
+    }
     const saved=await post();assert.equal(saved.status,200,JSON.stringify(await saved.clone().json()));assert.equal((await saved.json()).persisted,true);assert.equal(await rowCount(),1);
     assert.equal((await post()).status,200);assert.equal(await rowCount(),1,'exact transport retries do not duplicate observations');
     const get=(query='league=EPL&date=2026-10-18',auth=true)=>GET(new Request(`https://fixture.invalid/api/soccer/reader?${query}`,{headers:auth?{cookie:`mlb_session=${session}`}:{}}));
     assert.equal((await get(undefined,false)).status,401);assert.equal((await get('league=NHL&date=2026-10-18')).status,400);
     const read=await get();assert.equal(read.status,200);assert.equal(read.headers.get('Cache-Control'),'no-store');const body=await read.json();assert.equal(body.games.length,1);assert.equal(body.games[0].officialGameId,'soccer:epl:123');assert.equal(body.executable,false);
+    assert.equal(body.observedAt,currentWire.pageActivityAt,'a newer scan must never renew the price');
+    assert.equal(body.sourceClocks[0].scannedAt,at);
+    assert.equal(body.sourceClocks[0].sourceUpdateKind,'SOCCER_QUOTE_RENDER');
+    assert.equal(body.games[0].markets[0].serverObservation.observedAt,currentWire.pageActivityAt);
+    assert.equal(body.games[0].fresh,false,'unconfirmed period is not a current goal market');
     assert.equal(body.periodBindingDiagnostics.version,'SOCCER-PERIOD-BINDING-DIAGNOSTICS-v1');assert.equal(body.periodBindingDiagnostics.candidateMarketCount,4);
     assert.equal((await get('league=UCL&date=2026-10-18')).status,200);assert.equal((await(await get('league=UCL&date=2026-10-18')).json()).games.length,0);
     assert.equal((await OPTIONS(new Request('https://fixture.invalid/api/soccer/reader',{headers:{Origin:'https://evil.invalid'}}))).status,403);

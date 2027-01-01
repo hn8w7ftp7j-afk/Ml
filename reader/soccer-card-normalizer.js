@@ -22,11 +22,15 @@
     }
     return out.length===count && !pending.length ? out : null;
   }
-  function normalize(sections, league) {
+  function normalize(sections, league, carryPaint) {
     const rows=[],tables=new Map(),identities=new Set(),issues=[];let label='',excluded=0,count=0;
     for (const section of (Array.isArray(sections)?sections:[]).slice(0,12)) {
       if (!globalThis.Tai888LeagueRegistry?.standardMarker(section.label, league)) continue;
-      const parts=(section.fragments||[]).filter(p => typeof p.text==='string' && clean(p.text) && Number.isFinite(p.top) && Number.isFinite(p.left)).map(p=>({...p,text:clean(p.text)}));
+      const parts=(section.fragments||[]).filter(p => typeof p.text==='string' && clean(p.text) && Number.isFinite(p.top) && Number.isFinite(p.left)).map(p=>{
+        const part={...p,text:clean(p.text)};
+        carryPaint?.(part,[p]);
+        return part;
+      });
       if (!parts.length || parts.length>2400) continue;
       const all=bands(parts);
       if (all.some(p => { const ids=globalThis.Tai888LeagueRegistry.identifyAll(p.text);return ids.some(id=>id!==league)
@@ -51,8 +55,9 @@
         const evidence=[]; let bad=false;
         for(let i=0;i<cols.length;i++) {
           const col=cols[i], left=i?(cols[i-1].left+col.left)/2:edge, right=cols[i+1]?(col.left+cols[i+1].left)/2:Infinity;
-          const raw=quoteRows(content.filter(p=>p.left>=left&&p.left<right&&!key(p.text)&&!/更多玩法/.test(p.text)),col.key==='moneyline'?3:2,col.key==='moneyline');
-          if(!raw){bad=true;break;}const scope=scopeFor(col);if(scope.status!=='EXCLUDED')evidence.push({key:col.key,period:scope.period,header:col.text,rawRows:col.key==='runline'?[raw[away],raw[home]]:raw});
+          const values=content.filter(p=>p.left>=left&&p.left<right&&!key(p.text)&&!/更多玩法/.test(p.text));
+          const raw=quoteRows(values,col.key==='moneyline'?3:2,col.key==='moneyline');
+          if(!raw){bad=true;break;}const scope=scopeFor(col);if(scope.status!=='EXCLUDED')evidence.push({key:col.key,period:scope.period,header:col.text,values,rawRows:col.key==='runline'?[raw[away],raw[home]]:raw});
         }
         if(bad){issues.push('SOCCER_CARD_QUOTES_AMBIGUOUS');continue;}
         const [,month,day,hour,minute]=start.match;
@@ -62,6 +67,8 @@
           const rawHeaders=['時間','主客隊伍',scoped.find(x=>x.key==='runline')?.header||'讓分',scoped.find(x=>x.key==='total')?.header||'大小盤',scoped.find(x=>x.key==='moneyline')?.header||'獨贏',...heading.parts.filter(part=>!key(part.text)).map(part=>part.text)];
           const periodEvidenceTruncated=clean(section.label).length>240||rawHeaders.length>12||rawHeaders.some(header=>header.length>160),headers=rawHeaders.slice(0,12).map(header=>header.slice(0,160));
           const sectionTitle=clean(section.label).slice(0,240),row={cells:[{pair:[`${month}-${day}`,`${hour.padStart(2,'0')}:${minute}`]},{pair:[teams[away].text,teams[home].text]},cell('runline'),cell('total'),cell('moneyline')]};
+          for(const [i,key] of [[2,'runline'],[3,'total']])
+            carryPaint?.(row.cells[i],scoped.find(item=>item.key===key)?.values||[]);
           const tableKey=JSON.stringify({sectionTitle,headers,periodEvidenceTruncated});if(!tables.has(tableKey))tables.set(tableKey,{sectionTitle,headers,...(periodEvidenceTruncated?{periodEvidenceTruncated:true}:{}),rows:[]});tables.get(tableKey).rows.push(row);rows.push(row);
         }
       }

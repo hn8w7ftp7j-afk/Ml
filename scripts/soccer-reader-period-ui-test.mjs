@@ -22,7 +22,7 @@ const sources=[{period:'FT',observedAt:freshAt(-180001)},{period:'HT',observedAt
 const original=structuredClone(sources),periods=plain(inspect.soccerReaderPeriods({sourceObservations:sources},now));
 assert.deepEqual(periods.map(item=>[item.period,item.label,item.fresh]),[['FT','全場',false],['HT','上半場',true],['UNKNOWN','期間待確認',true]]);
 assert.deepEqual(sources,original,'freshness presentation cannot mutate stored receipt evidence');
-for(const [offset,expected]of[[-180000,true],[-180001,false],[5000,true],[5001,false],[3600000,false]])assert.equal(inspect.soccerReaderPeriods({sourceObservations:[{period:'FT',observedAt:freshAt(offset)}]},now)[0].fresh,expected);
+for(const [offset,expected]of[[-179999,true],[-180000,false],[-180001,false],[0,true],[1,false],[5000,false],[5001,false],[3600000,false]])assert.equal(inspect.soccerReaderPeriods({sourceObservations:[{period:'FT',observedAt:freshAt(offset)}]},now)[0].fresh,expected);
 assert.equal(inspect.soccerReaderPeriods({sourceObservations:[{period:'FT',observedAt:'unparseable'}]},now)[0].fresh,false);
 assert.deepEqual(plain(inspect.soccerReaderPeriods({sourceObservations:[null,undefined,0,'bad',{period:'HT',observedAt:freshAt(-1)}]},now)).map(item=>item.period),['HT'],'malformed optional observations cannot crash the page or pose as valid receipts');
 for(const value of [null,undefined,{},'bad'])assert.deepEqual(plain(inspect.soccerReaderPeriods({sourceObservations:value},now)),[]);
@@ -56,7 +56,8 @@ const readerDetails=markup.indexOf('<details class="soccerDetails soccerReaderDe
 assert.ok(readerDetails>0,'raw board and maintenance tools start collapsed');
 assert.ok(markup.indexOf('按期間分開保存')<readerDetails,'source status stays visible without opening raw prices');
 assert.ok(markup.indexOf('class="soccerQuoteGame"')>readerDetails,'raw quotes remain available inside the disclosure');
-assert.match(markup,/全場 [\d:]+（待更新）/);assert.match(markup,/上半場 [\d:]+(?:｜|<\/p>)/);assert.doesNotMatch(markup,/上半場 [\d:]+（待更新）/,'a fresh HT quote is not called stale because the FT aggregate timestamp is older');
+assert.match(markup,/全場 2026-10-19 07:56:59（3 分 0 秒前）｜待更新/);
+assert.match(markup,/上半場 2026-10-19 07:59:00（1 分 0 秒前）<\/p>/,'a fresh HT source is not called stale because the FT aggregate timestamp is older');
 assert.match(markup,/按期間分開保存/);assert.match(markup,/白禮頓（主）對 水晶宮（客）/);assert.match(markup,/大 0\.84/);assert.match(markup,/大 0\.92/);assert.match(markup,/來源賽程初步配對，完整性待核對/);
 const scheduled={id:game.officialGameId,league:'epl',date,home:{name:'Brighton'},away:{name:'Arsenal'}};
 const derbyBody={...body,games:[{...game,awayRaw:'阿仙奴'}]};
@@ -95,3 +96,82 @@ assert.match(withSchedule(futureGame),/尚未收到新水位.*立即同步.*修�
 assert.doesNotMatch(withSchedule({...futureGame, status:'final'}),/尚未收到新水位/);
 await ui.load(body);
 assert.doesNotMatch(withSchedule(futureGame),/尚未收到新水位/);
+
+// Two different source heads may contain FT, but only one is current. A
+// server resolution applies to the specific goal quote, never its moneyline.
+const receipt=(period,offset,id)=>({period,observationId:id.repeat(64),observedAt:freshAt(offset),
+  firstFetchedAt:freshAt(-86400000),receivedAt:freshAt(offset+10),persistedAt:freshAt(offset+20)});
+const full=receipt('FT',-70000,'a'),half=receipt('HT',-180000,'b'),bound=receipt('UNKNOWN',-5000,'c');
+const priced=(source,water)=>({...market(source.period,water),serverObservation:source,periodEvidence:{period:source.period,status:'EXPLICIT'}});
+const confirmed={...priced(bound,.97),period:'FT',periodEvidence:{period:'UNKNOWN',status:'UNKNOWN'},
+  periodResolution:{originalPeriod:'UNKNOWN',resolvedPeriod:'FT',gameId:game.officialGameId,league:'epl',date,time:game.boardTime,observation:bound}};
+const moneyline={period:'UNKNOWN',kind:'MONEYLINE',unit:'GOALS',homeWater:1.6,awayWater:3.2,drawWater:2.1,serverObservation:bound};
+const mixed={...body,sourceObservations:[full,half,bound],games:[{...game,markets:[priced(full,.84),priced(half,.92),confirmed,
+  {...confirmed,line:'2.5',overWater:.98},moneyline]}]};
+const archived='歷史與待核對盤口（非現盤）',active=html=>html.split(archived)[0];
+await ui.load(mixed);markup=withSchedule(futureGame);
+assert.match(active(markup),/賽前讓球與大小 2 筆.*另存 3 筆/);
+assert.match(active(markup),/全場（已核對） 2026-10-19 07:59:55（5 秒前）/);
+assert.match(active(markup),/大 0\.97.*大 0\.98/,'keep every goal line in one newer bound FT batch');
+assert.doesNotMatch(active(markup),/大 0\.84|大 0\.92|主 1\.6/);
+assert.match(markup,/已有更新批次.*大 0\.84.*上半場｜待更新.*大 0\.92/);
+assert.match(markup,/獨贏原始紀錄.*期間待確認.*主 1\.6/);
+const liveRows=(raw,board,at)=>inspect.readerRows(raw,inspect.soccerReaderPeriods(board,at),at,false).current;
+assert.equal(liveRows(mixed.games[0],mixed,now+5000).length,2);
+const wrongScope={...confirmed,periodResolution:{...confirmed.periodResolution,league:'ucl'}};
+assert.equal(liveRows({...game,markets:[wrongScope]},mixed,now).length,0,'a foreign resolution cannot turn an unknown source into FT');
+const sameBatch={...bound,period:'FT'};
+assert.equal(liveRows({...game,markets:[confirmed,priced(sameBatch,.89)]},{...mixed,sourceObservations:[sameBatch,bound]},now).length,2,
+  'one immutable observation can contain both explicit and confirmed FT lines');
+assert.equal(liveRows(mixed.games[0],mixed,now+175000).length,0,'a quiet board expires exactly three minutes from the latest period capture');
+assert.equal(liveRows({...mixed.games[0],boardTime:'08:00'},mixed,now).length,0,'a cached prestart flag cannot bypass kickoff');
+const newFull=receipt('FT',-1000,'f');
+assert.equal(liveRows({...mixed.games[0],markets:[confirmed,priced(newFull,.89)]},{...mixed,sourceObservations:[newFull,half,bound]},now)[0].market.overWater,.89);
+const newHalf=receipt('HT',-2000,'d'),oldFull=receipt('FT',-86401000,'e');
+const dated={...body,sourceObservations:[oldFull,newHalf],games:[{...game,markets:[priced(oldFull,.88),priced(newHalf,.96)]}]};
+await ui.load(dated);markup=withSchedule(futureGame);
+assert.match(active(markup),/全場 2026-10-18 07:59:59（1 天前）｜待更新/);
+assert.match(active(markup),/上半場 2026-10-19 07:59:58（2 秒前）/);
+assert.doesNotMatch(active(markup),/大 0\.88/);assert.match(active(markup),/大 0\.96/);
+await ui.load(Error('offline'));markup=withSchedule(futureGame);
+assert.match(markup,/原盤更新失敗.*offline/);assert.doesNotMatch(active(markup),/大 0\.96/);assert.match(markup,/更新失敗.*大 0\.96/);
+for(const invalid of [{serverObservation:null},{serverObservation:full},{periodEvidence:{period:'UNKNOWN'}}]){
+  await ui.load({...dated,games:[{...game,markets:[{...priced(newHalf,.96),...invalid}]}]});
+  assert.doesNotMatch(active(withSchedule(futureGame)),/大 0\.96/,'missing or mismatched period receipts do not borrow sibling freshness');
+}
+console.log('PASS Reader quote isolation: Taiwan capture dates, strict expiry, newest bound FT, separate unknown moneyline, stale sibling, failed update and missing receipts');
+
+const sourceClock=(source,kind,scannedAt=freshAt(-500))=>({period:source.period,observationId:source.observationId,
+  observedAt:source.observedAt,readerVersion:kind?manifest.version:'2.1.87',scannedAt,sourceUpdateKind:kind});
+const scanOnly={...body,sourceObservations:[newFull,newHalf],sourceClocks:[sourceClock(newFull,null),sourceClock(newHalf,undefined)],
+  games:[{...game,markets:[priced(newFull,.84),priced(newHalf,.96)]}]};
+await ui.load(scanOnly);markup=withSchedule(futureGame);
+assert.match(active(markup),/賽前讓球與大小 0 筆.*另存 2 筆/);
+assert.match(active(markup),/全場 僅掃描 2026-10-19 07:59:59（0 秒前）｜來源時間未驗證/);
+assert.match(active(markup),/舊版 Reader 只記錄掃描時間.*僅供歷史查閱/);
+assert.ok(markup.indexOf('舊版 Reader')<markup.indexOf('<details'),'show upgrade help before opening the saved archive');
+assert.equal(markup.split(downloadHref).length,2,'one link to the current packaged Reader for legacy boards');
+assert.doesNotMatch(active(markup),/大 0\.84|大 0\.96/);
+assert.match(markup,/歷史與待核對盤口.*大 0\.84.*大 0\.96/);
+await ui.load({...legacy,sourceClocks:[],timeEvidence:'LEGACY_ACQUISITION_UNKNOWN',observedAt:freshAt(-1000)});
+assert.match(active(withSchedule(futureGame)),/賽前讓球與大小 0 筆.*僅掃描.*來源時間未驗證.*舊版 Reader/);
+const checked={...scanOnly,sourceClocks:[sourceClock(newFull,'DOCUMENT_LOAD'),sourceClock(newHalf,'SOCCER_QUOTE_RENDER')]};
+await ui.load(checked);markup=withSchedule(futureGame);
+assert.doesNotMatch(markup,/舊版 Reader|來源時間未驗證/);
+assert.match(active(markup),/全場 頁面載入 2026-10-19 07:59:59（1 秒前）｜掃描/);
+assert.match(active(markup),/上半場 盤口重繪 2026-10-19 07:59:58（2 秒前）｜掃描/);
+assert.match(active(markup),/大 0\.84.*大 0\.96/);
+const recentScan={...dated,sourceClocks:[sourceClock(oldFull,'DOCUMENT_LOAD'),sourceClock(newHalf,'SOCCER_QUOTE_RENDER')]};
+await ui.load(recentScan);markup=withSchedule(futureGame);
+assert.match(active(markup),/全場 頁面載入 2026-10-18.*掃描 2026-10-19.*待更新/);
+assert.doesNotMatch(active(markup),/大 0\.88/,'a fresh scan cannot renew an expired source');
+assert.match(active(markup),/大 0\.96/);
+for(const invalid of [[],[{...checked.sourceClocks[0],period:'HT'}],[{...checked.sourceClocks[0],observationId:newHalf.observationId}],
+  [{...checked.sourceClocks[0],observedAt:freshAt(-1001)}],[sourceClock(newFull,'UNKNOWN')],[sourceClock(newFull,'DOCUMENT_LOAD',freshAt(1))],
+  [sourceClock(newFull,'DOCUMENT_LOAD',freshAt(-3000))],[checked.sourceClocks[0],checked.sourceClocks[0]]]){
+  const uncertain={...checked,sourceClocks:[...invalid,checked.sourceClocks[1]]};
+  const rows=liveRows(uncertain.games[0],uncertain,now);
+  assert.equal(rows.length,1,'an invalid clock cannot verify a sibling or suppress a separately verified period');
+  assert.equal(rows[0].market.period,'HT');
+}
+console.log('PASS Reader source clocks: scan-only archives and upgrade, explicit source times, separate periods, clock proof scope and rescan expiry');

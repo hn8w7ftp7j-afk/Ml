@@ -238,8 +238,15 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       }
       timer = setTimeout(poll, interval);
     };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') { clearTimeout(timer); poll(); }
+    };
     timer = setTimeout(poll, interval);
-    return () => { cancelled = true; clearTimeout(timer); };
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', onVisible);
+    return () => {
+      cancelled = true; clearTimeout(timer);
+      if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', onVisible);
+    };
   }, [active, trackBoard, location.view, location.date]);
 
   useEffect(() => {
@@ -330,6 +337,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
   // Keep expired or unresolved quotes available in the Reader history. Only a
   // fresh, joined fixture belongs in the open-market rankings and job list.
   const games = marketView ? readerGames.filter(game => game.readerMarketFresh === true
+    && (!Object.hasOwn(game, 'readerPrices') || !error && game.readerPrices?.some(q => Date.now() - Date.parse(q.observedAt) < 180000))
     && game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()) : readerGames;
   const readerDates = board?.readerDates || [];
   const analysisTargets = [...new Map(games.filter(game => game.league === location.league.toLowerCase()

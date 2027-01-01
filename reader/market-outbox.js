@@ -26,6 +26,11 @@ export function marketArchivePayload(input) {
     payload.nbaSourceUpdatedAt = input.nbaSourceUpdatedAt;
     payload.nbaSourceUpdateKind = input.nbaSourceUpdateKind;
   }
+  if (['EPL','UCL'].includes(input.league) && input.soccerSourceUpdateKind !== undefined) {
+    if (!['DOCUMENT_LOAD','SOCCER_QUOTE_RENDER'].includes(input.soccerSourceUpdateKind))
+      throw Error('MARKET_ARCHIVE_SOCCER_ACTIVITY_INVALID');
+    payload.soccerSourceUpdateKind = input.soccerSourceUpdateKind;
+  }
   payload.pageUrl = sanitizeTai888PageUrl(input.pageUrl);
   if (!payload.pageUrl) throw Error('MARKET_ARCHIVE_SOURCE_INVALID');
   const marketKeys = ['kind', 'unit', 'line', 'lineSide', 'awayWater', 'homeWater', 'overWater', 'underWater', 'drawWater', 'rawRows', 'period'];

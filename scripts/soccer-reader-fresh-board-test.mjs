@@ -40,10 +40,20 @@ for(const [ft,ht,fresh] of [[at,stale,true],[stale,at,true],[at,at,true],[stale,
     schedule:loadSchedule,storageConfigured:()=>true});
   const tasks=await loadSoccerAnalysisBoard('EPL',hinted.date,{now,openOnly:true,loadReader,loadSchedule});
   assert.equal(display.games[0].readerMarketFresh,fresh);
+  const prices=display.games[0].readerPrices;
+  assert.equal(prices.length,[ft,ht].filter(t=>t===at).length*2,'no renewal by sibling period');
+  for(const price of prices){
+    assert.equal(price.observedAt,at);
+    assert.equal(price.line,'3平');
+    assert.equal(price.water,price.side==='over'?.9:.95);
+    assert.equal(Object.hasOwn(price,'serverObservation'),false);
+  }
+  assert.equal(Object.hasOwn(display.cohortGames[0],'readerPrices'),false,'no mutation of official fixtures');
   assert.deepEqual(display.games.filter(g=>g.readerMarketFresh).map(g=>g.id),tasks.tasks.map(t=>t.game.id));
   assert.equal(tasks.total,fresh?1:0);
 }
 for(const [label,change]of [
+  ['exact expiry boundary',s=>{s.games[0].markets[0].serverObservation.observedAt=new Date(now-180000).toISOString();}],
   ['all periods stale',s=>{for(const m of s.games[0].markets)m.serverObservation={observedAt:stale};s.observedAt=at;}],
   ['aggregate receipt missing',s=>{for(const m of s.games[0].markets)delete m.serverObservation;s.observedAt=at;}],
   ['market time missing',s=>{for(const m of s.games[0].markets)m.serverObservation={};s.observedAt=at;}],

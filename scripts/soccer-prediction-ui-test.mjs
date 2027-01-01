@@ -91,6 +91,20 @@ const show = ({ game, result, now: clock }) => soccerQuoteScorePresentation({ re
   quote: result.directions[0].quotes[0], displayGame: game, now: clock });
 const rank = ({ game, result, now: clock }) => buildSoccerRanking([game], { [game.id]: { status: 'done', data: result } }, { now: clock });
 if (!producerOnly) for (const league of ['epl', 'ucl']) {
+  const live = marketFixture(league, 'FT', 'HANDICAP_HOME', 'reader-live');
+  const source = live.result.directions[0].quotes[0];
+  const price = { period: source.period, kind: source.kind, line: source.line, lineSide: source.lineSide,
+    side: source.side, water: source.water, observedAt: new Date(now).toISOString() };
+  const withPrices = readerPrices => ({...live,game:{...live.game,readerMarketFresh:true,readerPrices}});
+  assert.equal(rank(withPrices([price])).entries.length,1,'a matching fresh display quote cannot change analysis authority');
+  for(const prices of [[],...[{line:'2+25'},{water:price.water+.001},{side:'away'},{lineSide:'home'},{period:'HT'},
+      {kind:'TOTAL'},{observedAt:new Date(now-180000).toISOString()},{observedAt:new Date(now+1).toISOString()}]
+      .map(change=>[{...price,...change}]),[price,{...price,line:'1+75'}]]){
+    const display=withPrices(prices);
+    assert.equal(rank(display).entries.length,0,'cached analysis cannot survive a changed, closed or expired board');
+    assert.equal(soccerHighScoreCandidates([display.game],{[display.game.id]:{status:'done',data:display.result}},
+      {league,date:display.game.date,now}).candidates.length,0,'the high-score reminder uses the same live prices');
+  }
   const value = fixture(league), before = JSON.stringify(value), presentation = show(value);
   assert.equal(presentation.scoreKind, 'PREDICTION'); assert.equal(presentation.status, 'PREDICTION_QUALIFIED');
   assert.equal(presentation.score, 8); assert.equal(presentation.eligiblePrediction, true); assert.equal(presentation.eligible, false);
@@ -331,6 +345,11 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   three.result.directions[0].quotes.push(fixture(league, .528, .4363, 'render-second').result.directions[0].quotes[0],
     fixture(league, .6941, .5666, 'render-highest').result.directions[0].quotes[0]);
   const winnerKey = rank(three).entries[0].stableKey;
+  // The original price predates the analysis. Never label a quote with the
+  // time of calculation, a later receipt, or the kickoff.
+  const winnerQuote = rank(three).entries[0].quote;
+  winnerQuote.provenance.observedAt = new Date(now - 73000).toISOString();
+  winnerQuote.predictionQualification.quoteIdentity = soccerQuoteIdentity(winnerQuote);
   for (const view of ['ranking', 'order']) {
     rankingView = view; stateIndex = 0;
     const compact = renderToStaticMarkup(rankingContext.SoccerRanking({ games: [three.game],
@@ -338,6 +357,9 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
     assert.equal((compact.match(/class="soccerRankRow"/g) || []).length, 1, `${view} renders only the winning alternative`);
     assert.ok(compact.includes(`data-soccer-rank-key="${winnerKey}"`));
     assert.match(compact, /W 69.41%/);
+    const visible = compact.split('<details')[0];
+    assert.match(visible,/原盤時間 <time dateTime="2026-11-09T23:58:47.000Z">2026\/11\/10\s+07:58:47<\/time>（台灣）｜1 分 13 秒前/);
+    assert.match(visible,/開賽時間 2026\/11\/10\s+09:00:00/);
   }
   rankingView = 'ranking';
 
@@ -351,6 +373,8 @@ if (!producerOnly) for (const league of ['epl','ucl']) {
   result.directions.push(marketFixture(league,'HT','HANDICAP_HOME','half-price',.13,.08).result.directions[0]);
   const states={[game.id]:{status:'done',data:result}};
   const [full,half]=result.directions.map(d=>d.quotes[0]);
+  half.provenance.observedAt=new Date(now-17000).toISOString();
+  half.predictionQualification.quoteIdentity=soccerQuoteIdentity(half);
   const original=JSON.stringify(result);
   const saved={...full,id:'ft-old',date:game.date,league,gameId:game.id,status:'OPEN',line:'1+50',water:.91,stake:10000};
   for (const view of ['ranking','order']) for (const market of ['all','HT:HANDICAP']) {
@@ -368,6 +392,7 @@ if (!producerOnly) for (const league of ['epl','ucl']) {
       const html=renderToStaticMarkup(rankingContext.SoccerRanking({games:[game],states,now,run:()=>{}}));
       const watch=html.match(/<section [^>]*aria-label="上半觀察"[^>]*>(.*?)<\/section>/s)?.[1];
       assert.ok(watch && watch.includes('data-soccer-watch-key='));
+      assert.match(watch.split('<details')[0],/原盤時間 .*07:59:43<\/time>（台灣）｜17 秒前/);
       assert.match(watch,/紀錄實際下注/);
       assert.doesNotMatch(watch,/方向第|高分推薦|data-soccer-rank-key|data-pick-state="recommended"/);
       assert.doesNotMatch(html,/目前沒有通過/);
@@ -536,14 +561,15 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
     for (const [state, clock, quote, revision] of [[saved, later, original, result.revision], [restored, now, archivedQuote, archive.revision]]) {
       ledger.records = [];
       const html = renderHistory(state, clock);
-      const heading = html.indexOf('上次分析｜盤口待更新');
-      assert.ok(heading >= 0);
-      const section = html.slice(heading, html.indexOf('</section>', heading));
+      const section = html.match(/<details class="soccerDetails soccerHistoricalResult"><summary>歷史盤（非現盤）｜上次達標 1 個方向<\/summary>(.*?)<\/details>/s)?.[1];
+      assert.ok(section, 'historical prices start collapsed outside the active count');
+      assert.doesNotMatch(section, /<b>|方向第|data-soccer-rank-key=/);
+      assert.match(section, state===saved ? /3 分 0 秒前/ : /4 分 0 秒前/);
       assert.ok(section.includes(quote.label)); assert.ok(section.includes(String(quote.water)));
       assert.match(section, /8\.00%/); assert.match(section, /5\.00%/); assert.match(section, /原盤時間/);
       assert.match(section, /<button/); assert.doesNotMatch(section, /重新分析/);
       assert.doesNotMatch(section, /data-pick-state="recommended"|高分推薦/);
-      assert.match(html, /目前 0 個候選方向｜上次達標 1 個方向/);
+      assert.match(html, /目前 0 個候選方向<\/p>/);
       assert.doesNotMatch(html, /class="emptySmall"|查看全部分析分數/);
       const {body, key} = clickRecord();
       assert.equal(body.action, 'record'); assert.equal(body.alreadyPlaced, true);
@@ -556,6 +582,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
       assert.doesNotMatch(occupiedHistory,/data-soccer-history-key=/,'a recorded side never reappears as a historical candidate');
       assert.match(occupiedHistory,/data-soccer-receipt="saved-bet"/);
       assert.match(occupiedHistory,/已下注 ✓/);
+      assert.match(occupiedHistory,/已鎖定下注時的盤口與水位/);
       assert.match(occupiedHistory,/原盤 2-50｜水位 0.8/);
       assert.doesNotMatch(occupiedHistory,/高分推薦|紀錄實際下注/);
       assert.equal(clickRecord().body.action,'cancel');

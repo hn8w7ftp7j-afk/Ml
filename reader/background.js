@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.87';
+const VERSION = '2.1.88';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -357,6 +357,12 @@ function needsNbaSourceRefresh(payload, confirmedDay, now) {
     ? NBA_RELOAD_LEAD_MS : AUTO_SYNC_PERIOD_MINUTES * 60_000;
   return current > previous && previous + NBA_SOURCE_TTL_MS <= now + lead;
 }
+function needsSoccerSourceRefresh(payload, confirmedDay, now) {
+  if (!['EPL', 'UCL'].includes(payload.league)) return false;
+  const previous = Date.parse(confirmedDay.saveReceipt?.observedAt || '');
+  return !Number.isFinite(previous) || Date.parse(payload.pageActivityAt) > previous
+    && previous + 180_000 <= now + AUTO_SYNC_PERIOD_MINUTES * 60_000;
+}
 function confirmedReaderSaveReceipt(data, payload, payloadHash) {
   const invalid = () => { throw Object.assign(new Error('伺服器未確認盤口永久保存，將自動重試'), { code: 'INVALID_RESPONSE' }); };
   const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -390,8 +396,10 @@ function confirmedReaderSaveReceipt(data, payload, payloadHash) {
         gameCount: capture.gameCount, coverageComplete: false, closingLineVerified: false };
     }
   } else if (['EPL', 'UCL', 'NHL'].includes(league)) {
+    const expectedSourceTime = league !== 'NHL' && payload.soccerSourceUpdateKind
+      ? payload.pageActivityAt : payload.observedAt;
     if (data.persisted !== true || !hash(data.revision) || !timestamp(data.observedAt)
-      || Date.parse(data.observedAt) !== Date.parse(payload.observedAt)) invalid();
+      || Date.parse(data.observedAt) !== Date.parse(expectedSourceTime)) invalid();
     receipt.evidenceType = league === 'NHL' ? 'NHL_OBSERVATION' : 'SOCCER_OBSERVATION';
     receipt.persisted = true; receipt.revision = data.revision; receipt.observedAt = iso(data.observedAt);
     if (league !== 'NHL') {
@@ -447,6 +455,15 @@ function sanitizeCapture(raw) {
       nbaSourceUpdatedAt: iso(input.nbaSourceUpdatedAt),
       nbaSourceUpdateKind: ['DOCUMENT_LOAD','NBA_MARKET_CHANGE','NBA_QUOTE_RENDER'].includes(input.nbaSourceUpdateKind)
         ? input.nbaSourceUpdateKind : null,
+    } : {}),
+    ...(['EPL','UCL'].includes(league) ? {
+      soccerSourceUpdatedAt: iso(input.soccerSourceUpdatedAt),
+      soccerSourceUpdateKind: ['DOCUMENT_LOAD','SOCCER_QUOTE_RENDER'].includes(input.soccerSourceUpdateKind)
+        ? input.soccerSourceUpdateKind : null,
+      ...(Array.isArray(input.soccerScopeTimes) ? { soccerScopeTimes: input.soccerScopeTimes.slice(0, 120)
+        .filter(item => /^\d\d-\d\d$/.test(item?.day) && ['FT','HT','UNKNOWN'].includes(item.period)
+          && ['DOCUMENT_LOAD','SOCCER_QUOTE_RENDER'].includes(item.kind) && Number.isSafeInteger(item.at))
+        .map(({ day, period, kind, at }) => ({ day, period, kind, at })) } : {}),
     } : {}),
     ...(['NHL','EPL','UCL'].includes(league) ? { pageLeagueLabel: String(input.pageLeagueLabel || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 100) } : {}),
     sourceHost: safeHost(`https://${input.sourceHost || ''}`) || safeHost(input.pageUrl), pageUrl: safeUrl(input.pageUrl), frameUrl: safeUrl(input.frameUrl), observedAt: iso(input.observedAt),
@@ -1003,7 +1020,7 @@ const NBA_DOCUMENT_RECEIPT = 'nbaDocumentRecoveryV1';
 const NBA_REJECTED_DOCUMENT = 'nbaRejectedDocumentV1';
 const NBA_DOCUMENT_MAX_AGE = 30 * 60_000;
 
-async function nbaDocumentKey(tab, frames, boardFrameId) {
+async function readerDocumentKey(tab, frames, boardFrameId) {
   if (!tab || frameSourceKind(tab.url) !== 'tai888' || !Array.isArray(frames) || !frames.length
     || !frames.every(frame => Number.isInteger(frame.frameId) && frame.documentId && frame.url)
     || !frames.some(frame => frame.frameId === 0 && frameSourceKind(frame.url) === 'tai888')
@@ -1029,7 +1046,7 @@ async function rememberRejectedNbaSource(tabs, scan, sources, payload) {
   const { tabId, frameId } = source.selected.candidate;
   const document = scan.documents.get(tabId);
   if (!document?.sourceFramesReplied || !onlyNbaInTab(scan, tabId)) return;
-  const key = await nbaDocumentKey(tabs.find(tab => tab.id === tabId), document.frames, frameId);
+  const key = await readerDocumentKey(tabs.find(tab => tab.id === tabId), document.frames, frameId);
   if (key) await store.set({ [NBA_REJECTED_DOCUMENT]: {
     tabId, frameId, key, boardDate: payload.boardDate, sourceTime: payload.nbaSourceUpdatedAt,
   } });
@@ -1042,7 +1059,7 @@ async function rememberNbaDocument(tabs, scan, sources, now = Date.now()) {
   const complete = scan.documents.get(tabId);
   if (!complete?.sourceFramesReplied || !onlyNbaInTab(scan, tabId)
     || !sources.every(({ selected }) => selected.candidate.tabId === tabId && selected.candidate.frameId === frameId)) return;
-  const key = await nbaDocumentKey(tabs.find(tab => tab.id === tabId), complete.frames, frameId);
+  const key = await readerDocumentKey(tabs.find(tab => tab.id === tabId), complete.frames, frameId);
   if (!key) return;
   const old = (await store.get(NBA_DOCUMENT_RECEIPT))[NBA_DOCUMENT_RECEIPT];
   await store.set({ [NBA_DOCUMENT_RECEIPT]: { tabId, frameId, key, confirmedAt: now, firstMiss: null,
@@ -1077,7 +1094,7 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now(), early = fal
   const saved = (await store.get(NBA_DOCUMENT_RECEIPT))[NBA_DOCUMENT_RECEIPT];
   if (!saved) return 'NO_RECEIPT';
   const tab = tabs.find(item => item.id === saved.tabId), document = scan.documents.get(saved.tabId);
-  const key = await nbaDocumentKey(tab, document?.frames, saved.frameId);
+  const key = await readerDocumentKey(tab, document?.frames, saved.frameId);
   if (!key || key !== saved.key || now < saved.confirmedAt || now - saved.confirmedAt > NBA_DOCUMENT_MAX_AGE
     || !onlyNbaInTab(scan, saved.tabId)
     || (document.anyAnswer && !scan.candidates.some(item => item.tabId === saved.tabId && item.frameId === saved.frameId && item.parsed.league === 'NBA'))) {
@@ -1108,7 +1125,7 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now(), early = fal
   if (!early && !stale && now - saved.firstMiss < RECOVERY_COOLDOWN_MS) return;
   if ((selected || early) && !await unattendedNbaTab(tab, document.frames, early)) return 'PROTECTED';
   const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
-  if (await nbaDocumentKey(tab, frames, saved.frameId) !== key) return 'SOURCE_CHANGED';
+  if (await readerDocumentKey(tab, frames, saved.frameId) !== key) return 'SOURCE_CHANGED';
   const current = await chrome.tabs.get(tab.id);
   if (current.id !== tab.id || current.url !== tab.url || current.active !== tab.active
     || current.discarded || current.status !== 'complete' || current.pendingUrl) return 'SOURCE_CHANGED';
@@ -1288,8 +1305,9 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
           ? '同聯盟分頁盤口不一致，已停止同步；請只保留正確盤日的分頁後再同步'
           : selection.assessed?.flatMap(item => item.issues || []).slice(0, 3).join('、');
       const sourceIssue = selection.assessed?.[0]?.issues?.[0];
-      const onlySourceIssue = league === 'NBA' && selection.error === 'no-complete-tab'
-        && ['stale-nba-source-update','missing-nba-source-update','future-nba-source-update'].includes(sourceIssue)
+      const onlySourceIssue = selection.error === 'no-complete-tab'
+        && (league === 'NBA' && ['stale-nba-source-update','missing-nba-source-update','future-nba-source-update'].includes(sourceIssue)
+          || soccer && ['stale-soccer-source-update','missing-soccer-source-update','future-soccer-source-update'].includes(sourceIssue))
         && selection.assessed.every(item => item.issues.length === 1 && item.issues[0] === sourceIssue);
       statuses[league] = { ok: false, state: 'error', league, diagnosticCode: onlySourceIssue ? sourceIssue : selection.error,
         ...(onlySourceIssue && sourceIssue === 'stale-nba-source-update' && nbaRecovery ? { sourceRecovery: nbaRecovery } : {}),
@@ -1307,6 +1325,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
           ? 'NBA 原盤未確認更新，已要求重整。等待新盤確認後才恢復上傳。'
           : league === 'NBA' && selection.assessed?.some(item => item.issues.some(issue => issue.endsWith('-nba-source-update')))
           ? 'NBA 原盤未確認更新，已暫停上傳。請在原盤分頁按「修復讀取」或重新整理，再同步。'
+          : soccer && selection.assessed?.some(item => item.issues.some(issue => issue.endsWith('-soccer-source-update')))
+          ? `${LABELS[league]}原盤${sourceIssue === 'stale-soccer-source-update' ? '已達 3 分鐘未確認更新' : '更新時間無法確認'}，暫停上傳。請重新整理 Tai888 足球分頁後再同步。`
           : `${LABELS[league]}已讀取，但檢查未通過${detail ? `：${detail}` : ''}`, readerVersion: VERSION };
       continue;
     }
@@ -1338,6 +1358,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       // the server. Each dated upload retains its intact original raw frame.
       const sourcePayload = soccer ? { ...selected.candidate.parsed } : selected.candidate.parsed;
       Object.assign(sourcePayload, { league, readerVersion: VERSION, deviceId: stored.deviceId, pageActivityAt: selected.pageActivityAt, expectedGameCount: selected.expectedGameCount, detectedGameCount: selected.detectedGameCount });
+      if (soccer) sourcePayload.soccerSourceUpdateKind = selected.candidate.capture?.soccerSourceUpdateKind;
       if (league === 'NBA') Object.assign(sourcePayload, {
         nbaSourceUpdatedAt: selected.pageActivityAt, nbaSourceUpdateKind: selected.candidate.capture.nbaSourceUpdateKind,
       });
@@ -1358,6 +1379,12 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       continue;
     }
     const accepted = [], failures = [], confirmedSoccerScopes = [];
+    if (soccer) for (const { boardDate, period } of selection.expiredScopes || []) {
+      const issue = { boardDate, periodsCovered: [period], diagnosticCode: 'stale-soccer-source-update',
+        error: '部分盤口已達 3 分鐘未確認更新，請重新整理 Tai888 足球分頁' };
+      failures.push(issue);
+      results.push({ league, ...issue, ok: false });
+    }
     for (const payload of payloads) {
       const periodsCovered = soccer ? (payload.periodsCovered?.length ? payload.periodsCovered : ['UNKNOWN']) : null;
       const periodKey = soccer ? periodsCovered.join('+') : '';
@@ -1373,7 +1400,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
           const receipt = stored.readerStatuses?.[league]?.dateStatuses?.find(item => item.boardDate === payload.boardDate
             && (!soccer || (item.periodsCovered?.length ? item.periodsCovered.join('+') : 'UNKNOWN') === periodKey));
           if (readerSaveReceiptMatches(receipt?.saveReceipt, league, payload.boardDate, payloadHash)
-            && !needsNbaSourceRefresh(payload, receipt, checkedAt)) {
+            && !needsNbaSourceRefresh(payload, receipt, checkedAt)
+            && !needsSoccerSourceRefresh(payload, receipt, checkedAt)) {
             accepted.push(receipt); results.push({ league, boardDate: payload.boardDate, ...(soccer ? { periodsCovered } : {}), ok: true, skipped: true }); continue;
           }
         }
@@ -1484,7 +1512,7 @@ async function nbaRepairSource(tab, scan) {
     || tab.status !== 'complete' || tab.pendingUrl || tab.discarded || !onlyNbaInTab(scan, tab.id)) return null;
   const { frameId } = scan.candidates[0];
   if (!scan.candidates.every(row => row.tabId === tab.id && row.frameId === frameId && row.parsed?.league === 'NBA')) return null;
-  const key = await nbaDocumentKey(tab, document.frames, frameId);
+  const key = await readerDocumentKey(tab, document.frames, frameId);
   if (!key) return null;
   const current = { key, tabId: tab.id, frameId };
   if (staleNbaDocument(scan, current, Date.now())) return current;
@@ -1506,6 +1534,23 @@ async function nbaRepairSource(tab, scan) {
   return key === saved.key ? saved : null;
 }
 
+// A responsive but frozen soccer page should not turn an explicit repair
+// into another scan of the same DOM. Preserve unrelated and mixed tabs.
+async function soccerRepairSource(tab, scan) {
+  const document = scan.documents?.get(tab.id);
+  if (!document?.sourceFramesReplied || !scan.candidates.length || tab.active !== true
+    || tab.status !== 'complete' || tab.pendingUrl || tab.discarded) return null;
+  const { frameId } = scan.candidates[0];
+  if (!scan.candidates.every(row => row.tabId === tab.id && row.frameId === frameId)
+    || [...scan.candidates, ...scan.sections, ...scan.emptyCaptures, ...scan.soccerLayouts]
+      .some(item => !['EPL','UCL'].includes(item.parsed?.league || item.league))) return null;
+  const checks = scan.candidates.map(candidate => assessBoardCandidate(candidate, Date.now()));
+  if (!checks.some(row => row.issues.includes('stale-soccer-source-update'))
+    || checks.some(row => row.issues.some(issue => issue !== 'stale-soccer-source-update'))) return null;
+  const key = await readerDocumentKey(tab, document.frames, frameId);
+  return key ? { key, frameId } : null;
+}
+
 // Only the explicit repair action may reload a partially responsive tab.
 let lastRepairReload = {};
 async function repairReader(target) {
@@ -1517,7 +1562,8 @@ async function repairReader(target) {
   const partial = scan.partialTabs[0];
   const responsive = !partial && !scan.silentTabIds.length;
   const nbaSource = responsive && await nbaRepairSource(tab, scan);
-  if (responsive && !nbaSource) return syncNow('manual', tab.id);
+  const source = nbaSource || responsive && await soccerRepairSource(tab, scan);
+  if (responsive && !source) return syncNow('manual', tab.id);
   if (partial) {
     const live = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
     const sameShell = partial.topDocumentId && live?.some(frame => frame.frameId === 0 && frame.documentId === partial.topDocumentId
@@ -1526,14 +1572,15 @@ async function repairReader(target) {
       && partial.missingChildren.some(child => child.frameId === frame.frameId && child.documentId === frame.documentId));
     if (!sameShell || !sameChild) return { ok: false, message: '無法確認原分頁框架，請等畫面載入後再同步。' };
   }
-  if (nbaSource) {
+  const sport = nbaSource ? 'NBA' : '足球';
+  if (source) {
     const live = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
-    if (await nbaDocumentKey(tab, live, nbaSource.frameId) !== nbaSource.key)
-      return { ok: false, message: 'NBA 來源已切換，請先重新同步。' };
+    if (await readerDocumentKey(tab, live, source.frameId) !== source.key)
+      return { ok: false, message: `${sport} 來源已切換，請先重新同步。` };
   }
   const [current] = await chrome.tabs.query(repairTabQuery);
-  if (nbaSource && (current?.active !== true || current.pendingUrl || current.discarded || current.status !== 'complete'))
-    return { ok: false, message: '請回到原 NBA 盤口分頁再修復。' };
+  if (source && (current?.active !== true || current.pendingUrl || current.discarded || current.status !== 'complete'))
+    return { ok: false, message: `請回到原 ${sport} 盤口分頁再修復。` };
   if (current?.id !== tab.id || current.url !== tab.url) return { ok: false, message: '盤口分頁已切換，請在目前要修復的分頁再按一次。' };
   if (lastRepairReload.tabId === tab.id && Date.now() - lastRepairReload.at < RECOVERY_COOLDOWN_MS) {
     return { ok: true, message: '已要求重新整理這個分頁，請等待盤面載入後再同步。' };
