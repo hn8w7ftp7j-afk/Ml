@@ -74,7 +74,17 @@ for (const league of ['EPL', 'UCL']) {
     };
     const choose = capture => selectAuthoritativeSoccerBoards([{ tabId: 1, frameId: 0, capture,
       parsed: parseTai888Capture(capture, new Date(clock)) }], { league, now: clock });
-    const paint = (...addedNodes) => observer([{ type: 'childList', target: document.body, addedNodes }]);
+    const insert = (...addedNodes) => observer([{ type: 'childList', target: document.body, addedNodes }]);
+    const paint = (...elements) => {
+      for (const element of elements.flatMap(row => [row, ...row.descendants()]))
+        element.fragments = element.fragments.map(fragment => ({ ...fragment }));
+      const added = [];
+      for (const element of elements) {
+        const walker = document.createTreeWalker(element);
+        while (walker.nextNode()) added.push(walker.currentNode);
+      }
+      insert(...added);
+    };
     const initial = scan(), origin = new Date(now).toISOString();
     assert.equal(initial.soccerSourceUpdateKind, 'DOCUMENT_LOAD');
     assert.equal(initial.soccerSourceUpdatedAt, origin);
@@ -82,6 +92,8 @@ for (const league of ['EPL', 'UCL']) {
     document.visibilityState = 'hidden';
     context.performance.getEntriesByType = () => [{ name: 'https://tai888.in/clock', initiatorType: 'fetch', responseEnd: clock-now }];
     const rows = document.querySelectorAll('tr').filter(row => row.top >= 155);
+    insert(...rows);
+    assert.equal(scan().soccerSourceUpdatedAt, origin, 'sorting existing DOM nodes cannot renew an expired price');
     paint(rows[0].children[2], rows[0].children[8], rows[3]); // moneyline, odd/even, corner
     const frozen = scan();
     assert.notEqual(frozen.observedAt, origin);

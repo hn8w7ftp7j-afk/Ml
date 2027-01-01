@@ -217,12 +217,16 @@ export function desktopDocument(league, { homeFirst = true, separatedRows = fals
     body.children.unshift(...prefix);
   }
   let rangeNode;
+  const textNodes = new WeakMap();
   const document = {
     documentElement: root, body, visibilityState: 'visible', readyState: 'complete', referrer: '', addEventListener() {},
     location: { protocol: 'https:', hostname: 'tai888.in', origin: 'https://tai888.in', pathname: '/newapp/', hash: '#/FT', ancestorOrigins: [] },
     querySelectorAll(selector) { return root.querySelectorAll(selector); },
     createTreeWalker(element) {
-      const nodes = [element, ...element.descendants()].flatMap(parentElement => parentElement.fragments.filter(fragment => fragment.text).map(fragment => ({ nodeValue: fragment.text, parentElement, fragment })));
+      const nodes = [element, ...element.descendants()].flatMap(parentElement => parentElement.fragments.filter(fragment => fragment.text).map(fragment => {
+        if (!textNodes.has(fragment)) textNodes.set(fragment, { parentElement, fragment });
+        return Object.assign(textNodes.get(fragment), { nodeValue: fragment.text });
+      }));
       let index = -1;
       return { currentNode: null, nextNode() { index += 1; this.currentNode = nodes[index]; return Boolean(this.currentNode); } };
     },

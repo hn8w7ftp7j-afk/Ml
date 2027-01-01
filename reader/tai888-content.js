@@ -269,10 +269,14 @@
       const rectangles = [...range.getClientRects()].filter(rectangle => rectangle.width > 0 && rectangle.height > 0);
       if (checkRect && rectangles.some(rectangle => !checkRect(rectangle, node.parentElement, node))) return [];
       if (!rectangles.length) continue;
-      let painted = 0;
-      if (/\d|^[-－—]$/.test(value)) {
-        for (let current = node; current; current = current.parentElement)
+      let painted = soccerPaints.get(node);
+      if (painted === undefined && /\d|^[-－—]$/.test(value)) {
+        // A sort can remove and reinsert the same row. Only a new text
+        // node may inherit its parent's insertion, once. Remember zero too.
+        painted = 0;
+        for (let current = node.parentElement; current; current = current.parentElement)
           painted = Math.max(painted, soccerPaints.get(current) || 0);
+        soccerPaints.set(node, painted);
       }
       for (const rectangle of rectangles.slice(0, 4)) {
         const fragment = { text: value, top: rectangle.top, left: rectangle.left };
@@ -1316,7 +1320,7 @@
       const targets = mutation.type === 'characterData' ? [mutation.target] : mutation.type === 'childList' ? mutation.addedNodes || [] : [];
       for (const node of targets) {
         nbaEvidence.targets.add(node);
-        soccerPaints.set(node, nbaEvidence.at);
+        if (mutation.type === 'characterData' || !soccerPaints.has(node)) soccerPaints.set(node, nbaEvidence.at);
       }
     }
     // Persist this observed state now. The existing live-analysis debounce can
