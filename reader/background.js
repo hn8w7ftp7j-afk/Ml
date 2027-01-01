@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.90';
+const VERSION = '2.1.91';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -20,6 +20,7 @@ const NBA_RELOAD_LEAD_MS = AUTO_SYNC_PERIOD_MINUTES * 60_000 + 15_000;
 // A real navigation can take a scan interval plus loading and delivery time.
 // No scan or reload request supplies quote evidence.
 const SOCCER_RELOAD_AFTER_MS = 180_000 - AUTO_SYNC_PERIOD_MINUTES * 60_000 - 15_000;
+const SOCCER_CHECK_ALARM = 'tai888-reader-football-check';
 const SOCCER_DOCUMENT_MAX_AGE = 30 * 60_000;
 let seenOutbox;
 function getSeenOutbox() { return seenOutbox ||= createSeenCaptureOutbox({storage:chrome.storage.local,
@@ -268,7 +269,9 @@ chrome.runtime.onStartup.addListener(async () => {
 chrome.alarms.onAlarm.addListener(event => { if (event.name === MARKET_ARCHIVE_ALARM) getMarketOutbox().flush().catch(() => {}); });
 chrome.alarms.onAlarm.addListener(event => {if(event.name===SEEN_CAPTURE_ALARM)getSeenOutbox().flush().catch(()=>{});});
 chrome.alarms.onAlarm.addListener(event => { if (event.name === DIAGNOSTIC_ALARM) getDiagnosticOutbox().flush().catch(() => {}); });
-chrome.alarms.onAlarm.addListener(event => { if (event.name === ALARM) syncNow('alarm').catch(() => {}); });
+chrome.alarms.onAlarm.addListener(event => {
+  if (event.name === ALARM || event.name === SOCCER_CHECK_ALARM) syncNow('alarm').catch(() => {});
+});
 
 // One sync reads every source. Ordinary redraws still need a quiet period,
 // but no tab can postpone a confirmed change once its read is scheduled.
@@ -324,6 +327,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 async function ensureAlarm() {
   const { autoEnabled = true } = await chrome.storage.local.get('autoEnabled');
   await chrome.alarms.clear(ALARM);
+  if (!autoEnabled) await chrome.alarms.clear(SOCCER_CHECK_ALARM);
   if (autoEnabled) await chrome.alarms.create(ALARM, { delayInMinutes: .5, periodInMinutes: AUTO_SYNC_PERIOD_MINUTES });
 }
 async function setAutoEnabled(enabled) {
@@ -1157,6 +1161,17 @@ function standaloneSoccerPage(tab, scan) {
     item.tabId === tab.id && (item.frameId !== 0 || !['EPL','UCL'].includes(item.parsed?.league || item.league)));
 }
 
+// The ordinary heartbeat can arrive almost a minute past the first safe
+// check. Wake once at the earliest confirmed background board's due time.
+// An alarm only asks for a scan. All document, idle and receipt checks run
+// again, even if the browser slept or the user has since switched tabs.
+async function planSoccerCheck(when) {
+  if (!Number.isFinite(when) || when <= Date.now() || !chrome.alarms?.get) return;
+  const existing = await chrome.alarms.get(SOCCER_CHECK_ALARM);
+  if (!existing || existing.scheduledTime > when)
+    await chrome.alarms.create(SOCCER_CHECK_ALARM, { when });
+}
+
 async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, now) {
   const store = chrome.storage.session;
   const leagues = [...new Set(rows.map(row => row.parsed.league))].sort();
@@ -1192,12 +1207,15 @@ async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, 
       attempted: saved?.documentKey === documentKey && saved.attempted === true };
     await store.set({ [name]: saved });
   }
-  if (!automatic || !saved) return 'NO_RECEIPT';
+  if (!saved) return 'NO_RECEIPT';
   if (saved.key !== key || saved.scope !== scope || saved.documentKey !== documentKey
     || !Number.isFinite(saved.confirmedAt) || now < saved.confirmedAt || now - saved.confirmedAt > SOCCER_DOCUMENT_MAX_AGE)
     return 'SOURCE_CHANGED';
   if (saved.attempted) return 'ATTEMPTED';
   const oldest = Math.min(...rows.map(row => Date.parse(row.capture.soccerSourceUpdatedAt || '')));
+  if (!tab.active && Number.isFinite(oldest) && oldest <= now && now - oldest < SOCCER_RELOAD_AFTER_MS)
+    await planSoccerCheck(oldest + SOCCER_RELOAD_AFTER_MS).catch(() => {});
+  if (!automatic) return 'NOT_ELIGIBLE';
   if (!Number.isFinite(oldest) || now - oldest < (tab.active ? 180_000 : SOCCER_RELOAD_AFTER_MS)) return 'NOT_ELIGIBLE';
   const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId).catch(() => null);
   if (idle?.ok !== true || idle.readerVersion !== VERSION

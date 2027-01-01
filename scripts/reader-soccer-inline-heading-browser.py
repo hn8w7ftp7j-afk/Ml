@@ -212,6 +212,63 @@ def check_soccer_partial_render(browser, scripts):
         assert snapshot() == ['SOCCER_QUOTE_RENDER', rendered, changed]
 
 
+def check_soccer_toolbar_and_layout(browser, scripts):
+    toolbar = ('<header><div>更新倒數 <em>60</em> 每60秒更新</div>'
+               '<time>2027-01-02 11:59:59 AM +0800</time></header>')
+    with reader_page(browser, toolbar + market_board(LABEL), scripts) as page:
+        result = page.evaluate("""async () => {
+          const tick = document.querySelector('em');
+          const clock = document.querySelector('time');
+          const row = document.querySelector('.row:last-child');
+          const price = row.children[3].firstChild;
+          // Count document-wide scans, independent of CPU speed. Await each
+          // observer delivery separately to avoid combining the clock cases.
+          let queries = 0;
+          const queryAll = document.querySelectorAll.bind(document);
+          document.querySelectorAll = selector => { queries++; return queryAll(selector); };
+          tick.firstChild.data = '59';
+          await Promise.resolve();
+          const countdownQueries = queries;
+          clock.textContent = '2027-01-02 12:00:00 PM +0800';
+          await Promise.resolve();
+          const clockQueries = queries - countdownQueries;
+
+          const rawRow = () => window.seen.filter(s => s.league === 'EPL')
+            .flatMap(s => s.tables.flatMap(t => t.rows)).find(r => r.cells[0].pair[0] === '12-03');
+          window.seen = [];
+          queries = 0;
+          tick.firstChild.data = '58';
+          price.firstChild.data = '1+50 0.850';
+          await Promise.resolve();
+          const mixed = {queries, price: rawRow()?.cells[3].pair[0]};
+
+          // Same nodes, separate messages, no observer or timer in between.
+          function read() {
+            window.seen = [];
+            let response;
+            window.reader({type: 'TAI888_CAPTURE_BASEBALL_TABLE'}, {}, r => { response = r; });
+            const live = response.capture.captures.find(c => c.league === 'EPL');
+            return [rawRow()?.marketLocked ?? null, live?.tables[0]?.rows[0]?.cells[2].pair[1] ?? null];
+          }
+          const reads = [read()];
+          price.className = 'locked';
+          reads.push(read());
+          price.className = '';
+          reads.push(read());
+          row.style.display = 'none';
+          reads.push(read());
+          row.style.display = '';
+          price.firstChild.data = '1+50 0.860';
+          reads.push(read());
+          return {countdownQueries, clockQueries, mixed, reads};
+        }""")
+        assert result['countdownQueries'] == result['clockQueries'] == 0, result
+        assert result['mixed']['queries'] > 0 and result['mixed']['price'] == '1+50 0.850', result
+        assert [locked for locked, _ in result['reads']] == [False, True, False, None, False], result
+        assert result['reads'][0][1] == '1+50 0.850', result
+        assert result['reads'][-2:] == [[None, None], [False, '1+50 0.860']], result
+
+
 def compact(label):
     return ''.join(label.split())
 
@@ -340,10 +397,11 @@ def main():
             check_mixed_sections(youth, None)
         check_credit_competition_boundary(browser, scripts)
         check_soccer_partial_render(browser, scripts)
+        check_soccer_toolbar_and_layout(browser, scripts)
         check_soccer_idle(browser, scripts)
         browser.close()
     print(f"PASS {2 * (len(cases) + 4) + 3} Chromium soccer divider cases across grid and table DOM")
-    print("PASS soccer partial quote repaint and protected reader renewal checks in Chromium")
+    print("PASS soccer partial repaint, clock filtering, per-read layout and protected renewal in Chromium")
 
 
 if __name__ == "__main__":

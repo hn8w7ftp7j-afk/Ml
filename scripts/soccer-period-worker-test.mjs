@@ -66,7 +66,12 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
     if(partial.has(tabId))frames.push({frameId:2,parentFrameId:0,documentId:'fixture-child-'+tabId,documentLifecycle:'active',url:'https://www.tai888.in/newapp/'});
     return frames;
   };
-  const chrome={runtime:{onInstalled:event,onStartup:event,onMessage:event},alarms:{onAlarm:event},tabs:{
+  const alarms=[],handlers=[];
+  const chrome={runtime:{onInstalled:event,onStartup:event,onMessage:event},alarms:{
+    onAlarm:{addListener:listener=>handlers.push(listener)},
+    get:async name=>alarms.find(item=>item.name===name),
+    create:async(name,options)=>alarms.push({name,scheduledTime:options.when}),
+  },tabs:{
     onUpdated:event,query:async query=>structuredClone(tabs.filter(tab=>!query?.active||tab.active)),
     get:async id=>{const tab=tabs.find(item=>item.id===id);if(!tab)throw Error('No tab with id: '+id);return structuredClone(tab);},
     reload:async (id,options)=>{reloadCalls.push(id);reloadOptions.push(structuredClone(options));},
@@ -115,7 +120,12 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
   return{state,session,uploads,archived,diagnosticReports,reloadCalls,run,first,silent,partial,replaced,
-    tabs,idle,idleChecks,reloadOptions,
+    tabs,idle,idleChecks,reloadOptions,alarms,
+    async wake(){
+      const alarm=alarms.shift();
+      for(const handler of handlers)handler(alarm);
+      await vm.runInContext('running',worker);
+    },
     advance(ms){clock+=ms;return new Clock().toISOString();},
     repair:()=>vm.runInContext('repairReader()',worker),
     closeTab(id){const index=tabs.findIndex(tab=>tab.id===id);assert.ok(index>=0);tabs.splice(index,1);},
@@ -487,11 +497,14 @@ const renewalOptions={...peerOptions,background:true};
   const scan=flow.diagnosticReports[0].frameScan;
   assert.deepEqual([scan.attempted,scan.replied,scan.noReply],[47,7,40]);
   assert.deepEqual(scan.noReplyBySource,{tai888:0,inherited:5,other:35,unknown:0});
+  assert.equal(flow.alarms.length,1);
+  assert.equal(flow.alarms[0].scheduledTime,now+105000,'wake from the actual source timestamp');
   flow.advance(104999);
   await flow.run('alarm');
   assert.deepEqual(flow.reloadCalls,[],'do not renew a young background quote');
+  assert.equal(flow.alarms.length,1,'no second alarm for the same deadline');
   flow.advance(1);
-  await flow.run('alarm');
+  await flow.wake();
   assert.deepEqual(flow.reloadCalls,[1],'renew before the next heartbeat could miss expiry');
   assert.equal(flow.reloadOptions[0].bypassCache,true);
   assert.ok(flow.idleChecks.some(call=>call.target.documentId==='fixture-top-1'),'probe the exact document before reload');
@@ -520,6 +533,7 @@ const renewalOptions={...peerOptions,background:true};
 {
   const flow=await execute([renderedBoard('UCL')],peerOptions);
   assert.equal(flow.state.readerStatuses.UCL.ok,true);
+  assert.equal(flow.alarms.length,0,'selected tabs do not arm an early check');
   flow.idle.canRenewBackground=false;
   flow.advance(179999);
   await flow.run('alarm');
