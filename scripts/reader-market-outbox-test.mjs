@@ -24,6 +24,7 @@ const cell = pair => ({ pair, lines: pair });
 function board(league, line = '2平') {
   if (['EPL', 'UCL'].includes(league)) return { league, pageLeagueLabel: league === 'EPL' ? '英超英格蘭超級聯賽' : '歐冠歐洲冠軍聯賽',
     sourceHost: 'tai888.in', pageUrl: 'https://tai888.in/newapp/', observedAt,
+    soccerSourceUpdatedAt: observedAt, soccerSourceUpdateKind: 'DOCUMENT_LOAD',
     tables: [{ sectionTitle: league === 'EPL' ? '英超英格蘭超級聯賽 全場' : '歐冠歐洲冠軍聯賽 全場',
       headers: ['時間', '主客隊伍', '讓球', '大小', '獨贏'], rows: [{ cells: [cell(['10-30', '20:05']),
         cell(league === 'EPL' ? ['利物浦', '兵工廠[主]'] : ['皇家馬德里', '巴塞隆納[主]']),
@@ -40,6 +41,7 @@ function board(league, line = '2平') {
 function payload(league = 'MLB', line = '2平') {
   const result = { ...parser.parseTai888Capture(board(league, line), new Date(clock)), readerVersion,
     ...(league === 'NBA' ? { nbaSourceUpdatedAt: observedAt, nbaSourceUpdateKind: 'DOCUMENT_LOAD' } : {}),
+    ...(['EPL','UCL'].includes(league) ? { soccerSourceUpdateKind: 'DOCUMENT_LOAD' } : {}),
     pageActivityAt: observedAt, expectedGameCount: 1, detectedGameCount: 1, deviceId: 'fixture-device' };
   assert.deepEqual(result.parseIssues, [], league);
   result.payloadHash = sha(parser.canonicalReaderPayload(result)); return result;
@@ -72,6 +74,12 @@ for (const league of seven) {
   assert.equal(JSON.stringify(sanitized).includes('never-store'), false);
   assert.equal(sanitized.deviceId, undefined);
   assert.equal(sanitized.observedAt, observedAt); assert.equal(sanitized.pageActivityAt, observedAt);
+  if (['EPL','UCL'].includes(league)) {
+    assert.equal(sanitized.soccerSourceUpdateKind, 'DOCUMENT_LOAD');
+    const stripped = { ...sanitized };
+    delete stripped.soccerSourceUpdateKind;
+    await assert.rejects(receipt(stripped), /READER_ARCHIVE_SOCCER_REPARSE_FAILED/);
+  }
   await receipt(sanitized);
 }
 for (const league of seven.slice(0, 4)) {
