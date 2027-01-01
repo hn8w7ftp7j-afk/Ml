@@ -1,5 +1,6 @@
 """Run in Chromium with Python Playwright installed."""
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 
@@ -44,7 +45,8 @@ def capture(browser, heading, scripts, physical=False, **board_options):
     return capture_html(browser, market_board(heading, physical, **board_options), scripts)
 
 
-def capture_html(browser, html, scripts):
+@contextmanager
+def reader_page(browser, html, scripts):
     with browser.new_page(viewport={"width": 1100, "height": 800}) as page:
         page.route(URL, lambda route: route.fulfill(content_type="text/html; charset=utf-8", body=html))
         page.goto(URL)
@@ -59,6 +61,11 @@ def capture_html(browser, html, scripts):
         }""")
         for script in scripts:
             page.add_script_tag(content=(READER / script).read_text())
+        yield page
+
+
+def capture_html(browser, html, scripts):
+    with reader_page(browser, html, scripts) as page:
         return page.evaluate("""async () => {
           const response = await new Promise(resolve => window.reader({type:'TAI888_CAPTURE_BASEBALL_TABLE'}, {}, resolve));
           const periods = (response.capture?.captures || []).flatMap(capture =>
@@ -66,6 +73,85 @@ def capture_html(browser, html, scripts):
               window.Tai888LeagueRegistry.soccerPeriodEvidence({...table, marketHeader}).period)));
           return {response, seen: window.seen, periods};
         }""")
+
+
+def check_soccer_idle(browser, scripts):
+    version = json.loads((READER / "manifest.json").read_text())["version"]
+    with reader_page(browser, market_board(LABEL), scripts) as page:
+        def check_idle(unattended, background):
+            reply = page.evaluate("""() => {
+              let result = null;
+              window.reader({type: 'TAI888_SOCCER_IDLE_CHECK'}, {}, r => { result = r; });
+              return result;
+            }""")
+            assert reply == dict(ok=True, readerVersion=version, unattended=unattended,
+                                 canRenewBackground=background), reply
+
+        # Advance only the fixture clock. Hidden state is explicit because
+        # Chromium headless can report every page as visible.
+        page.evaluate("""() => {
+          window.testNow = Date.now();
+          Date.now = () => window.testNow;
+          Object.defineProperty(document, 'visibilityState', {get: () => window.hiddenTab ? 'hidden' : 'visible'});
+        }""")
+        check_idle(False, False)
+        page.evaluate("window.hiddenTab = true")
+        check_idle(False, True)
+        page.evaluate("window.testNow += 181000")
+        check_idle(True, True)
+        page.evaluate("window.hiddenTab = false")
+        check_idle(True, False)
+        page.mouse.click(8, 8)
+        page.evaluate("window.hiddenTab = true")
+        check_idle(False, False)
+        page.evaluate("window.testNow += 181000")
+        check_idle(True, True)
+        page.evaluate("document.body.insertAdjacentHTML('beforeend', '<iframe hidden></iframe>')")
+        check_idle(True, True)
+        page.evaluate("document.querySelector('iframe').hidden = false")
+        check_idle(False, False)
+        page.evaluate("document.querySelector('iframe').remove()")
+        check_idle(True, True)
+        page.evaluate("document.body.insertAdjacentHTML('beforeend', '<input>')")
+        check_idle(False, False)
+        page.locator("input").press_sequentially("1")
+        page.evaluate("document.querySelector('input').remove(); window.testNow += 181000")
+        check_idle(False, False)  # Editing stays protected even after the field disappears.
+
+
+def check_soccer_partial_render(browser, scripts):
+    html = market_board(LABEL)
+    row = html[html.rindex('<div class="row">'):html.index('</main>')]
+    html = html.replace('</main>', row.replace('1+50', '1平').replace('3平', '3+50')
+                        + row.replace('1+50', '1.5').replace('3平', '3-50') + '</main>')
+    with reader_page(browser, html, scripts) as page:
+        def snapshot():
+            return page.evaluate("""() => {
+              let board;
+              window.reader({type:'TAI888_CAPTURE_BASEBALL_TABLE'}, {}, response => {
+                board = response.capture.captures.find(c => c.league === 'EPL');
+              });
+              return [board.soccerSourceUpdateKind, board.soccerSourceUpdatedAt,
+                      board.tables[0].rows.map(r => r.cells[2].pair[1])];
+            }""")
+        kind, origin, lines = snapshot()
+        assert kind == 'DOCUMENT_LOAD' and len(lines) == 3, (kind, lines)
+        rendered = page.evaluate("""() => {
+          const tick = Math.floor(performance.timeOrigin) + 181000;
+          Date.now = () => tick;
+          window.prices = [...document.querySelectorAll('.row')].slice(1).map(row =>
+            [row.children[3].firstChild, row.children[4].firstChild]);
+          for (const [spread, total] of prices.slice(0, 2)) {
+            spread.firstChild.data = spread.textContent.replace('0.840', '0.850');
+            total.textContent = total.textContent.replace('1.040', '1.050');
+          }
+          return new Date(tick).toISOString();
+        }""")
+        # A newly priced pair cannot refresh an untouched alternative.
+        changed = ['1+50 0.850', '1平 0.850', '1.5 0.840']
+        assert snapshot() == ['DOCUMENT_LOAD', origin, changed]
+        page.evaluate("for (const cell of prices[2]) cell.textContent = cell.textContent")
+        assert snapshot() == ['SOCCER_QUOTE_RENDER', rendered, changed]
 
 
 def compact(label):
@@ -195,8 +281,11 @@ def main():
             youth = capture(browser, LABEL, scripts, physical, next_heading=scoped + '<br>U21(2)')
             check_mixed_sections(youth, None)
         check_credit_competition_boundary(browser, scripts)
+        check_soccer_partial_render(browser, scripts)
+        check_soccer_idle(browser, scripts)
         browser.close()
     print(f"PASS {2 * (len(cases) + 4) + 3} Chromium soccer divider cases across grid and table DOM")
+    print("PASS soccer partial quote repaint and protected reader renewal checks in Chromium")
 
 
 if __name__ == "__main__":
