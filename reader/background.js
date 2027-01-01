@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.93';
+const VERSION = '2.1.94';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -1018,8 +1018,10 @@ async function recoverTabs(tabs, tabIds, { force = false, partialTabs = [] } = {
     }
     const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => [{ frameId: 0 }]);
     for (const frame of frames || []) try {
-      const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_READER_RECOVER');
-      requested = requested || answer?.ok === true;
+      // A large board can report SCAN progress before the full capture.
+      // Bind the retry to the enumerated document just like the initial read.
+      const answer = await messageFrame(tab.id, frame.frameId, 'TAI888_READER_RECOVER', frame.documentId);
+      requested ||= answer?.ok === true && answer.capture?.readerVersion === VERSION;
     } catch {}
   }
   if (requested) await wait(1600);
