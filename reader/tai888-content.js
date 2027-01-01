@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.89';
+  const READER_VERSION = '2.1.90';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -1236,13 +1236,21 @@
   let lastInteraction = Date.now();
   let interacted = false;
   let edited = false;
+  let soccerEdited = false;
   for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'focus', 'touchstart',
     'click', 'beforeinput', 'input', 'change', 'submit']) {
     addEventListener(type, event => {
       if (!event.isTrusted) return;
       lastInteraction = Date.now();
       interacted = true;
-      if (['beforeinput', 'input', 'change', 'submit'].includes(type)) edited = true;
+      if (['beforeinput', 'input', 'change', 'submit'].includes(type)) {
+        edited = true;
+        // Standalone display filters (period, sort, refresh interval) count
+        // as activity, not a permanent block. Never inspect a control value.
+        const filter = event.target?.matches?.('select,input[type="checkbox"],input[type="radio"]')
+          && !event.target.form && !event.target.closest('form,[role="form"],dialog,[role="dialog"]');
+        if (!filter || type === 'submit' || type === 'beforeinput') soccerEdited = true;
+      }
     }, { capture: true, passive: true });
   }
 
@@ -1255,15 +1263,31 @@
     )).some(visible);
   }
 
+  function soccerIdleCheck() {
+    const blocked = protectedReason => ({ unattended: false, canRenewBackground: false, protectedReason });
+    if (soccerEdited) return blocked('EDITED');
+    if (document.readyState !== 'complete' || document.fullscreenElement || document.pictureInPictureElement)
+      return blocked('BUSY');
+    const recent = Date.now() - lastInteraction < 180_000;
+    const hidden = document.visibilityState === 'hidden';
+    if (recent && (interacted || !hidden)) return blocked('RECENT');
+    const displayed = selector => Array.from(document.querySelectorAll(selector))
+      .some(el => visible(el) && paintedTextParent(el));
+    if (document.activeElement?.matches?.('iframe,frame') || displayed('iframe,frame')) return blocked('FRAME');
+    if (displayed('dialog[open],[aria-modal="true"],[role="dialog"],[role="alertdialog"]')) return blocked('DIALOG');
+    // Equivalent button markup must behave identically. A visible input
+    // submit/reset button is no more editable than a regular button.
+    const fields = 'textarea:not(:disabled):not([readonly]),input:not(:disabled):not([readonly]):not([type="hidden"]):not([type="button"]):not([type="reset"]):not([type="submit"]):not([type="image"]):not([type="radio"]):not([type="checkbox"]),[contenteditable="true"],[role="textbox"]';
+    if (displayed(fields) || document.activeElement?.matches?.(fields + ',form select,form input[type="radio"],form input[type="checkbox"]'))
+      return blocked('FIELD');
+    return { unattended: !recent, canRenewBackground: hidden };
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === 'TAI888_SOCCER_IDLE_CHECK') {
       // Only the top-level page can attest that its silent child frames are
       // not being used. A focused child or an uncommitted edit forbids reload.
-      const safe = !document.activeElement?.matches?.('iframe,frame')
-        && !Array.from(document.querySelectorAll('iframe,frame')).some(visible);
-      sendResponse({ ok: true, readerVersion: READER_VERSION,
-        unattended: safe && unattendedDocument(),
-        canRenewBackground: safe && document.visibilityState === 'hidden' && unattendedDocument(true) });
+      sendResponse({ ok: true, readerVersion: READER_VERSION, ...soccerIdleCheck() });
       return;
     }
     if (message?.type === 'TAI888_NBA_IDLE_CHECK') {

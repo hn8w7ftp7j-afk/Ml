@@ -210,7 +210,9 @@ export function sanitizeDiagnosticReport(input) {
     const conflictRecovery = ['NBA', 'EPL', 'UCL'].includes(league) ? sanitizeConflictRecovery(row.conflictRecovery, league) : null;
     const sourceRecovery = row.state === 'error' && (league === 'NBA' && row.errorCode === 'stale-nba-source-update'
       || ['EPL','UCL'].includes(league) && row.errorCode === 'stale-soccer-source-update')
-      && ['NO_RECEIPT','SOURCE_CHANGED','ATTEMPTED','NOT_ELIGIBLE','PROTECTED','REQUESTED','FAILED'].includes(row.sourceRecovery)
+      && (['NO_RECEIPT','SOURCE_CHANGED','ATTEMPTED','NOT_ELIGIBLE','PROTECTED','REQUESTED','FAILED'].includes(row.sourceRecovery)
+        || league !== 'NBA' && ['PROTECTED_RECENT','PROTECTED_EDITED','PROTECTED_FIELD','PROTECTED_DIALOG',
+          'PROTECTED_FRAME','PROTECTED_BUSY','PROTECTED_CHECK'].includes(row.sourceRecovery))
       ? row.sourceRecovery : null;
     leagues[league] = { state: row.state, errorCode: row.errorCode ? diagnosticCode(row.errorCode) : '',
       ...(sourceRecovery ? { sourceRecovery } : {}),
