@@ -186,3 +186,36 @@ for(const invalid of [[],[{...checked.sourceClocks[0],period:'HT'}],[{...checked
   assert.equal(rows[0].market.period,'HT');
 }
 console.log('PASS Reader source clocks: scan-only archives and upgrade, explicit source times, separate periods, clock proof scope and rescan expiry');
+
+const recovery=harness(),signals=[];
+const onResume=(...scope)=>signals.push(scope),props={league,date,onResume,scheduleGames:[futureGame]};
+const expiredReport={readerVersion:manifest.version,receivedAt:freshAt(-500),state:'error',errorCode:'stale-soccer-source-update',
+  sourceRecovery:'PROTECTED_FIELD',autoEnabled:true,parsedGameCount:8};
+const prior={...dated,sourceObservations:[oldFull],sourceClocks:[{...sourceClock(oldFull,'DOCUMENT_LOAD'),readerVersion:'2.1.89'}],
+  games:[{...game,fresh:false,markets:[priced(oldFull,.84)]}],readerReport:expiredReport};
+const visible=()=>active(renderToStaticMarkup(recovery.render(props)));
+await recovery.load(prior,props);
+assert.match(visible(),/英超最近回報 07:59:59.*辨識 8 場.*輸入欄位.*修復讀取/);
+assert.doesNotMatch(visible(),/大 0\.84|請升級至|存檔版本為/);
+for(const [change,warning] of [[{sourceRecovery:'PROTECTED_RECENT'},/保持閒置/],
+  [{sourceRecovery:'REQUESTED'},/已要求重整/],[{sourceRecovery:'PROTECTED_FRAME'},/子畫面/],
+  [{sourceRecovery:'PROTECTED',readerVersion:'2.1.89'},/分頁受保護.*請升級至/],
+  [{state:'disconnected',errorCode:null},/有分頁未回應/],[{autoEnabled:false},/自動同步已關閉/]]){
+  await recovery.load({...prior,readerReport:{...expiredReport,...change}},props);
+  assert.match(visible(),warning);
+}
+for(const receivedAt of [freshAt(-300000),freshAt(1000),'bad']){
+  await recovery.load({...prior,readerReport:{...expiredReport,receivedAt}},props);
+  assert.doesNotMatch(visible(),/最近回報/);
+}
+const currentReceipt={...checked,games:[{...checked.games[0],fresh:true,markets:[priced(newFull,.84)]}]};
+await recovery.load({...currentReceipt,sourceClocks:scanOnly.sourceClocks},props);
+await recovery.load({...currentReceipt,games:[{...currentReceipt.games[0],fresh:false}]},props);
+assert.deepEqual(signals,[]);
+await recovery.load(currentReceipt,props);
+await recovery.load(currentReceipt,props);
+assert.deepEqual(signals,[[league,date]],'same-price recovery refreshes the board once');
+assert.equal(recovery.events.length,0,'a revalidated unchanged price must not reset analysis');
+assert.doesNotMatch(visible(),/最近回報/);
+assert.match(visible(),/大 0\.84/);
+console.log('PASS scoped Reader repair messages, expiry and one same-price verified board recovery');

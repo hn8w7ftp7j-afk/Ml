@@ -362,4 +362,29 @@ await test('cross-date responses reject malformed Reader dates instead of fetchi
   h.requests[0].respond({...response('EPL','2026-11-22'),view:'markets',readerDates:['2026-02-30']});await h.settle();
   assert.match(h.html(),/跨日盤口日期不完整/);assert.equal(h.provider(),null);h.unmount();
 });
+
+await test('restored Reader dates wake only the active league and coalesce behind a slow board',async()=>{
+  const props={embedded:true,selectedLeague:'EPL',openScope:{dates:['2026-11-22'],revision:0,busy:false}};
+  const h=harness(props,'?sport=EPL&view=markets',Date.parse('2026-11-22T15:00:00Z'));
+  h.render();
+  const board={...response('EPL','2026-11-22'),view:'markets',readerDates:['2026-11-22','2026-11-23']};
+  board.games=[{...board.games[0],startTime:'2026-11-22T15:30:00Z',readerMarketFresh:false,readerPrices:[]}];
+  h.requests.at(-1).respond(board);await h.settle();
+  const wake=()=>find(h.tree,el=>el.props?.onResume)?.props.onResume;
+  const before=h.requests.length;
+  assert.match(h.html(),/已配對 1 場，等待有效新盤/);
+  wake()('UCL','2026-11-22');wake()('EPL','2026-11-24');h.render();
+  assert.equal(h.requests.length,before);
+  wake()('EPL','2026-11-22');h.render();
+  assert.equal(h.requests.length,before+1);
+  wake()('EPL','2026-11-23');wake()('EPL','2026-11-22');h.render();
+  assert.equal(h.requests.length,before+1);assert.equal(h.requests.at(-1).options.signal.aborted,false);
+  h.requests.at(-1).respond(board);await h.settle();
+  assert.equal(h.requests.length,before+2);
+  h.requests.at(-1).respond({...board,games:[{...board.games[0],readerMarketFresh:true,
+    readerPrices:[{period:'FT',kind:'TOTAL',line:'2.5',side:'over',water:.9,observedAt:'2026-11-22T14:59:59Z'}]}]});
+  await h.settle();assert.equal(h.provider().props.games.length,1);
+  assert.equal(h.requests.length,before+2);h.unmount();
+});
+
 console.log(`Soccer embedded main workspace: ${passed} shipped component and route behavior groups passed.`);

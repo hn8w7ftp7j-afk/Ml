@@ -155,6 +155,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
   const board = responses[key];
   const busy = loadingKey === key;
   const boardLoading = useRef(false); boardLoading.current = busy;
+  const pendingRecovery = useRef(null);
   const error = failure?.key === key ? failure.message : '';
   const league = SOCCER_LEAGUES[location.league];
   const trackBoard = active || trackBetStatus;
@@ -208,6 +209,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     if (!trackBoard || !location.date) return;
     const controller = new AbortController();
     const token = ++generation.current;
+    pendingRecovery.current = null;
     let timedOut = false;
     setLoadingKey(key);
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 45_000);
@@ -220,7 +222,13 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       setFailure({ key, message: timedOut ? '資料載入逾時，請重試。' : cause.message || '資料暫時無法載入，請重試。' });
     }).finally(() => {
       clearTimeout(timer);
-      if (token === generation.current) setLoadingKey('');
+      if (token === generation.current) {
+        setLoadingKey('');
+        if (pendingRecovery.current === key) {
+          pendingRecovery.current = null;
+          setRefresh(value => value + 1);
+        }
+      }
     });
     return () => { clearTimeout(timer); controller.abort(); };
   }, [key, location.date, location.runId, refresh, trackBoard, openRevision]);
@@ -340,6 +348,13 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     && (!Object.hasOwn(game, 'readerPrices') || !error && game.readerPrices?.some(q => Date.now() - Date.parse(q.observedAt) < 180000))
     && game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()) : readerGames;
   const readerDates = board?.readerDates || [];
+  function refreshRecoveredBoard(sourceLeague, boardDate) {
+    if (!active || location.view !== 'markets' || location.league !== sourceLeague
+      || !validDate(boardDate) || !readerDates.includes(boardDate) && !readerGames.some(game => game.date === boardDate)) return;
+    // Keep an in-flight request alive. Several dates can recover together.
+    if (boardLoading.current) pendingRecovery.current = key;
+    else setRefresh(value => value + 1);
+  }
   const analysisTargets = [...new Map(games.filter(game => game.league === location.league.toLowerCase()
     && game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()).map(game => [game.id, game])).values()];
   const batchSettledHere = allRun?.state === 'running' && Boolean(location.runId)
@@ -408,7 +423,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       <details className="soccerDetails soccerUsageDetails"><summary>分析說明與模型驗證狀態</summary><p className="soccerAvailability">依現有資料預測；缺項已標示。有效原盤可計算預測 S 與模型情境 R，沿用既定派彩、退水及評分公式；完整模型誤差尚未驗證。未同步原盤時，可先分析賽事，再使用手動盤口試算。<Link prefetch={false} href="/soccer/specification">分析規格 2.2</Link></p>{board && <SoccerSystemReadiness value={board.scoringSystemReadiness} league={location.league.toLowerCase()}/>}</details>
     </section>
     {active && <>
-      <SoccerReaderBoards league={location.league} date={location.date} games={readerGames} openRevision={openRevision} view={location.view} readerDates={readerDates}/>
+      <SoccerReaderBoards league={location.league} date={location.date} games={readerGames} openRevision={openRevision} view={location.view} readerDates={readerDates} onResume={refreshRecoveredBoard}/>
       <details className="panel soccerDetails soccerSourceDetails" onToggle={event => {
         if (event.target === event.currentTarget && event.currentTarget.open) setHistoryRequested(true);
       }}>
@@ -428,7 +443,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
       {board?.cohortPersistence?.persisted===false&&<p className="soccerAnalysisWarning" role="status">賽程紀錄暫未保存，統計範圍尚未確認。</p>}
       {busy && !board && <div className="panel soccerLoading" role="status">正在取得{league.name}資料…</div>}
       {board && location.view === 'standings' && <><p className="soccerAvailability">目前賽季積分，不回推所選日期。</p><Standings board={board}/></>}
-      {board && location.view !== 'standings' && <SoccerAnalysisProvider key={`${key}:${location.runId || ''}`} openMode={openMode} openRevision={openRevision} reminderOnly={!active} reminderReady={boardVerified && batchStatus !== 'failed'} batchPending={batchPending} coverageComplete={coverageComplete} games={games} runId={openMode ? '' : location.runId||''} runDate={!openMode && allRun?.runId===location.runId?batchRow?.boardDate:undefined} league={location.league.toLowerCase()} date={location.date} batchScope={key} batchRequest={leagueBatchRequest} onHighScoreStatusChange={onHighScoreStatusChange} onBusyChange={onBusyChange} onLeagueSettled={setSettledLeague} externalBusy={leagueBusy}>{active && <><div className="soccerGames">{games.map(game => <MatchCard key={game.id} game={game} showDate={location.view === 'upcoming' || location.view === 'markets'}/>)}</div>{!games.length&&<section className="emptyBoard soccerEmpty"><h2>{location.view === 'markets' ? '目前尚無已配對的未開賽盤口' : location.view === 'upcoming' ? '來源未列出近期賽事' : '來源未列出當日賽事'}</h2><p>{location.view === 'markets' ? '收到新盤口後會自動更新；尚未配對的原盤可在上方原盤明細查閱。' : location.view === 'upcoming' ? '來源在目前查詢範圍沒有列出賽事，完整賽程仍未確認。' : `本次來源未列出 ${dateLabel}（台灣時間）的${league.name}賽事，完整賽程仍未確認。`}</p>{location.view === 'markets' && <a className="secondary" href={`/market-line-history?rawLeague=${location.league}&boardDate=${location.date}`}>查看{league.name}已保存的歷史盤口</a>}{location.view === 'schedule' && <button type="button" className="primary" onClick={() => navigate({ ...location, view: 'upcoming' })}>查看近期賽程</button>}</section>}</>}</SoccerAnalysisProvider>}
+      {board && location.view !== 'standings' && <SoccerAnalysisProvider key={`${key}:${location.runId || ''}`} openMode={openMode} openRevision={openRevision} reminderOnly={!active} reminderReady={boardVerified && batchStatus !== 'failed'} batchPending={batchPending} coverageComplete={coverageComplete} games={games} runId={openMode ? '' : location.runId||''} runDate={!openMode && allRun?.runId===location.runId?batchRow?.boardDate:undefined} league={location.league.toLowerCase()} date={location.date} batchScope={key} batchRequest={leagueBatchRequest} onHighScoreStatusChange={onHighScoreStatusChange} onBusyChange={onBusyChange} onLeagueSettled={setSettledLeague} externalBusy={leagueBusy}>{active && <><div className="soccerGames">{games.map(game => <MatchCard key={game.id} game={game} showDate={location.view === 'upcoming' || location.view === 'markets'}/>)}</div>{!games.length&&<section className="emptyBoard soccerEmpty"><h2>{location.view === 'markets' ? (readerGames.length ? `已配對 ${readerGames.length} 場，等待有效新盤` : '目前尚無已配對的未開賽盤口') : location.view === 'upcoming' ? '來源未列出近期賽事' : '來源未列出當日賽事'}</h2><p>{location.view === 'markets' ? '收到新盤口後會自動更新；尚未配對的原盤可在上方原盤明細查閱。' : location.view === 'upcoming' ? '來源在目前查詢範圍沒有列出賽事，完整賽程仍未確認。' : `本次來源未列出 ${dateLabel}（台灣時間）的${league.name}賽事，完整賽程仍未確認。`}</p>{location.view === 'markets' && <a className="secondary" href={`/market-line-history?rawLeague=${location.league}&boardDate=${location.date}`}>查看{league.name}已保存的歷史盤口</a>}{location.view === 'schedule' && <button type="button" className="primary" onClick={() => navigate({ ...location, view: 'upcoming' })}>查看近期賽程</button>}</section>}</>}</SoccerAnalysisProvider>}
     </section>
   </WorkspaceElement>;
 }

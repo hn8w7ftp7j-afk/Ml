@@ -33,14 +33,14 @@ export function soccerReaderBoardDates({league,date,games=[],view='schedule',rea
 function SoccerReaderDownload(){
   return <a className="secondary readerDownload" href={DOWNLOAD} download>下載 Reader {READER_VERSION} 足球版</a>;
 }
-export function SoccerReaderBoards({league,date,games=[],view='schedule',readerDates=[],openRevision}){
+export function SoccerReaderBoards({league,date,games=[],view='schedule',readerDates=[],openRevision,onResume}){
   const dates=soccerReaderBoardDates({league,date,games,view,readerDates});
   return <div className="soccerReaderBoards" aria-label="本頁賽事原盤核對">
     {view==='upcoming'&&dates.length>0&&<p className="soccerAvailability">按本頁賽事日期核對原盤：{dates.join('、')}。各日期及全場／上半場分開保存；未收到該日原盤不代表沒有歷史紀錄。</p>}
     {view==='markets'&&<p className="soccerAvailability">{dates.length?`跨日盤口已合併顯示｜${dates.join('、')}。`:'等待同步未開賽盤口，收到後會自動顯示。'}全場與上半場依原始盤口分開核對。</p>}
     {view==='markets'&&dates.length===0&&<p className="soccerAvailability">若同一場開了兩個盤口分頁，請保留最新的標準盤，重新整理後按 Reader「立即同步」。 <a href="/reader-diagnostics">查看同步診斷</a></p>}
     {view==='markets'&&dates.length===0&&<SoccerReaderDownload/>}
-    {dates.map((boardDate,index)=><SoccerReaderPanel key={`${league}:${boardDate}`} league={league} date={boardDate} scheduleGames={games} showDownload={index===0} openRevision={openRevision}/>)}
+    {dates.map((boardDate,index)=><SoccerReaderPanel key={`${league}:${boardDate}`} league={league} date={boardDate} scheduleGames={games} showDownload={index===0} openRevision={openRevision} onResume={onResume}/>)}
   </div>;
 }
 const observedIsFresh=(value,now=Date.now())=>{const observed=Date.parse(value||'');return Number.isFinite(observed)&&observed<=now&&now-observed<180000;};
@@ -126,12 +126,46 @@ export function soccerReaderPeriodBindingMessages(diagnostics){
   return Object.entries(diagnostics?.blockerCounts||{}).filter(([reason,count])=>Object.hasOwn(periodBindingReasons,reason)&&Number.isSafeInteger(count)&&count>0)
     .map(([reason,count])=>`${count} 筆：${periodBindingReasons[reason]}`);
 }
-export default function SoccerReaderPanel({league,date,scheduleGames=[],showDownload=true,openRevision}) {
+// The latest report describes this uploader's league scan. Never use its
+// timestamp or parsed counts as evidence for an individual price or date.
+function reportMessage(report,league,now){
+  const age=now-Date.parse(report?.receivedAt);
+  if(!(age>=0&&age<300000)||!/^\d+\.\d+\.\d+$/.test(report?.readerVersion))return '';
+  const {readerVersion,state,errorCode,sourceRecovery,parsedGameCount}=report;
+  const prefix=`${league==='EPL'?'英超':'歐冠'}最近回報 ${taipeiTime.format(now-age).slice(-8)}｜R ${readerVersion}`;
+  const repair='確認沒有未完成的操作後，在泰8足球頁按 R「修復讀取」。';
+  const blocks={
+    PROTECTED:'分頁受保護',
+    PROTECTED_EDITED:'分頁曾編輯表單',
+    PROTECTED_FIELD:'畫面有輸入欄位',
+    PROTECTED_FRAME:'子畫面仍開啟或有焦點',
+    PROTECTED_DIALOG:'對話框尚未關閉',
+    PROTECTED_BUSY:'分頁忙碌或正在載入',
+    PROTECTED_CHECK:'未確認分頁是否閒置',
+    SOURCE_CHANGED:'分頁或場次已變動，或上次確認已逾時',
+    ATTEMPTED:'已嘗試重整，尚未收到新盤',
+    NO_RECEIPT:'本頁尚無可核對的同步回條',
+    FAILED:'自動重整失敗',
+  };
+  if(report.autoEnabled===false)return prefix+'｜自動同步已關閉，請在 R 重新開啟。';
+  if(state==='disconnected')return prefix+'｜有分頁未回應，本次未讀到此聯盟。'+repair;
+  if(state==='missing')return prefix+'｜本次未辨識到此聯盟。請確認泰8已顯示足球讓分與大小盤。';
+  if(errorCode!=='stale-soccer-source-update')return '';
+  const reason=sourceRecovery==='PROTECTED_RECENT'?'剛開啟或操作過分頁。請保持閒置，滿 3 分鐘後 R 會再檢查。':
+    sourceRecovery==='REQUESTED'?'已要求重整，等待新盤。':
+    Object.hasOwn(blocks,sourceRecovery)?blocks[sourceRecovery]+'。'+repair:'原盤已逾時。'+repair;
+  const count=Number.isSafeInteger(parsedGameCount)&&parsedGameCount>0?`辨識 ${parsedGameCount} 場，`:'';
+  const upgrade=/^2\.1\.\d+$/.test(readerVersion)&&Number(readerVersion.split('.')[2])<90?`請升級至 R ${READER_VERSION}。`:'';
+  return prefix+'｜'+count+'原盤超過 3 分鐘，暫停使用。'+reason+upgrade;
+}
+export default function SoccerReaderPanel({league,date,scheduleGames=[],showDownload=true,openRevision,onResume}) {
   const [revision,setRevision]=useState(0),[state,setState]=useState({key:'',data:null,error:'',loading:false});
   const [,setClock]=useState(0);
   const [resume,setResume]=useState({key:'',busy:false,message:'',error:''});
   const key=`${league}:${date}`;
   const lastContent=useRef({key:'',hash:null,hasResponse:false});
+  const resumeBoard=useRef(onResume);
+  resumeBoard.current=onResume;
   const resumeRequest=useRef(null),resumeScope=useRef(key);
   resumeScope.current=key;
   useEffect(()=>{
@@ -150,7 +184,19 @@ export default function SoccerReaderPanel({league,date,scheduleGames=[],showDown
       if(d.league!==league.toLowerCase()||d.date!==date||!Array.isArray(d.games)||d.games.some(g=>g.league!==league||g.boardDate!==date||!Array.isArray(g.markets)||g.markets.some(m=>m.unit!=='GOALS')||(g.officialGameId&&!g.officialGameId.startsWith(`soccer:${league.toLowerCase()}:`))))throw Error('足球原盤身分核對未通過');
       if(active){
         const contentHash=/^[a-f0-9]{64}$/.test(d.contentHash||'')?d.contentHash:null,previous=lastContent.current;
-        lastContent.current={key,hash:contentHash,hasResponse:true};
+        // Unchanged prices can become usable again. A new valid receipt
+        // should refresh the market board without invalidating the analysis.
+        const checked=Date.now(),sources=soccerReaderPeriods(d,checked);
+        const live=new Map();
+        for(const game of d.games)if(game.fresh===true&&game.officialGameId&&Array.isArray(d.sourceClocks)){
+          for(const row of readerRows(game,sources,checked,false).current){
+            live.set(game.officialGameId+'|'+row.market.period,row.source.observedAt);
+          }
+        }
+        lastContent.current={key,hash:contentHash,hasResponse:true,live};
+        if(previous.key===key&&previous.hasResponse&&[...live.keys()].some(id=>!observedIsFresh(previous.live?.get(id),checked))){
+          resumeBoard.current?.(league,date);
+        }
         // Aggregate content excludes observation/heartbeat timestamps. A new
         // price/period state revokes local currentness before showing new rows.
         if(contentHash&&previous.key===key&&previous.hasResponse&&previous.hash!==contentHash&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('soccer:reader-content-changed',{detail:{league:league.toLowerCase(),date,contentHash}}));
@@ -168,6 +214,7 @@ export default function SoccerReaderPanel({league,date,scheduleGames=[],showDown
       ||(!scheduleGames.length&&games.some(game=>game.prestart===true)));
   // A saved observation identifies the uploader at that time, not the extension currently installed.
   const savedVersions=[...new Set(periodSources.map(source=>source.clock?.readerVersion).filter(version=>/^\d+\.\d+\.\d+$/.test(version)))];
+  const message=waitingForSource&&reportMessage(data.readerReport,league,now);
   const boards=games.map(game=>readerRows(game,periodSources,now,Boolean(current?.error)));
   const currentCount=boards.reduce((count,board)=>count+board.current.length,0);
   const savedCount=boards.reduce((count,board)=>count+board.saved.length+board.moneyline.length,0);
@@ -224,9 +271,10 @@ export default function SoccerReaderPanel({league,date,scheduleGames=[],showDown
     {periodSources.length>0&&<p className="soccerAvailability" style={{whiteSpace:'pre-line'}}>Reader 時間（台灣）{"\n"}{sourceLabels.join('\n')}</p>}
     {(legacy||waitingForSource)&&<div className="soccerAvailability" role="status">
       {legacy&&<>舊版 Reader 只記錄掃描時間，無法確認盤口何時更新。這些報價僅供歷史查閱。<br/></>}
-      {savedVersions.length>0&&<>存檔版本為 Reader {savedVersions.join('、')}，目前安裝版本請看讀盤電腦。<br/></>}
-      {waitingForSource&&'尚未收到新水位。'}
-      {waitingForSource&&<>
+      {message&&<strong>{message}</strong>}
+      {!message&&savedVersions.length>0&&<>存檔版本為 Reader {savedVersions.join('、')}，目前安裝版本請看讀盤電腦。<br/></>}
+      {!message&&waitingForSource&&'尚未收到新水位。'}
+      {!message&&waitingForSource&&<>
         {savedVersions.includes(READER_VERSION)
           ?'等待泰8足球原盤重新載入。若持續未更新，'
           :<>若使用 Reader 2.1.89 或更早版本，請升級至 {READER_VERSION}。</>}
