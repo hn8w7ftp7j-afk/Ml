@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-const READER_VERSION='2.1.89';
-const DOWNLOAD='/downloads/Tai888-Reader-v2.1.89-EPL-UCL.zip';
+const READER_VERSION='2.1.90';
+const DOWNLOAD='/downloads/Tai888-Reader-v2.1.90-EPL-UCL.zip';
 const taipeiTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 function observationTime(value,now){
   const observed=Date.parse(value||'');
@@ -229,8 +229,8 @@ export default function SoccerReaderPanel({league,date,scheduleGames=[],showDown
       {waitingForSource&&<>
         {savedVersions.includes(READER_VERSION)
           ?'等待泰8足球原盤重新載入。若持續未更新，'
-          :<>若仍用 Reader 2.1.88 或更早版本，足球盤口過期後不會自動重整，請升級至 {READER_VERSION}。</>}
-        請在讀盤電腦重新整理泰8足球原盤分頁，再按 Reader「立即同步」。若分頁沒有回應，請按「修復讀取」。
+          :<>若使用 Reader 2.1.89 或更早版本，請升級至 {READER_VERSION}。</>}
+        重新整理泰8足球分頁後按「立即同步」。若 R 顯示保護中，請先完成操作再按「修復讀取」。
       </>}
       <br/><SoccerReaderDownload/>
     </div>}

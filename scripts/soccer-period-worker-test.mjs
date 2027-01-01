@@ -567,6 +567,16 @@ for(const [name,configure] of [
   assert.deepEqual(flow.reloadCalls,[],name+' must veto automatic reload');
   assert.equal(flow.uploads.length,1,name+' must not cause a stale upload');
 }
+for (const reason of ['RECENT','FIELD','EDITED','FRAME','DIALOG','BUSY','private-value']) {
+  const flow=await execute([renderedBoard('EPL')],renewalOptions);
+  Object.assign(flow.idle,{unattended:false,canRenewBackground:false,protectedReason:reason});
+  flow.advance(180000);
+  await flow.run('alarm');
+  assert.equal(flow.diagnosticReports.at(-1).leagues.EPL.sourceRecovery,reason==='private-value'?'PROTECTED':'PROTECTED_'+reason);
+  assert.doesNotMatch(JSON.stringify(flow.diagnosticReports),/private-value/);
+  assert.deepEqual(flow.reloadCalls,[]);
+  assert.equal(flow.uploads.length,1);
+}
 for(const failure of [{failPeriod:'FT'},{invalidAck:true}]){
   const flow=await execute([renderedBoard('EPL')],{...renewalOptions,...failure});
   assert.equal(flow.state.readerStatuses.EPL.ok,false);

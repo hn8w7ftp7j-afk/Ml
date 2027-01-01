@@ -77,16 +77,27 @@ def capture_html(browser, html, scripts):
 
 def check_soccer_idle(browser, scripts):
     version = json.loads((READER / "manifest.json").read_text())["version"]
-    with reader_page(browser, market_board(LABEL), scripts) as page:
-        def check_idle(unattended, background):
-            reply = page.evaluate("""() => {
-              let result = null;
-              window.reader({type: 'TAI888_SOCCER_IDLE_CHECK'}, {}, r => { result = r; });
-              return result;
-            }""")
-            assert reply == dict(ok=True, readerVersion=version, unattended=unattended,
-                                 canRenewBackground=background), reply
 
+    def check_idle(unattended, background, reason=None):
+        reply = page.evaluate("""() => {
+          let result = null;
+          window.reader({type: 'TAI888_SOCCER_IDLE_CHECK'}, {}, r => { result = r; });
+          return result;
+        }""")
+        expected = dict(ok=True, readerVersion=version, unattended=unattended,
+                        canRenewBackground=background)
+        if reason:
+            expected["protectedReason"] = reason
+        assert reply == expected, (reply, expected)
+
+    def change_select():
+        # Use a real key event. A script-generated change would be untrusted.
+        control = page.locator("select")
+        control.press("ArrowDown")
+        assert control.evaluate("el => el.selectedIndex") == 1
+
+    select = '<select><option>All</option><option>First half</option></select>'
+    with reader_page(browser, market_board(LABEL), scripts) as page:
         # Advance only the fixture clock. Hidden state is explicit because
         # Chromium headless can report every page as visible.
         page.evaluate("""() => {
@@ -94,7 +105,7 @@ def check_soccer_idle(browser, scripts):
           Date.now = () => window.testNow;
           Object.defineProperty(document, 'visibilityState', {get: () => window.hiddenTab ? 'hidden' : 'visible'});
         }""")
-        check_idle(False, False)
+        check_idle(False, False, "RECENT")
         page.evaluate("window.hiddenTab = true")
         check_idle(False, True)
         page.evaluate("window.testNow += 181000")
@@ -103,20 +114,67 @@ def check_soccer_idle(browser, scripts):
         check_idle(True, False)
         page.mouse.click(8, 8)
         page.evaluate("window.hiddenTab = true")
-        check_idle(False, False)
+        check_idle(False, False, "RECENT")
         page.evaluate("window.testNow += 181000")
         check_idle(True, True)
+
+        # A standalone display filter pauses renewal only during the idle window.
+        page.evaluate("html => document.body.insertAdjacentHTML('beforeend', html)", select)
+        change_select()
+        check_idle(False, False, "RECENT")
+        page.evaluate("window.testNow += 179999")
+        check_idle(False, False, "RECENT")
+        page.evaluate("window.testNow += 1")
+        check_idle(True, True)
+        page.evaluate("document.querySelector('select').remove()")
+
+        # Action buttons and non-editable controls alone do not indicate an
+        # unfinished form. An actually edited document is tested separately.
+        page.evaluate("""() => {
+          const form = document.body.appendChild(document.createElement('form'));
+          form.innerHTML = '<input type="submit"><input type="reset">'
+            + '<input type="image" style="width:64px;height:20px"><input readonly><input disabled>';
+        }""")
+        check_idle(True, True)
+        page.evaluate("document.querySelector('form').remove()")
+
+        # Child elements of a transparent wrapper can retain full-size boxes.
+        for markup, reason in [('<input>', 'FIELD'), ('<iframe></iframe>', 'FRAME')]:
+            page.evaluate("""html => {
+              const wrapper = document.body.appendChild(document.createElement('aside'));
+              wrapper.style.opacity = '0';
+              wrapper.innerHTML = html;
+            }""", markup)
+            check_idle(True, True)
+            page.evaluate("document.querySelector('aside').style.opacity = '1'")
+            check_idle(False, False, reason)
+            page.evaluate("document.querySelector('aside').remove()")
+
+        page.evaluate("document.body.insertAdjacentHTML('beforeend', '<dialog open>Confirm</dialog>')")
+        check_idle(False, False, "DIALOG")
+        page.evaluate("document.querySelector('dialog').remove()")
         page.evaluate("document.body.insertAdjacentHTML('beforeend', '<iframe hidden></iframe>')")
         check_idle(True, True)
         page.evaluate("document.querySelector('iframe').hidden = false")
-        check_idle(False, False)
+        check_idle(False, False, "FRAME")
         page.evaluate("document.querySelector('iframe').remove()")
         check_idle(True, True)
         page.evaluate("document.body.insertAdjacentHTML('beforeend', '<input>')")
-        check_idle(False, False)
+        check_idle(False, False, "FIELD")
         page.locator("input").press_sequentially("1")
         page.evaluate("document.querySelector('input').remove(); window.testNow += 181000")
-        check_idle(False, False)  # Editing stays protected even after the field disappears.
+        check_idle(False, False, "EDITED")  # Protection survives removal of an edited field.
+
+    # The same control bound to a form must remain protected after expiry.
+    with reader_page(browser, market_board(LABEL) + f'<form>{select}</form>', scripts) as page:
+        change_select()
+        check_idle(False, False, "EDITED")
+        page.evaluate("""() => {
+          document.querySelector('form').remove();
+          const later = Date.now() + 181000;
+          Date.now = () => later;
+        }""")
+        check_idle(False, False, "EDITED")
 
 
 def check_soccer_partial_render(browser, scripts):

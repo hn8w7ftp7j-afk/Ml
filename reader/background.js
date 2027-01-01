@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.89';
+const VERSION = '2.1.90';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -1199,9 +1199,13 @@ async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, 
   if (saved.attempted) return 'ATTEMPTED';
   const oldest = Math.min(...rows.map(row => Date.parse(row.capture.soccerSourceUpdatedAt || '')));
   if (!Number.isFinite(oldest) || now - oldest < (tab.active ? 180_000 : SOCCER_RELOAD_AFTER_MS)) return 'NOT_ELIGIBLE';
-  const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId);
+  const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId).catch(() => null);
   if (idle?.ok !== true || idle.readerVersion !== VERSION
-    || (tab.active ? idle.unattended !== true : idle.canRenewBackground !== true)) return 'PROTECTED';
+    || (tab.active ? idle.unattended !== true : idle.canRenewBackground !== true)) {
+    if (idle?.ok !== true || idle.readerVersion !== VERSION) return 'PROTECTED_CHECK';
+    const code = 'PROTECTED_' + idle.protectedReason;
+    return Object.hasOwn(SOCCER_BLOCK_LABELS, code) ? code : 'PROTECTED';
+  }
   const unchanged = current => current?.id === tab.id && current.url === tab.url
     && current.active === tab.active && current.status === 'complete' && !current.discarded && !current.pendingUrl;
   if (!unchanged(await chrome.tabs.get(tab.id))) return 'SOURCE_CHANGED';
@@ -1212,6 +1216,16 @@ async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, 
   await chrome.tabs.reload(tab.id, { bypassCache: true });
   return 'REQUESTED';
 }
+
+const SOCCER_BLOCK_LABELS = {
+  PROTECTED_RECENT: '最近 3 分鐘有操作或剛開啟分頁',
+  PROTECTED_EDITED: '此頁曾編輯表單',
+  PROTECTED_FIELD: '頁面有可輸入欄位',
+  PROTECTED_DIALOG: '有對話視窗開啟',
+  PROTECTED_FRAME: '有顯示中或使用中的子畫面',
+  PROTECTED_BUSY: '頁面載入中、全螢幕或子母畫面',
+  PROTECTED_CHECK: '尚未收到分頁的閒置確認',
+};
 
 async function pair(password, deviceName) {
   const current = await chrome.storage.local.get('deviceId'); const deviceId = current.deviceId || crypto.randomUUID();
@@ -1594,6 +1608,9 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       status.sourceRecovery = recovery;
       if (recovery === 'REQUESTED') status.message = '足球原盤已逾時，已要求重整。收到新盤後才恢復同步。';
       if (recovery === 'PROTECTED') status.message = '足球原盤已逾時。為避免中斷操作，請在泰8足球頁完成操作後按「修復讀取」。';
+      if (Object.hasOwn(SOCCER_BLOCK_LABELS, recovery)) status.message =
+        '足球原盤已逾時。' + SOCCER_BLOCK_LABELS[recovery] + '，暫停自動重整。' +
+        (recovery === 'PROTECTED_RECENT' ? '閒置滿 3 分鐘後再自動檢查。' : '確認無未完成操作後，在足球頁按「修復讀取」。');
     }
   }
   await chrome.storage.local.set({ readerStatuses: statuses, lastSuccessfulPayloadHashes: hashes, lastSuccessfulSyncAts: times, pairError: '' });
