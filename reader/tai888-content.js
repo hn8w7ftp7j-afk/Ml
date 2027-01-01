@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.91';
+  const READER_VERSION = '2.1.92';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -197,7 +197,7 @@
   let layout = null;
   function withLayout(read) {
     const previous = layout;
-    layout = { visible: new WeakMap(), unlocked: new WeakSet(), cells: new WeakMap(), rects: new WeakMap() };
+    layout = { lanes: new WeakMap(), visible: new WeakMap(), unlocked: new WeakSet(), cells: new WeakMap(), rects: new WeakMap() };
     try { return read(); }
     finally { layout = previous; }
   }
@@ -387,13 +387,35 @@
 
     // Require the actual heading and header in this physical table. Stop at
     // any intervening non-event row, including a new period or league.
-    const siblings = [...(row.closest?.('table')?.rows || row.parentElement?.children || [])];
+    // Looking back from every row in a long football grid used to perform
+    // quadratic text/range reads before identifying a non-NBA heading.
+    // Jump only over contiguous, visible, time-stamped event rows. Recheck
+    // every boundary normally, including hidden rows and malformed headers.
+    const table = row.closest?.('table');
+    const owner = table?.rows ? table : row.parentElement;
+    if (!owner) return null;
+    let lane = layout?.lanes.get(owner);
+    if (!lane) {
+      const siblings = [...(table?.rows || owner.children || [])];
+      lane = { siblings, indices: new Map(siblings.map((node, index) => [node, index])), skip: new Map() };
+      layout?.lanes.set(owner, lane);
+    }
+    const { siblings, indices, skip } = lane;
     let header = null, nba = false;
-    for (let i = siblings.indexOf(row) - 1; i >= 0 && (!header || !nba); i--) {
+    for (let i = (indices.get(row) ?? -1) - 1; i >= 0 && (!header || !nba); i--) {
+      const end = i;
+      while (i >= 0) {
+        if (skip.has(i)) { i = skip.get(i); break; }
+        const prior = siblings[i];
+        if (!visible(prior)) return null;
+        const cellsAbove = rowCellElements(prior);
+        if (cellsAbove.length < 6 || !gameTime.test(label(cellsAbove[0]))) break;
+        i--;
+      }
+      if (end !== i) skip.set(end, i);
+      if (i < 0) return null;
       const prior = siblings[i];
-      if (!visible(prior)) return null;
       const columns = rowCellElements(prior);
-      if (columns.length >= 6 && gameTime.test(label(columns[0]))) continue;
       if (!header && [6, 8, 9].includes(columns.length) && normalizer?.isNbaQuoteHeader?.(columns.map(cell => ({ text: label(cell) })))) {
         header = columns;
       } else if (!nba && columns.length <= 1 && globalThis.Tai888LeagueRegistry?.standardMarker(label(prior), 'NBA')) {
@@ -1426,7 +1448,7 @@
       nbaPendingQuotes.clear();
       const mutationsToAssess = pendingMutations;
       pendingMutations = [];
-      const marketElements = marketMutationElements();
+      const marketElements = withLayout(marketMutationElements);
       const verifiedBoardRefreshAt = mutationsToAssess.some(mutation => mutationTouchesMarketBoard(mutation, marketElements)
         || mutationTouchesRefreshIndicator(mutation))
         ? Date.now()

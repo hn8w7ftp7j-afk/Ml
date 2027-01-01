@@ -269,6 +269,41 @@ def check_soccer_toolbar_and_layout(browser, scripts):
         assert result['reads'][-2:] == [[None, None], [False, '1+50 0.860']], result
 
 
+def check_long_run(browser, scripts):
+    # Count walks of the first time cell, not wall-clock milliseconds. A
+    # repeated backwards search used to reread it for every later row.
+    template = market_board(LABEL)
+    slot = template.rindex('<div class="row">')
+    row = template[slot:template.index('</main>')]
+    markup = template[:slot] + row * 96 + '</main>'
+    with reader_page(browser, markup, scripts) as page:
+        result = page.evaluate("""() => {
+          const rows = document.querySelectorAll('main > .row');
+          const initial = rows[1].firstElementChild;
+          let walks = 0;
+          const walk = document.createTreeWalker.bind(document);
+          document.createTreeWalker = (root, ...args) => {
+            if (root === initial) walks++;
+            return walk(root, ...args);
+          };
+          function read() {
+            let response;
+            window.reader({type:'TAI888_CAPTURE_BASEBALL_TABLE'}, {}, value => { response = value; });
+            return response.capture.captures.find(c=>c.league==='EPL').tables.flatMap(t=>t.rows).length;
+          }
+          const all = read();
+          const firstWalks = walks;
+          const divider = document.createElement('div');
+          divider.textContent = '聯盟：馬來西亞超級聯賽(48)';
+          rows[49].before(divider);
+          const limited = read();
+          divider.remove();
+          return {all, firstWalks, limited, restored:read()};
+        }""")
+        assert result['all'] == result['restored'] == 96 and result['limited'] == 48, result
+        assert 0 < result['firstWalks'] < 24, result
+
+
 def compact(label):
     return ''.join(label.split())
 
@@ -398,6 +433,7 @@ def main():
         check_credit_competition_boundary(browser, scripts)
         check_soccer_partial_render(browser, scripts)
         check_soccer_toolbar_and_layout(browser, scripts)
+        check_long_run(browser, scripts)
         check_soccer_idle(browser, scripts)
         browser.close()
     print(f"PASS {2 * (len(cases) + 4) + 3} Chromium soccer divider cases across grid and table DOM")
