@@ -14,10 +14,11 @@ assert.match(betSettlementRoute, /process\.env\.CRON_SECRET/);
 assert.match(betSettlementRoute, /Bearer \$\{secret\}/);
 assert.match(betSettlementRoute, /settleOpenCloudBets/);
 assert.deepEqual(vercel.crons, [
+  { path: '/api/cron/analyst', schedule: '*/5 * * * *' },
   { path: '/api/cron/mlb-advanced-snapshots', schedule: '0 0 * * *' },
-  { path: '/api/cron/analysis-direction-settlements', schedule: '30 21 * * *' },
-  { path: '/api/cron/bet-settlements', schedule: '15 * * * *' },
-  { path: '/api/cron/nba-maintenance', schedule: '35 * * * *' },
+  { path: '/api/cron/analysis-direction-settlements', schedule: '*/15 * * * *' },
+  { path: '/api/cron/bet-settlements', schedule: '3,13,23,33,43,53 * * * *' },
+  { path: '/api/cron/nba-maintenance', schedule: '7,22,37,52 * * * *' },
   { path: '/api/cron/soccer-calibration', schedule: '45 * * * *' },
   { path: '/api/cron/soccer-minutes-forward', schedule: '10 * * * *' },
   { path: '/api/cron/soccer-raw-history-index', schedule: '* * * * *' },

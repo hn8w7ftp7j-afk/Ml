@@ -19,7 +19,7 @@ async function api(body) {
   if (!response.ok || !data.ok) throw new Error(data.error || '通知尚未送達，請重新啟用通知');
   return data;
 }
-const AnalysisNotificationControl = forwardRef(function AnalysisNotificationControl(_, ref) {
+const AnalysisNotificationControl = forwardRef(function AnalysisNotificationControl({ analyst = false }, ref) {
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -33,7 +33,7 @@ const AnalysisNotificationControl = forwardRef(function AnalysisNotificationCont
       api().then(async data => {
         const registration = await navigator.serviceWorker.getRegistration('/');
         const subscription = await registration?.pushManager.getSubscription();
-        if (active && revision.current === 0) setEnabled(data.subscribed && !!subscription && Notification.permission === 'granted');
+        if (active && revision.current === 0) setEnabled(data.subscribed && (!analyst || data.analyst) && !!subscription && Notification.permission === 'granted');
       }).catch(() => {});
     }
     return () => { active = false; };
@@ -67,17 +67,23 @@ const AnalysisNotificationControl = forwardRef(function AnalysisNotificationCont
       const applicationServerKey = Uint8Array.from(raw, c => c.charCodeAt(0));
       const subscription = await bounded(registration.pushManager.getSubscription())
         || await bounded(registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey }));
-      await api({ action: 'subscribe', subscription: subscription.toJSON() });
+      await api({ action: 'subscribe', analyst, subscription: subscription.toJSON() });
       rememberOff(false);
       setEnabled(true);
-      setMessage('本裝置已啟用。請等畫面顯示「背景分析已開始」再離開；可先送測試通知。');
-    } catch (error) { setEnabled(false); setMessage(`${error.message} 本次分析可繼續，但完成通知尚未就緒。`); }
+      setMessage(analyst ? '本裝置已訂閱異常通知，請送出測試確認手機能收到。' : '本裝置已啟用。請等畫面顯示「背景分析已開始」再離開；可先送測試通知。');
+    } catch (error) { setEnabled(false); setMessage(analyst ? error.message : `${error.message} 本次分析可繼續，但完成通知尚未就緒。`); }
     finally { setBusy(false); }
   }
   async function action(name) {
     setBusy(true);
     try {
-      await api({ action: name });
+      await api({ action: name, analyst });
+      if (name === 'analyst-off') {
+        revision.current += 1;
+        setEnabled(false);
+        setMessage('已關閉異常通知，保留原有分析完成通知。');
+        return;
+      }
       if (name === 'unsubscribe') {
         rememberOff(true);
         revision.current += 1;
@@ -89,12 +95,13 @@ const AnalysisNotificationControl = forwardRef(function AnalysisNotificationCont
     } catch (error) { setMessage(error.message); }
     finally { setBusy(false); }
   }
-  return <section className="panel" aria-label="分析完成通知">
-    <strong>分析完成通知：{enabled ? '本裝置已啟用' : '未啟用'}</strong>
+  return <section className="panel" aria-label={analyst ? '異常推播' : '分析完成通知'}>
+    <strong>{analyst ? '異常推播' : '分析完成通知'}：{enabled ? '本裝置已啟用' : '未啟用'}</strong>
+    {analyst && <p>每 5 分鐘檢查一次，發現新異常時通知。啟用後也能接收分析完成通知。iPhone 請用 Safari 加入主畫面後從圖示開啟。</p>}
     {message && <p role="status">{message}</p>}
-    {!enabled ? <button disabled={busy} onClick={() => prepare()}>啟用分析完成通知</button> : <>
+    {!enabled ? <button disabled={busy} onClick={() => prepare()}>{analyst ? '啟用異常推播' : '啟用分析完成通知'}</button> : <>
       <button disabled={busy} onClick={() => action('test')}>送出測試通知</button>
-      <button disabled={busy} onClick={() => action('unsubscribe')}>關閉本裝置通知</button>
+      <button disabled={busy} onClick={() => action(analyst ? 'analyst-off' : 'unsubscribe')}>{analyst ? '關閉異常推播' : '關閉本裝置通知'}</button>
     </>}
   </section>;
 });
