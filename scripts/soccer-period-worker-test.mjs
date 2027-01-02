@@ -54,7 +54,7 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   let shouldFail=failPeriod;
   const tabs=captures.map((capture,index)=>({id:index+1,active:!background&&index===0,lastAccessed:index+1,...(enableRecovery?{url:'https://www.tai888.in/newapp/#/BS'}:{}),...(withDocuments?{status:'complete',discarded:false}:{})}));
   const idle={ok:true,readerVersion:version,unattended:true,canRenewBackground:true,...initialIdle};
-  const pings=[],respondToPing=new Set();
+  const pings=[],respondToPing=new Set(),captureReplies=new Map(),observerChecks=[];
   const onCommitted=workerEvent(),onActivated=workerEvent(),onHistoryStateUpdated=workerEvent();
   function workerEvent(){
     const listeners=[];
@@ -98,6 +98,8 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
         const {onCheck,...reply}=idle;
         return reply;
       }
+      if(message.type==='TAI888_READER_RECOVER')observerChecks.push({tabId,target:structuredClone(target)});
+      if(captureReplies.has(tabId))return captureReplies.get(tabId)(message.type);
       const pages=[captures[tabId-1]].flat().filter(Boolean);
       // A new scan updates only the observation time. Quote timestamps stay
       // fixed until the test injects a genuine load or per-period render.
@@ -139,7 +141,7 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
   return{state,session,uploads,archived,diagnosticReports,reloadCalls,run,first,silent,partial,replaceDocument,
-    tabs,idle,idleChecks,reloadOptions,alarms,pings,respondToPing,
+    tabs,idle,idleChecks,reloadOptions,alarms,pings,respondToPing,captureReplies,observerChecks,
     async commit(tabId,overrides={}){
       replaceDocument(tabId);
       const top=framesFor(tabId)[0];
@@ -912,3 +914,161 @@ for(const [name,options,intervene] of [
   assert.deepEqual(flow.reloadCalls,[],name+' must veto recovery of a silent original');
 }
 console.log('PASS EPL / UCL / joint soccer document: bounded no-reply recovery, navigation and idle guards, no receipt replay');
+
+// Exact shape returned by tai888-content.js when the displayed football
+// rows disappear. The Chromium fixture checks the same content contract.
+function emptyReply(type) {
+  return {ok:true,...(type==='TAI888_READER_RECOVER'?{reattached:false}:{}),capture:{
+    version:'TAI888-MULTI-LEAGUE-CAPTURE-v2.2.0',readerVersion:version,seenCaptureVersion:'READER-SEEN-CAPTURE-v1',
+    captures:[],sectionDiagnostics:[],soccerLayouts:[],
+    frameEvidence:{rowModule:true,tableModule:true,cardModule:true,recordCount:0,physicalGroups:0,geometryGroups:0},
+  }};
+}
+for(const leagues of [['EPL'],['UCL'],['EPL','UCL']]) {
+  const pages=[leagues.map(l=>renderedBoard(l)),null,null,null,null,null,null];
+  const flow=await execute(pages,{...watchOptions,extraFrames:()=>[]});
+  const savedTimes=plain(flow.state.lastSuccessfulSyncAts);
+  const posts=flow.uploads.length;
+  for(const tab of flow.tabs)flow.captureReplies.set(tab.id,emptyReply);
+  for(const [delay,code] of [[30000,'WAITING'],[30000,'WAITING'],[59999,'WAITING'],[1,'REQUESTED']]) {
+    await poll(flow,delay);
+    const report=flow.diagnosticReports.at(-1);
+    assert.deepEqual([report.tabCount,report.frameScan.replied,report.silentTabCount],[7,7,0]);
+    for(const result of [report,sanitizeDiagnosticReport(report)])for(const league of ['EPL','UCL']){
+      const row=result.leagues[league];
+      assert.equal(row.state,'missing');
+      assert.equal(row.sourceRecovery,leagues.includes(league)?code:undefined);
+      assert.equal(row.recoveryLeague,leagues.includes(league)?league:undefined);
+      assert.equal(row.rawGameCount+row.marketCount,0);
+    }
+    assert.deepEqual(flow.reloadCalls,code==='REQUESTED'?[1]:[]);
+    assert.deepEqual(flow.observerChecks,[{tabId:1,target:{documentId:'fixture-top-1'}}]);
+    assert.deepEqual(flow.pings,[],'an empty but responsive listener is not a silent source');
+    assert.equal(flow.uploads.length,posts);
+    assert.deepEqual(plain(flow.state.lastSuccessfulSyncAts),savedTimes);
+    assert.match(flow.state.readerStatuses[leagues[0]].message,/盤面空白/);
+  }
+  assert.equal(flow.reloadOptions.at(-1).bypassCache,true);
+  flow.advance(2000);
+  await flow.commit(1);
+  for(const delay of [30000,91000,91000])await poll(flow,delay);
+  assert.deepEqual(flow.reloadCalls,[1],'an empty replacement cannot reload without its own receipt');
+  assert.equal(flow.uploads.length,posts);
+  assert.deepEqual(plain(flow.state.lastSuccessfulSyncAts),savedTimes);
+  assert.doesNotMatch(JSON.stringify(flow.session)+JSON.stringify(flow.diagnosticReports),/fixture-top-|tai888\.in/);
+  const fresh=flow.advance(1000);
+  flow.captureReplies.delete(1);
+  pages[0]=leagues.map(l=>renderedBoard(l,Date.parse(fresh)));
+  await flow.run('tab-loaded');
+  for(const league of leagues){
+    const status=flow.state.readerStatuses[league];
+    assert.equal(status.ok,true);
+    assert.equal(status.dateStatuses[0].saveReceipt.observedAt,fresh);
+    assert.equal(status.sourceRecovery,undefined);
+  }
+}
+
+// A normal scheduled renewal that lands on an empty document cannot renew
+// the new document again based on the old receipt.
+{
+  const flow=await execute([renderedBoard('UCL')],watchOptions);
+  flow.advance(105000);
+  await flow.wake();
+  flow.advance(2000);
+  await flow.commit(1);
+  flow.captureReplies.set(1,emptyReply);
+  for(const delay of [30000,91000,91000])await poll(flow,delay);
+  assert.deepEqual(flow.reloadCalls,[1]);
+  assert.deepEqual(flow.observerChecks,[]);
+}
+
+// A one-scan gap needs no reload. Only a new, verified upload can end it.
+{
+  const pages=[renderedBoard('EPL')];
+  const flow=await execute(pages,watchOptions);
+  flow.captureReplies.set(1,emptyReply);
+  await poll(flow,30000);
+  flow.captureReplies.delete(1);
+  pages[0]=renderedBoard('EPL',now+60000);
+  await poll(flow,30000);
+  assert.equal(flow.state.readerStatuses.EPL.dateStatuses[0].saveReceipt.observedAt,new Date(now+60000).toISOString());
+  assert.deepEqual(flow.reloadCalls,[]);
+  assert.equal(flow.observerChecks.length,1);
+}
+for(const [name,change] of [
+  ['selector module missing',data=>{data.frameEvidence.rowModule=false;}],
+  ['incomplete scan',data=>{delete data.soccerLayouts;}],
+  ['heading only',data=>data.sectionDiagnostics.push({league:'EPL',label:'聯盟：英格蘭超級聯賽',accepted:true})],
+  ['unrecognised row',data=>{data.frameEvidence.recordCount=1;}],
+  ['table',data=>{data.frameEvidence.physicalGroups=1;}],
+  ['geometry',data=>{data.frameEvidence.geometryGroups=1;}],
+  ['partial source',data=>data.captures.push({...ft,tables:[]})],
+  ['unknown layout',data=>data.soccerLayouts.push({})],
+]) {
+  const flow=await execute([renderedBoard('EPL')],watchOptions);
+  flow.captureReplies.set(1,type=>{const response=emptyReply(type);change(response.capture);return response;});
+  await poll(flow,30000);
+  await poll(flow,91000);
+  assert.deepEqual(flow.observerChecks,[],name);
+  assert.deepEqual(flow.reloadCalls,[],name);
+}
+for(const [name,options,intervene] of [
+  ['unknown receipt',{invalidAck:true}],
+  ['selected document',{background:false}],
+  ['activated',{},flow=>flow.activate(1)],
+  ['foreground',{},flow=>{flow.tabs[0].active=true;}],
+  ['document changed',{},flow=>flow.replaceDocument(1)],
+  ['history changed',{},flow=>flow.history(1)],
+  ['different url',{},flow=>{flow.tabs[0].url+='-different';}],
+  ['missing child',{},flow=>{flow.partial.add(1);}],
+  ['peer elected',{},(_,pages)=>{pages[1]=renderedBoard('EPL',now+120000);}],
+  ['user editing',{},flow=>{flow.idle.canRenewBackground=false;}],
+  ['auto disabled',{},flow=>{flow.state.autoEnabled=false;}],
+  ['expired',{},flow=>flow.advance(240000)],
+  ['late activity',{},flow=>{let n=0;flow.idle.onCheck=()=>{if(++n===2)flow.idle.canRenewBackground=false;};}],
+  ['late data',{},flow=>{
+    let n=0;
+    flow.captureReplies.set(1,type=>{
+      const reply=emptyReply(type);
+      if(++n===2)reply.capture.captures.push(renderedBoard('UCL',now+120000));
+      return reply;
+    });
+  }],
+  ['observer could not confirm',{}],
+]) {
+  const pages=[renderedBoard('EPL'),null];
+  const flow=await execute(pages,{...watchOptions,extraFrames:()=>[],...options});
+  flow.captureReplies.set(1,type=>type==='TAI888_READER_RECOVER'&&name==='observer could not confirm'?null:emptyReply(type));
+  await poll(flow,30000);
+  await intervene?.(flow,pages);
+  await poll(flow,91000);
+  assert.deepEqual(flow.reloadCalls,[],name+' must block a blank-page reload');
+  if(options.invalidAck||options.background===false)assert.deepEqual(flow.observerChecks,[],name);
+  if(name==='late activity')assert.equal(flow.session['soccerDocumentRecoveryV1:1'].attempted,false);
+}
+console.log('PASS seven responsive tabs: verified empty football document, observer recovery, guards, receipts and no reload loop');
+// A fresh, independent date must never overwrite a stale page's recovery
+// reason. Both tab orders must describe the same single stale document.
+for (const league of ['EPL','UCL']) for (const staleFirst of [true,false]) {
+  const otherDay=stamp=>{
+    const page=renderedBoard(league,stamp);
+    return {...page,tables:page.tables.map(t=>({...t,rows:t.rows.map(r=>({...r,
+      cells:[cell(['10-20','22:00']),...r.cells.slice(1)]}))})),
+      soccerScopeTimes:page.soccerScopeTimes.map(s=>({...s,day:'10-20'}))};
+  };
+  const pages=[renderedBoard(league),otherDay(now)];
+  if(!staleFirst)pages.reverse();
+  const flow=await execute(pages,{...watchOptions,extraFrames:()=>[]});
+  pages[staleFirst?1:0]=otherDay(now+170000);
+  await poll(flow,180000);
+  assert.deepEqual(flow.reloadCalls,[staleFirst?1:2]);
+  const report=flow.diagnosticReports.at(-1);
+  for(const result of [report,sanitizeDiagnosticReport(report)]){
+    const row=result.leagues[league];
+    assert.equal(row.errorCode,'stale-soccer-source-update');
+    assert.equal(row.sourceRecovery,'REQUESTED',league+' never let fresh tab override stale recovery');
+  }
+  assert.equal(flow.state.readerStatuses[league].sourceRecovery,'REQUESTED');
+  assert.equal(flow.uploads.at(-1).boardDate,'2026-10-20');
+}
+console.log('PASS one expired soccer date and one fresh date in both tab orders report the same recovery');

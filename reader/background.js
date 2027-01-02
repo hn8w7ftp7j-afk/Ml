@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.97';
+const VERSION = '2.1.98';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -777,6 +777,17 @@ function describeForegroundScan(before, after, tabs, scan, reason) {
   return { state: 'SCANNED', tab, soccer };
 }
 
+// A successful message alone is insufficient. Reject partial scans, missing
+// normalizers, unknown records and even a heading without a usable market.
+function emptySoccerReply(answer) {
+  const data = answer?.capture, proof = data?.frameEvidence;
+  return answer?.ok === true && data?.readerVersion === VERSION
+    && data.version === 'TAI888-MULTI-LEAGUE-CAPTURE-v2.2.0'
+    && [data.captures, data.sectionDiagnostics, data.soccerLayouts].every(a => Array.isArray(a) && !a.length)
+    && proof?.rowModule === true && proof.tableModule === true && proof.cardModule === true
+    && proof.recordCount === 0 && proof.physicalGroups === 0 && proof.geometryGroups === 0;
+}
+
 async function collectCandidates(tabs) {
   const candidates = [];
   const silentTabIds = [];
@@ -791,7 +802,7 @@ async function collectCandidates(tabs) {
     let anyAnswer = false, sourceFramesReplied = true;
     let topReplied = false, otherSourceMiss = false, scanFailed = false;
     const silentBlanks = [], outcomes = new Map();
-    let emptyShell = false, sawRecords = false;
+    let emptyShell = false, sawRecords = false, emptyTop = false;
     let topDocumentId;
     const candidateStart = candidates.length;
     const missingChildren = [];
@@ -822,6 +833,7 @@ async function collectCandidates(tabs) {
           else if (answer.capture?.readerVersion !== VERSION) detail.outcome = 'versionMismatch';
           else {
             detail.outcome = 'replied';
+            if (level === 'top' && sourceKind === 'tai888') emptyTop = emptySoccerReply(answer);
             const evidence = answer.capture.frameEvidence;
             if (evidence?.rowModule === true) {
               if (evidence.recordCount > 0) sawRecords = true;
@@ -897,7 +909,7 @@ async function collectCandidates(tabs) {
         }
       }
     }
-    documents.set(tab.id, { frames, outcomes, anyAnswer, sourceFramesReplied, topReplied, otherSourceMiss,
+    documents.set(tab.id, { frames, outcomes, anyAnswer, sourceFramesReplied, topReplied, otherSourceMiss, emptyTop,
       silentBlanks, scanFailed: scanFailed || !frames?.length });
     if (!responded) silentTabIds.push(tab.id);
     if (emptyShell && !sawRecords && candidates.length === candidateStart && missingChildren.length
@@ -1388,7 +1400,7 @@ async function setSoccerWatch(tab, saved, leagues, phase, now) {
     lastAccessed: tab.lastAccessed, urlHash: await sha(tab.url) } });
 }
 
-async function requestSoccerReload(tab, saved, leagues) {
+async function requestSoccerReload(tab, saved, leagues, emptyGuard = null) {
   const name = SOCCER_WATCH + tab.id;
   const store = chrome.storage.session;
   const now = Date.now();
@@ -1398,10 +1410,14 @@ async function requestSoccerReload(tab, saved, leagues) {
     return 'PROTECTED';
   };
   try {
-    await setSoccerWatch(tab, saved, leagues, 'loading', now);
+    // A replying but empty page has no authority to reload its replacement.
+    // Keep the original watch until the final idle and navigation veto.
+    if (!emptyGuard) await setSoccerWatch(tab, saved, leagues, 'loading', now);
+    else if (!await emptyGuard()) return await veto();
     const frames = await chrome.webNavigation.getAllFrames({tabId:tab.id});
     if (await readerDocumentKey(tab, frames, 0) !== saved.key
       || (await chrome.storage.local.get('autoEnabled')).autoEnabled === false) return await veto();
+    if (emptyGuard) await store.remove(name);
     const current = await chrome.tabs.get(tab.id);
     if (!sameSoccerTab(tab, current)) return await veto();
     await chrome.tabs.reload(tab.id, { bypassCache: true });
@@ -1422,7 +1438,7 @@ function sameSoccerTab(tab, current) {
 // A known silent source and its verified replacement each get at most one
 // attempt. An activation, a competing source, a different sport or a new
 // source frame invalidates the grant. A healthy sibling cannot be reloaded.
-async function recoverSilentSoccerPage(tab, scan, watch, now) {
+async function recoverWatchedSoccerPage(tab, scan, watch, now, empty) {
   const store = chrome.storage.session, name = SOCCER_WATCH + tab.id;
   const clear = async code => { await store.remove(name); return code; };
   const doc = scan.documents?.get(tab.id);
@@ -1439,7 +1455,8 @@ async function recoverSilentSoccerPage(tab, scan, watch, now) {
   if (watch.phase === 'loading') return now - watch.at < 60_000 ? 'RELOAD_PENDING' : clear('UNCONFIRMED');
   if (!doc || doc.scanFailed || tab.pendingUrl || tab.status !== 'complete') return 'RELOAD_PENDING';
   const top = doc.frames.find(f => f.frameId === 0);
-  if (doc.anyAnswer || doc.outcomes?.get(0) !== 'noReply' || !top?.documentId
+  if ((empty ? !doc.emptyTop || watch.phase !== 'original' : doc.anyAnswer || doc.outcomes?.get(0) !== 'noReply')
+    || !top?.documentId
     || top.url !== tab.url || (top.documentLifecycle && top.documentLifecycle !== 'active')
     || await sha(top.documentId) !== watch.documentKey) return clear('UNCONFIRMED');
   const key = await readerDocumentKey(tab, doc.frames, 0);
@@ -1451,17 +1468,42 @@ async function recoverSilentSoccerPage(tab, scan, watch, now) {
       : (!saved.attempted || watch.phase !== 'replacement' ||
          doc.frames.some(f=>f.frameId !== 0 && frameSourceKind(f.url) !== 'other'))))
     return clear('UNCONFIRMED');
-  if (watch.firstMiss == null) {
+  // Require a live background-idle reply for an empty page. Unlike a
+  // completely silent source, it can veto this operation at every step.
+  const emptyGuard = async () => {
+    const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId).catch(()=>null);
+    if (idle?.ok !== true || idle.readerVersion !== VERSION || idle.canRenewBackground !== true
+      || !sameSoccerTab(tab, await chrome.tabs.get(tab.id))) return false;
+    await soccerWatchEvents;
+    const current = (await store.get(name))[name];
+    return current?.phase === 'original' && current.at === watch.at && current.documentKey === watch.documentKey
+      && Date.now() >= watch.at && Date.now() - watch.at <= SOCCER_WATCH_MS;
+  };
+  const first = watch.firstMiss == null || Boolean(watch.emptyMiss) !== empty;
+  if (empty) {
+    if (!await emptyGuard()) return clear('PROTECTED');
+    if (first || now - watch.firstMiss >= RECOVERY_COOLDOWN_MS) {
+      // Ask the listener to reattach its observer before counting a miss.
+      // A late render cancels the attempt and goes through normal selection.
+      const type = first ? 'TAI888_READER_RECOVER' : 'TAI888_CAPTURE_BASEBALL_TABLE';
+      const reply = await messageFrame(tab.id, 0, type, top.documentId).catch(()=>null);
+      if (!emptySoccerReply(reply)) {
+        if (reply?.ok && reply.capture?.readerVersion === VERSION) scheduleBoardRead('frame-ready', null);
+        return clear('UNCONFIRMED');
+      }
+    }
+  }
+  if (first) {
     await soccerWatchEvents;
     const stillWatching = (await store.get(name))[name];
     if (!stillWatching || stillWatching.at !== watch.at || stillWatching.phase !== watch.phase) return 'PROTECTED';
-    await store.set({ [name]: { ...watch, firstMiss: now, missKey: key } });
+    await store.set({ [name]: { ...watch, firstMiss: now, missKey: key, emptyMiss: empty } });
     await planSoccerCheck(now + RECOVERY_COOLDOWN_MS).catch(()=>{});
     return 'WAITING';
   }
   if (key !== watch.missKey) return clear('UNCONFIRMED');
   if (now - watch.firstMiss < RECOVERY_COOLDOWN_MS) return 'WAITING';
-  if (await messageFrame(tab.id, 0, 'TAI888_READER_PING', top.documentId).catch(()=>null)) {
+  if (!empty && await messageFrame(tab.id, 0, 'TAI888_READER_PING', top.documentId).catch(()=>null)) {
     scheduleBoardRead('frame-ready', null);
     return clear('WAITING');
   }
@@ -1474,7 +1516,7 @@ async function recoverSilentSoccerPage(tab, scan, watch, now) {
     return 'PROTECTED';
   if (original) {
     await store.set({ [receiptName]: { ...saved, attempted: true } });
-    return requestSoccerReload(tab,saved,watch.leagues);
+    return requestSoccerReload(tab,saved,watch.leagues,empty ? emptyGuard : null);
   }
   await store.set({ [name]: { ...watch, phase:'spent' } });
   if (await readerDocumentKey(tab,await chrome.webNavigation.getAllFrames({tabId:tab.id}),0) !== key
@@ -1497,7 +1539,10 @@ async function checkSoccerWatches(tabs, scan, statuses, automatic) {
     const doc = scan.documents.get(tab.id);
     if (watch.phase === 'loading' && tab.status === 'loading' && Date.now()-watch.at < 60_000
       && (!tab.pendingUrl || await sha(tab.pendingUrl) === watch.urlHash)) continue;
-    if (doc?.topReplied || doc?.anyAnswer || !automatic) {
+    const empty = automatic && watch.phase === 'original' && doc?.emptyTop === true
+      && standaloneSoccerPage(tab,scan) && watch.leagues.every(l=>statuses[l]?.state === 'missing')
+      && [...doc.outcomes].every(([id,outcome])=>id===0 || outcome==='noReply');
+    if (!empty && (doc?.topReplied || doc?.anyAnswer || !automatic)) {
       // A fresh, fully acknowledged page can renew its grant below.
       // A deduplicated heartbeat never turns a different page into a source.
       if (watch.phase !== 'original' || !standaloneSoccerPage(tab,scan)
@@ -1506,12 +1551,12 @@ async function checkSoccerWatches(tabs, scan, statuses, automatic) {
         await store.remove(name);
       continue;
     }
-    const code = await recoverSilentSoccerPage(tab,scan,watch,Date.now()).catch(()=>'FAILED');
+    const code = await recoverWatchedSoccerPage(tab,scan,watch,Date.now(),empty).catch(()=>'FAILED');
     for (const league of watch.leagues) {
       const status = statuses[league];
       if (!['missing','disconnected'].includes(status?.state) || status.sourceRecovery) continue;
       status.sourceRecovery = code;
-      status.message = LABELS[league] + '分頁未回應。' + ({
+      status.message = LABELS[league] + (empty ? '原分頁有回應，但盤面空白。' : '分頁未回應。') + ({
         WAITING: '將再次核對原分頁。', REQUESTED: '已要求重整原分頁。',
         RELOAD_PENDING: '正在確認重整結果。', RETRY_REQUESTED: '已再次要求重整。',
         RETRY_EXHAUSTED: '自動重試後仍未恢復，請到原分頁檢查登入及盤口。'
@@ -1732,7 +1777,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     }
   }
   let candidates = scan.candidates;
-  const confirmedSoccerPages = new Set();
+  const confirmedSoccerPages = new Set(), singleStaleSoccerPages = new Set();
   const statuses = { ...(stored.readerStatuses || {}) }; const hashes = { ...(stored.lastSuccessfulPayloadHashes || {}) }; const times = { ...(stored.lastSuccessfulSyncAts || {}) }; const results = [];
   for (const league of LEAGUES) {
     const own = candidates.filter(item => item.parsed.league === league);
@@ -1759,6 +1804,12 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
     context.leagues[league] = (selection.assessed || []).map(item => ({ diagnostics: item.candidate?.capture?.diagnostics,
       parsedGameCount: item.candidate?.parsed?.games?.length || 0, issues: item.issues || [] }));
     if (selection.diagnosticEvidence) context.authority[league] = selection.diagnosticEvidence;
+    // A league-level diagnostic can describe only one expired source. Do
+    // not let a fresh date or the order of tabs decide the reported action.
+    if (soccer) {
+      const expired = selection.assessed?.filter(item => item.issues.includes('stale-soccer-source-update'));
+      if (expired?.length === 1) singleStaleSoccerPages.add(expired[0].candidate);
+    }
     const withheld = [];
     let dateRecovery;
     if (soccer) for (const conflict of selection.conflicts || []) {
@@ -1996,7 +2047,7 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
       .catch(() => 'FAILED');
     for (const row of rows) {
       const status = statuses[row.parsed.league];
-      if (manual || status?.diagnosticCode !== 'stale-soccer-source-update') continue;
+      if (manual || status?.diagnosticCode !== 'stale-soccer-source-update' || !singleStaleSoccerPages.has(row)) continue;
       status.sourceRecovery = recovery;
       if (recovery === 'REQUESTED') status.message = '足球原盤已逾時，已要求重整。收到新盤後才恢復同步。';
       if (recovery === 'PROTECTED') status.message = '足球原盤已逾時。為避免中斷操作，請在泰8足球頁完成操作後按「修復讀取」。';

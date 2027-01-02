@@ -1,6 +1,7 @@
 'use client';
 import { useEffect,useState } from 'react';
 import { buildSoccerRanking,SOCCER_RANK_MARKETS } from '../../lib/soccer/ranking.js';
+import { soccerReaderPricesMatch } from '../../lib/soccer/reader-price-check.js';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
 import { SoccerRecordProvider,SoccerRecordButton,SoccerSavedDirection,SoccerBetRecords,useSoccerRecordLedger } from './bet-records.js';
 import { soccerValidationArtifacts } from '../../lib/soccer/validation-frozen.js';
@@ -55,7 +56,14 @@ export function SoccerRanking({games,rankingGames,states,run,now=Date.now(),exte
   const fixtures=rankingGames?.filter(g=>g.league===ledger.league && g.status==='scheduled' && Date.parse(g.startTime)>now)??games;
   // Only the existing validated historical projection can populate the paused
   // list. Never merge these entries into live candidates, alerts or actions.
-  const paused=fixtures.filter(g=>!liveIds.has(g.id));
+  // A market can move or partially close before the saved head is updated.
+  // Use the same whole-fixture price check that vetoes the live ranking.
+  const paused=fixtures.filter(g=>{
+    if(!liveIds.has(g.id))return true;
+    const data=states[g.id]?.data;
+    return rankingGames && data?.publishedCurrent===true && !soccerReaderPricesMatch(g,data,now);
+  });
+  const pausedIds=new Set(paused.map(g=>g.id));
   let history=ranking;
   if(paused.length){
     const readOnly={...states};
@@ -66,7 +74,7 @@ export function SoccerRanking({games,rankingGames,states,run,now=Date.now(),exte
     history=buildSoccerRanking(fixtures,readOnly,options);
   }
   const prior=view==='order'?history.previousOrder:history.previousEntries;
-  const waiting=e=>rankingGames && (!liveIds.has(e.game.id)||states[e.game.id]?.data?.publishedCurrent!==true
+  const waiting=e=>rankingGames && (pausedIds.has(e.game.id)||states[e.game.id]?.data?.publishedCurrent!==true
     ||!e.game.readerPrices?.some(q=>q.kind===e.quote.kind&&q.period===e.quote.period&&Date.parse(q.observedAt)<=now&&now-Date.parse(q.observedAt)<180000));
   const held=prior.filter(waiting),previous=prior.filter(e=>!waiting(e));
   const previousWatch=previous.filter(entry=>entry.watchOnly).length;

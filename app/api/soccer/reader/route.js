@@ -23,6 +23,14 @@ export async function POST(request){
   if(!checkRateLimit(request,{id:'soccer-reader',limit:60,windowMs:60000}).allowed)return response({ok:false,error:'請稍後再同步'},429);
   try{
     const raw=await readJsonBody(request,384000);const checked=validateSoccerCapture(raw,{requireSourceActivity:true,headerVersion:request.headers.get('x-reader-version')});
+    if (!checked.ok) {
+      // No submitted strings, device IDs, source URLs, raw lines or prices in operational logs.
+      const reasons = ['UPDATE_REQUIRED','VERSION_MISMATCH','STALE','SOURCE_EXPIRED','SOURCE_TIME_INVALID',
+        'SOURCE_SCOPE_INVALID','GAMES_MISSING','REPARSE_MISMATCH','IDENTITY_INVALID','DATE_INVALID']
+        .filter(key=>checked.errors?.includes('SOCCER_READER_'+key));
+      const league = ['EPL','UCL'].includes(raw?.league) ? raw.league : 'UNKNOWN';
+      console.warn('[SOCCER_READER_REJECTED]',JSON.stringify({league,issues:reasons.length ? reasons : ['CAPTURE_INVALID']}));
+    }
     if(!checked.ok&&checked.errors?.includes('SOCCER_READER_UPDATE_REQUIRED'))
       return response({ok:false,error:'足球來源時間無法核對，請更新 Reader 至 2.1.88 以上並重新整理足球分頁',issues:checked.errors},422);
     if(!checked.ok)return response({ok:false,error:'足球原盤核對未通過',issues:checked.errors},422);

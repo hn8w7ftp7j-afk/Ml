@@ -205,7 +205,7 @@ for (const league of ['EPL','UCL']) {
     leagues: { [league]:row, [other]:row, NBA:row, MLB:row },
   }));
   for (const state of ['missing','disconnected']) for (const [sourceRecovery, message] of [
-    ['WAITING', /首次未回應/], ['RELOAD_PENDING', /等待回應/], ['REQUESTED', /已要求重整/],
+    ['WAITING', /原分頁尚未取得新盤/], ['RELOAD_PENDING', /等待回應/], ['REQUESTED', /已要求重整/],
     ['RETRY_REQUESTED', /已要求再次重整/], ['RETRY_EXHAUSTED', /自動重試上限/],
     ['PROTECTED', /是否閒置/], ['UNCONFIRMED', /無法確認原分頁/], ['FAILED', /自動重整失敗/],
   ]) {

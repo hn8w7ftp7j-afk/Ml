@@ -9,6 +9,7 @@ import { deterministicScore, SCORE_FORMULA_VERSION } from '../lib/deterministic-
 import { soccerQuoteScorePresentation, soccerMarketScorePresentations } from '../lib/soccer/score-presentation.js';
 import { soccerScoringReadiness, soccerQuoteScoringBlockers } from '../lib/soccer/scoring-readiness.js';
 import { buildSoccerRanking, SOCCER_RANK_MARKETS, soccerMarketName } from '../lib/soccer/ranking.js';
+import { soccerReaderPricesMatch } from '../lib/soccer/reader-price-check.js';
 import { soccerHighScoreCandidates, summarizeSoccerHighScoreBets } from '../lib/soccer/league-bet-status.js';
 import { soccerQuoteIdentity } from '../lib/soccer/candidate-qualification.js';
 import { soccerRecordDirectionKey, soccerRecordKey } from '../lib/soccer/manual-record.js';
@@ -319,7 +320,7 @@ const recordContext = vm.createContext({React:recordReact, Date, createContext:R
 vm.runInContext(recordCode.code, recordContext);
 const recordLedger = vm.runInContext('Ledger', recordContext);
 let stateIndex = 0, rankingView = 'ranking', rankingFilter = 'all';
-const rankingContext = vm.createContext({ React, Date, useSoccerRecordLedger:()=>ledger, SoccerSavedDirection:recordContext.SoccerSavedDirection, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel,
+const rankingContext = vm.createContext({ React, Date, useSoccerRecordLedger:()=>ledger, SoccerSavedDirection:recordContext.SoccerSavedDirection, buildSoccerRanking, SOCCER_RANK_MARKETS, soccerTeamLabel, soccerReaderPricesMatch,
   useState: () => [stateIndex++ === 0 ? rankingView : rankingFilter, () => {}],
   SoccerRecordButtonGroup:({children})=>children, SoccerRecordButton: props => React.createElement(recordLedger.Provider,
     {value:ledger}, React.createElement(recordContext.SoccerRecordButton, props)) });
@@ -635,6 +636,30 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
       assert.doesNotMatch(held, /<button\b|<a\b|推薦|紀錄實際下注|重新分析|下注方向|data-pick-state=/);
       assert.equal(recordButtons.length, 0);
     }
+    // Reader can change before the saved head is republished. The fixture
+    // remains live, but its previous selection must only be shown read-only.
+    const price = { period: quote.period, kind: quote.kind, side: quote.side, line: quote.line,
+      lineSide: quote.lineSide, water: quote.water, observedAt: at };
+    const renderPrices = (readerPrices, data = result) => {
+      const current = { ...game, readerMarketFresh: true, readerPrices };
+      return renderGap({ scheduled: current, live: [current], data, clock: now + 10000 });
+    };
+    for (const change of [{ line: '3' }, { water: .82 }, { side: 'under' }, { period: 'HT' }]) {
+      const moved = renderPrices([{ ...price, ...change }]);
+      assert.equal((moved.match(/data-soccer-held-key=/g) || []).length, 1, `${league} ${view} retains a verified last pick when ${Object.keys(change)[0]} changes`);
+      assert.doesNotMatch(moved, /data-soccer-(?:rank|watch|history)-key=/);
+      assert.equal(recordButtons.length, 0);
+      assert.equal(result.publishedCurrent, true, 'read-only projection must leave the saved head intact');
+    }
+    const below = fixture(league, .001, -.0001, 'below-threshold').result;
+    below.status = 'RESEARCH_ONLY';
+    assert.doesNotMatch(renderPrices([{ ...price, water: .82 }], below), /data-soccer-(?:held|rank|watch|history)-key=/);
+    const unreviewed = league === 'epl' ? marketFixture(league, 'FT', 'TOTAL_OVER', 'review')
+      : marketFixture(league, 'HT', 'HANDICAP_AWAY', 'review');
+    unreviewed.result.status = 'RESEARCH_ONLY';
+    delete unreviewed.result.directions[0].quotes[0].waterReview;
+    assert.equal(show(unreviewed).status, 'REVIEW_FAILED');
+    assert.doesNotMatch(renderPrices([{ ...price, water: .82 }], unreviewed.result), /data-soccer-(?:held|rank|watch|history)-key=/);
     ledger.records = [{ ...quote, id: 'held-bet', league, gameId: game.id, date: game.date, status: 'OPEN', stake: 10000 }];
     const receipt = renderGap();
     assert.match(receipt, /data-soccer-receipt="held-bet"/);
@@ -646,7 +671,7 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
       { scheduled: { ...offline, startTime: new Date(now + 7200000).toISOString() } },
     ]) assert.doesNotMatch(renderGap(invalid), /data-soccer-(?:held|rank|watch|history)-key=/);
     ledger.rankedQuotes = new Set([quote]);
-    const recovered = renderGap({ scheduled: game, live: [game], data: result, clock: now + 20000 });
+    const recovered = renderPrices([price]);
     assert.equal((recovered.match(/data-soccer-rank-key=/g) || []).length, 1);
     assert.match(recovered, /目前 1 個候選方向/);
     assert.doesNotMatch(recovered, /data-soccer-(?:held|history)-key=/);

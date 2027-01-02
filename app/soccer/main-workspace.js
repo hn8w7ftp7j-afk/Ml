@@ -344,19 +344,25 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
   const readerGames = board?.games || [];
   // Keep expired or unresolved quotes available in the Reader history. Only a
   // fresh, joined fixture belongs in the open-market rankings and job list.
+  const boardNow = Date.now();
   const games = marketView ? readerGames.filter(game => game.readerMarketFresh === true
-    && (!Object.hasOwn(game, 'readerPrices') || !error && game.readerPrices?.some(q => Date.now() - Date.parse(q.observedAt) < 180000))
-    && game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()) : readerGames;
+    && (!Object.hasOwn(game, 'readerPrices') || !error && Array.isArray(game.readerPrices) && game.readerPrices.some(q => {
+      const age = boardNow - Date.parse(q?.observedAt || '');
+      return age >= 0 && age < 180000;
+    }))
+    && game.status === 'scheduled' && Date.parse(game.startTime) > boardNow) : readerGames;
   // Keep match identities for the saved ranking when a board briefly
   // disappears. This list cannot supply live prices, match cards or tasks.
   const priorFixtures = useRef(null);
-  const fixtureScope = marketView ? key + ':' + location.date : '';
+  // The market board spans fixture dates. Rolling the poll date at Taipei
+  // midnight must not drop an upcoming match during a Reader outage.
+  const fixtureScope = marketView ? key : '';
   const fixtures = new Map(readerGames.map(game => [game.id, game]));
   if (marketView && priorFixtures.current?.scope === fixtureScope
     && !board?.marketCoverage?.conflictingGames && !board?.marketCoverage?.unmatchedGames) {
     for (const game of priorFixtures.current.games) {
       if (!fixtures.has(game.id) && game.league === location.league.toLowerCase()
-        && game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()
+        && game.status === 'scheduled' && Date.parse(game.startTime) > boardNow
         && !readerGames.some(g => g.date === game.date &&
           [g.home?.sourceId, g.away?.sourceId].some(id => id && (id === game.home?.sourceId || id === game.away?.sourceId)))) {
         fixtures.set(game.id, game);
@@ -364,7 +370,7 @@ export default function SoccerMainWorkspace({ active = true, embedded = false, t
     }
   }
   const rankingGames = marketView ? [...fixtures.values()].filter(game =>
-    game.status === 'scheduled' && Date.parse(game.startTime) > Date.now()) : undefined;
+    game.status === 'scheduled' && Date.parse(game.startTime) > boardNow) : undefined;
   useEffect(() => {
     priorFixtures.current = rankingGames ? { scope: fixtureScope,
       games: rankingGames.map(game => ({ ...game, readerPrices: [], readerMarketFresh: false })) } : null;

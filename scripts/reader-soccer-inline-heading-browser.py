@@ -75,6 +75,28 @@ def capture_html(browser, html, scripts):
         }""")
 
 
+def check_empty_soccer_reply(browser, scripts):
+    version = json.loads((READER / "manifest.json").read_text())["version"]
+    for heading, league in [(LABEL, "EPL"), ("聯盟：歐洲冠軍聯賽(4)", "UCL")]:
+        with reader_page(browser, market_board(heading), scripts) as page:
+            def ask(kind):
+                return page.evaluate("type => new Promise(done => window.reader({type}, {}, done))", kind)
+
+            scan = "TAI888_CAPTURE_BASEBALL_TABLE"
+            assert [c["league"] for c in ask(scan)["capture"]["captures"]] == [league]
+            page.evaluate("document.body.replaceChildren()")
+            for kind in [scan, "TAI888_READER_RECOVER"]:
+                response = ask(kind)
+                capture = response["capture"]
+                assert response["ok"] and capture["readerVersion"] == version
+                assert capture["version"] == "TAI888-MULTI-LEAGUE-CAPTURE-v2.2.0"
+                assert capture["captures"] == capture["sectionDiagnostics"] == capture["soccerLayouts"] == []
+                assert capture["frameEvidence"] == dict(rowModule=True, tableModule=True, cardModule=True,
+                                                       recordCount=0, physicalGroups=0, geometryGroups=0)
+            page.evaluate("document.body.innerHTML = " + json.dumps(market_board(heading)))
+            assert [c["league"] for c in ask(scan)["capture"]["captures"]] == [league]
+
+
 def check_soccer_idle(browser, scripts):
     version = json.loads((READER / "manifest.json").read_text())["version"]
 
@@ -502,9 +524,11 @@ def main():
         check_refresh_time_toolbar(browser, scripts)
         check_long_run(browser, scripts)
         check_soccer_idle(browser, scripts)
+        check_empty_soccer_reply(browser, scripts)
         browser.close()
     print(f"PASS {2 * (len(cases) + 4) + 3} Chromium soccer divider cases across grid and table DOM")
     print("PASS soccer partial repaint, clock filtering, per-read layout and protected renewal in Chromium")
+    print("PASS EPL and UCL board → empty scan → observer recovery reply → restored live board")
 
 
 if __name__ == "__main__":
