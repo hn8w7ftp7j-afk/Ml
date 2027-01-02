@@ -340,6 +340,7 @@ await test('both open-only buttons ignore a selected historical date and reload 
     h.render({ ...props, requestedScope: { view: 'markets' } });
     h.requests.at(-1).respond({ ...board, games: [first, second, stale] }); await h.settle();
     assert.deepEqual(h.provider().props.games, [first, second]);
+    assert.deepEqual(Array.from(h.provider().props.rankingGames), [first, second, stale]);
     assert.equal(h.provider().props.openMode, true); assert.equal(h.provider().props.batchRequest, null);
     assert.match(h.html(), /23:30/); assert.match(h.html(), /01:00/); assert.match(h.html(), /另有 1 場待更新/);
     h.control('allLeagueAnalyzeButton').props.onClick(); h.render();
@@ -354,6 +355,12 @@ await test('both open-only buttons ignore a selected historical date and reload 
     assert.equal(h.requests.length, 3);
     h.requests.at(-1).respond({ ...board, games: [second] }); await h.settle();
     assert.deepEqual(h.provider().props.games, [second]);
+    h.render({ ...props, openScope: { ...props.openScope, revision: 2 } });
+    h.requests.at(-1).respond({ ...board, games: [] }); await h.settle();
+    assert.deepEqual(h.provider().props.games, []);
+    assert.ok(h.provider().props.rankingGames.some(g => g.id === second.id));
+    assert.ok(h.provider().props.rankingGames.every(g => !g.readerMarketFresh && g.readerPrices.length === 0));
+    assert.match(h.html(), /場盤口待更新，排名保留/);
     h.unmount();
   }
 });

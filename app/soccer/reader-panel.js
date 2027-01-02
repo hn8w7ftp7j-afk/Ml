@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-const READER_VERSION='2.1.95';
+const READER_VERSION='2.1.96';
 const readerNeedsUpgrade=version=>String(version).localeCompare(READER_VERSION,'en',{numeric:true})<0;
-const DOWNLOAD='/downloads/Tai888-Reader-v2.1.95-EPL-UCL.zip';
+const DOWNLOAD='/downloads/Tai888-Reader-v2.1.96-EPL-UCL.zip';
 const taipeiTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 function observationTime(value,now){
   const observed=Date.parse(value||'');

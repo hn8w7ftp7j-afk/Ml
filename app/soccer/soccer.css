@@ -110,3 +110,8 @@
   .soccerOrderGameHead strong{max-inline-size:100%;padding-inline-end:.5em}
   .soccerSourceDetails{padding:4px 16px}
 }
+
+.soccerHeldRanking{margin:18px 0;border-top:1px solid #395268}
+.soccerHeldRanking>p{font-size:14px;color:#b1c6db;line-height:1.6}
+.soccerHeldRanking .soccerRankSelection,.soccerHeldRanking .soccerRankScore,.soccerHeldRanking>h3{color:#f4ce92}
+.soccerHeldLabel{border-radius:6px;background:#372f22;color:#ffda9e;padding:6px 10px;justify-self:start;font-size:13px}

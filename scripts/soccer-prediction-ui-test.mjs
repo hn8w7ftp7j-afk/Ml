@@ -601,6 +601,60 @@ if (!producerOnly) for (const league of ['epl', 'ucl']) {
   rankingView = 'ranking';
 }
 
+// A Reader gap removes the match from the live list while its scheduled
+// identity and last saved analysis remain available to the ranking.
+if (!producerOnly) for (const league of ['epl', 'ucl']) {
+  const { game, result } = fixture(league, .08, .05, 'held-over');
+  ledger.league = league;
+  result.status = 'RESEARCH_ONLY';
+  const quote = result.directions[0].quotes[0];
+  const offline = { ...game, readerMarketFresh: false, readerPrices: [] };
+  const saved = { ...result, publishedCurrent: false };
+  function renderGap({ scheduled = offline, live = [], data = saved, clock = now + 180001 } = {}) {
+    stateIndex = 0;
+    recordButtons.length = 0;
+    return renderToStaticMarkup(rankingContext.SoccerRanking({
+      games: live, rankingGames: [scheduled], states: { [game.id]: { status: 'done', data } },
+      run: () => {}, now: clock, readProgress: { loaded: live.length, total: live.length, failed: 0 },
+    }));
+  }
+  rankingFilter = 'all';
+  for (const view of ['ranking', 'order']) {
+    rankingView = view;
+    ledger.records = [];
+    ledger.rankedQuotes = new Set();
+    for (const clock of [now + 10000, now + 180001]) {
+      const html = renderGap({ clock });
+      assert.equal((html.match(/data-soccer-held-key=/g) || []).length, 1, `${league} ${view} keeps one read-only result during an outage`);
+      assert.match(html, /上次排名/);
+      assert.match(html, /待更新/);
+      assert.match(html, /目前 0 個候選方向/);
+      assert.doesNotMatch(html, /data-soccer-(?:rank|watch|history)-key=|目前範圍沒有未開賽場次/);
+      const held = html.match(/<article\b[^>]*data-soccer-held-key=[^>]*>[\s\S]*?<\/article>/)?.[0];
+      assert.ok(held);
+      assert.doesNotMatch(held, /<button\b|<a\b|推薦|紀錄實際下注|重新分析|下注方向|data-pick-state=/);
+      assert.equal(recordButtons.length, 0);
+    }
+    ledger.records = [{ ...quote, id: 'held-bet', league, gameId: game.id, date: game.date, status: 'OPEN', stake: 10000 }];
+    const receipt = renderGap();
+    assert.match(receipt, /data-soccer-receipt="held-bet"/);
+    assert.doesNotMatch(receipt, /data-soccer-(?:held|rank|watch|history)-key=|目前範圍沒有未開賽場次/);
+    ledger.records = [];
+    for (const invalid of [
+      { clock: Date.parse(game.startTime) },
+      { scheduled: { ...offline, league: league === 'epl' ? 'ucl' : 'epl' } },
+      { scheduled: { ...offline, startTime: new Date(now + 7200000).toISOString() } },
+    ]) assert.doesNotMatch(renderGap(invalid), /data-soccer-(?:held|rank|watch|history)-key=/);
+    ledger.rankedQuotes = new Set([quote]);
+    const recovered = renderGap({ scheduled: game, live: [game], data: result, clock: now + 20000 });
+    assert.equal((recovered.match(/data-soccer-rank-key=/g) || []).length, 1);
+    assert.match(recovered, /目前 1 個候選方向/);
+    assert.doesNotMatch(recovered, /data-soccer-(?:held|history)-key=/);
+  }
+  rankingView = 'ranking';
+  ledger.rankedQuotes = new Set();
+}
+
 if (contractPath) {
   const payload = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
   assert.ok(Array.isArray(payload.cases) && payload.cases.length >= 2, 'Actual service/DB producer cases are required');
