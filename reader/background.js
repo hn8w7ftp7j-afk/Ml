@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.96';
+const VERSION = '2.1.97';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -332,6 +332,11 @@ async function ensureAlarm() {
     await chrome.alarms.clear(SOCCER_CHECK_ALARM);
     await chrome.alarms.clear(NBA_CHECK_ALARM);
     await chrome.storage.session?.remove?.(NBA_RELOAD_WATCH);
+    const session = chrome.storage.session;
+    if (session?.getKeys) {
+      const watches = (await session.getKeys()).filter(name=>name.startsWith(SOCCER_WATCH));
+      if (watches.length) await session.remove(watches);
+    }
   }
   if (autoEnabled) await chrome.alarms.create(ALARM, { delayInMinutes: .5, periodInMinutes: AUTO_SYNC_PERIOD_MINUTES });
 }
@@ -1341,6 +1346,180 @@ async function planSoccerCheck(when) {
     await chrome.alarms.create(SOCCER_CHECK_ALARM, { when });
 }
 
+// The last valid football page may go completely silent. Do not infer its
+// league from the other tabs or from the count of missing replies. Store a
+// short-lived grant for that particular background document, never its URL,
+// prices, fixture names or an authority to submit data.
+const SOCCER_WATCH = 'soccerTabWatchV1:';
+const SOCCER_WATCH_MS = 4 * 60_000;
+const soccerTrackingEnabled = () => !!(chrome.webNavigation?.onCommitted?.addListener && chrome.tabs.onActivated?.addListener);
+let soccerWatchEvents = Promise.resolve();
+
+function updateSoccerWatch(event, commit = false) {
+  if (event.frameId != null && event.frameId !== 0) return;
+  soccerWatchEvents = soccerWatchEvents.then(async () => {
+    const store = chrome.storage.session;
+    if (!store) return;
+    const name = SOCCER_WATCH + event.tabId;
+    const old = (await store.get(name))[name];
+    if (!old || event.timeStamp < old.at) return;
+    // Only the very next same-address reload can be our replacement.
+    if (commit && old.phase === 'loading' && event.transitionType === 'reload'
+      && !event.transitionQualifiers?.length && event.documentId && event.timeStamp >= old.at
+      && event.timeStamp <= old.at + 60_000 && frameSourceKind(event.url) === 'tai888'
+      && await sha(event.url) === old.urlHash && await sha(event.documentId) !== old.documentKey) {
+      await store.set({ [name]: { ...old, phase: 'replacement', documentKey: await sha(event.documentId) } });
+    } else if (!commit || old.phase !== 'spent') await store.remove(name);
+  }).catch(() => {});
+  return soccerWatchEvents;
+}
+chrome.webNavigation?.onCommitted?.addListener(e => updateSoccerWatch(e, true));
+chrome.webNavigation?.onHistoryStateUpdated?.addListener(e => updateSoccerWatch(e));
+chrome.webNavigation?.onReferenceFragmentUpdated?.addListener(e => updateSoccerWatch(e));
+chrome.tabs.onActivated?.addListener(e => updateSoccerWatch(e));
+chrome.tabs.onRemoved?.addListener(tabId => updateSoccerWatch({tabId}));
+chrome.tabs.onDetached?.addListener(tabId => updateSoccerWatch({tabId}));
+
+async function setSoccerWatch(tab, saved, leagues, phase, now) {
+  if (!soccerTrackingEnabled() || tab.active !== false) return;
+  const name = SOCCER_WATCH + tab.id;
+  await chrome.storage.session.set({ [name]: { phase, at: now, leagues, key: saved.key,
+    documentKey: saved.documentKey, scope: saved.scope, windowId: tab.windowId,
+    lastAccessed: tab.lastAccessed, urlHash: await sha(tab.url) } });
+}
+
+async function requestSoccerReload(tab, saved, leagues) {
+  const name = SOCCER_WATCH + tab.id;
+  const store = chrome.storage.session;
+  const now = Date.now();
+  const veto = async () => {
+    await store.remove(name);
+    await store.set({ ['soccerDocumentRecoveryV1:' + tab.id]: saved });
+    return 'PROTECTED';
+  };
+  try {
+    await setSoccerWatch(tab, saved, leagues, 'loading', now);
+    const frames = await chrome.webNavigation.getAllFrames({tabId:tab.id});
+    if (await readerDocumentKey(tab, frames, 0) !== saved.key
+      || (await chrome.storage.local.get('autoEnabled')).autoEnabled === false) return await veto();
+    const current = await chrome.tabs.get(tab.id);
+    if (!sameSoccerTab(tab, current)) return await veto();
+    await chrome.tabs.reload(tab.id, { bypassCache: true });
+  } catch {
+    await store.remove(name);
+    return 'FAILED';
+  }
+  if (soccerTrackingEnabled() && !tab.active) await planSoccerCheck(Date.now()+30_000).catch(()=>{});
+  return 'REQUESTED';
+}
+
+function sameSoccerTab(tab, current) {
+  return current?.id === tab.id && current.url === tab.url && current.active === tab.active
+    && current.windowId === tab.windowId && current.lastAccessed === tab.lastAccessed
+    && current.status === 'complete' && !current.discarded && !current.frozen && !current.pendingUrl;
+}
+
+// A known silent source and its verified replacement each get at most one
+// attempt. An activation, a competing source, a different sport or a new
+// source frame invalidates the grant. A healthy sibling cannot be reloaded.
+async function recoverSilentSoccerPage(tab, scan, watch, now) {
+  const store = chrome.storage.session, name = SOCCER_WATCH + tab.id;
+  const clear = async code => { await store.remove(name); return code; };
+  const doc = scan.documents?.get(tab.id);
+  if (now < watch.at || now - watch.at > SOCCER_WATCH_MS || tab.embeddedDocument || tab.soccerDocuments
+    || frameSourceKind(tab.url) !== 'tai888' || await sha(tab.url) !== watch.urlHash
+    || tab.windowId !== watch.windowId || tab.active !== false || tab.lastAccessed !== watch.lastAccessed
+    || tab.frozen || tab.discarded || (tab.pendingUrl && await sha(tab.pendingUrl) !== watch.urlHash))
+    return clear('PROTECTED');
+  if (watch.leagues.some(l => scan.candidates.some(c => c.parsed.league === l)
+      || [...scan.sections,...scan.soccerLayouts,...scan.emptyCaptures].some(s=>s.league===l))
+      || [...scan.candidates,...scan.sections,...scan.soccerLayouts,...scan.emptyCaptures].some(s=>s.tabId===tab.id))
+    return clear('UNCONFIRMED');
+  if (watch.phase === 'spent') return 'RETRY_EXHAUSTED';
+  if (watch.phase === 'loading') return now - watch.at < 60_000 ? 'RELOAD_PENDING' : clear('UNCONFIRMED');
+  if (!doc || doc.scanFailed || tab.pendingUrl || tab.status !== 'complete') return 'RELOAD_PENDING';
+  const top = doc.frames.find(f => f.frameId === 0);
+  if (doc.anyAnswer || doc.outcomes?.get(0) !== 'noReply' || !top?.documentId
+    || top.url !== tab.url || (top.documentLifecycle && top.documentLifecycle !== 'active')
+    || await sha(top.documentId) !== watch.documentKey) return clear('UNCONFIRMED');
+  const key = await readerDocumentKey(tab, doc.frames, 0);
+  const original = watch.phase === 'original';
+  const receiptName = 'soccerDocumentRecoveryV1:' + tab.id;
+  const saved = (await store.get(receiptName))[receiptName];
+  if (!key || !saved || saved.key !== watch.key || saved.scope !== watch.scope
+    || (original ? (key !== watch.key || saved.attempted || watch.documentKey !== saved.documentKey)
+      : (!saved.attempted || watch.phase !== 'replacement' ||
+         doc.frames.some(f=>f.frameId !== 0 && frameSourceKind(f.url) !== 'other'))))
+    return clear('UNCONFIRMED');
+  if (watch.firstMiss == null) {
+    await soccerWatchEvents;
+    const stillWatching = (await store.get(name))[name];
+    if (!stillWatching || stillWatching.at !== watch.at || stillWatching.phase !== watch.phase) return 'PROTECTED';
+    await store.set({ [name]: { ...watch, firstMiss: now, missKey: key } });
+    await planSoccerCheck(now + RECOVERY_COOLDOWN_MS).catch(()=>{});
+    return 'WAITING';
+  }
+  if (key !== watch.missKey) return clear('UNCONFIRMED');
+  if (now - watch.firstMiss < RECOVERY_COOLDOWN_MS) return 'WAITING';
+  if (await messageFrame(tab.id, 0, 'TAI888_READER_PING', top.documentId).catch(()=>null)) {
+    scheduleBoardRead('frame-ready', null);
+    return clear('WAITING');
+  }
+  const live = await chrome.webNavigation.getAllFrames({tabId:tab.id});
+  if (await readerDocumentKey(tab,live,0) !== key || !sameSoccerTab(tab,await chrome.tabs.get(tab.id))
+    || (await chrome.storage.local.get('autoEnabled')).autoEnabled === false) return clear('PROTECTED');
+  await soccerWatchEvents;
+  const current = (await store.get(name))[name];
+  if (current?.phase !== watch.phase || current.at !== watch.at || current.documentKey !== watch.documentKey)
+    return 'PROTECTED';
+  if (original) {
+    await store.set({ [receiptName]: { ...saved, attempted: true } });
+    return requestSoccerReload(tab,saved,watch.leagues);
+  }
+  await store.set({ [name]: { ...watch, phase:'spent' } });
+  if (await readerDocumentKey(tab,await chrome.webNavigation.getAllFrames({tabId:tab.id}),0) !== key
+    || (await chrome.storage.local.get('autoEnabled')).autoEnabled === false
+    || !sameSoccerTab(tab,await chrome.tabs.get(tab.id)))
+    return clear('PROTECTED');
+  await chrome.tabs.reload(tab.id, {bypassCache:true});
+  if (soccerTrackingEnabled() && !tab.active) await planSoccerCheck(Date.now()+30_000).catch(()=>{});
+  return 'RETRY_REQUESTED';
+}
+
+async function checkSoccerWatches(tabs, scan, statuses, automatic) {
+  const store = chrome.storage.session;
+  if (!store || !soccerTrackingEnabled()) return;
+  await soccerWatchEvents;
+  const watches = await store.get(tabs.map(tab=>SOCCER_WATCH + tab.id));
+  for (const tab of tabs) {
+    const name = SOCCER_WATCH + tab.id, watch = watches[name];
+    if (!watch) continue;
+    const doc = scan.documents.get(tab.id);
+    if (watch.phase === 'loading' && tab.status === 'loading' && Date.now()-watch.at < 60_000
+      && (!tab.pendingUrl || await sha(tab.pendingUrl) === watch.urlHash)) continue;
+    if (doc?.topReplied || doc?.anyAnswer || !automatic) {
+      // A fresh, fully acknowledged page can renew its grant below.
+      // A deduplicated heartbeat never turns a different page into a source.
+      if (watch.phase !== 'original' || !standaloneSoccerPage(tab,scan)
+        || !watch.leagues.every(l=>statuses[l]?.ok && scan.candidates.some(c=>c.tabId===tab.id && c.parsed.league===l))
+        || watch.firstMiss != null || await readerDocumentKey(tab, doc.frames, 0) !== watch.key)
+        await store.remove(name);
+      continue;
+    }
+    const code = await recoverSilentSoccerPage(tab,scan,watch,Date.now()).catch(()=>'FAILED');
+    for (const league of watch.leagues) {
+      const status = statuses[league];
+      if (!['missing','disconnected'].includes(status?.state) || status.sourceRecovery) continue;
+      status.sourceRecovery = code;
+      status.message = LABELS[league] + '分頁未回應。' + ({
+        WAITING: '將再次核對原分頁。', REQUESTED: '已要求重整原分頁。',
+        RELOAD_PENDING: '正在確認重整結果。', RETRY_REQUESTED: '已再次要求重整。',
+        RETRY_EXHAUSTED: '自動重試後仍未恢復，請到原分頁檢查登入及盤口。'
+      }[code] || '未能安全重整，請在原分頁檢查盤口。');
+    }
+  }
+}
+
 async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, now) {
   const store = chrome.storage.session;
   const leagues = [...new Set(rows.map(row => row.parsed.league))].sort();
@@ -1375,6 +1554,15 @@ async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, 
     saved = { key, scope, documentKey, confirmedAt: now,
       attempted: saved?.documentKey === documentKey && saved.attempted === true };
     await store.set({ [name]: saved });
+    // Silence itself is never evidence of an idle page. Require an explicit
+    // idle reply from the same document while it can still answer.
+    if (!saved.attempted && tab.active === false && soccerTrackingEnabled()) {
+      const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId).catch(()=>null);
+      if (idle?.ok === true && idle.readerVersion === VERSION && idle.canRenewBackground === true
+        && sameSoccerTab(tab,await chrome.tabs.get(tab.id)))
+        await setSoccerWatch(tab,saved,leagues,'original',now);
+      else await store.remove(SOCCER_WATCH + tab.id);
+    }
   }
   if (!saved) return 'NO_RECEIPT';
   if (saved.key !== key || saved.scope !== scope || saved.documentKey !== documentKey
@@ -1396,9 +1584,7 @@ async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, 
     const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
     if (await readerDocumentKey(tab, frames, 0) !== key) return false;
     const current = await chrome.tabs.get(tab.id);
-    return current?.id === tab.id && current.url === tab.url && current.active === tab.active
-      && current.windowId === tab.windowId && current.lastAccessed === tab.lastAccessed
-      && current.status === 'complete' && !current.discarded && !current.frozen && !current.pendingUrl;
+    return sameSoccerTab(tab, current);
   };
   const initialBlock = await protection();
   if (initialBlock) return initialBlock;
@@ -1412,8 +1598,7 @@ async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, 
     await store.set({ [name]: saved });
     return finalBlock || 'SOURCE_CHANGED';
   }
-  await chrome.tabs.reload(tab.id, { bypassCache: true });
-  return 'REQUESTED';
+  return requestSoccerReload(tab,saved,leagues);
 }
 
 const SOCCER_BLOCK_LABELS = {
@@ -1492,6 +1677,8 @@ async function performSync(reason, preferredTabId, foregroundRequest) {
           const status = stored.readerStatuses?.[league];
           if (status) leagues[league] = { state: status.state, errorCode: status.diagnosticCode || '',
             ...(status.sourceRecovery ? { sourceRecovery: status.sourceRecovery } : {}),
+            ...(['EPL','UCL'].includes(league) && status.sourceRecovery && ['missing','disconnected'].includes(status.state)
+              ? { recoveryLeague: league } : {}),
             issues: status.diagnosticIssues || [], rawGameCount: status.rawGameCount || 0,
             marketCount: status.marketCount || 0, boards: context.leagues[league] || [],
             ...(status.conflictRecovery ? { conflictRecovery: status.conflictRecovery } : {}),
@@ -1800,6 +1987,8 @@ async function performSyncAttempt(reason, preferredTabId, context, foregroundReq
   }
   // Decide after both leagues and every dated upload have finished. A
   // requested navigation never marks the old source as current or saved.
+  if (chrome.storage.session && stored.autoEnabled !== false)
+    await checkSoccerWatches(tabs,scan,statuses,!manual).catch(()=>{});
   if (chrome.storage.session && stored.autoEnabled !== false) for (const tab of tabs) {
     const rows = candidates.filter(row => row.tabId === tab.id && ['EPL','UCL'].includes(row.parsed.league));
     if (!rows.length) continue;

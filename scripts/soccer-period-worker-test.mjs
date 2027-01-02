@@ -47,13 +47,22 @@ assert.deepEqual(readerPayloadsByDate({league:'EPL',games:[],periodsCovered:['FT
 
 const event={addListener(){}};
 async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRecovery=false,withDocuments=false,
-  background=false,extraFrames=null,invalidAck=false}={}){
+  background=false,extraFrames=null,invalidAck=false,withNavigation=false,initialIdle={},sections=[]}={}){
   let clock=now;
   class Clock extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}}
   const state={readerToken:'synthetic-period-worker-token',deviceId:'synthetic-period-worker-device',autoEnabled:true,...(withDiagnostics?{pairedAt:at}:{})},uploads=[],diagnosticReports=[],reloadCalls=[];
   let shouldFail=failPeriod;
   const tabs=captures.map((capture,index)=>({id:index+1,active:!background&&index===0,lastAccessed:index+1,...(enableRecovery?{url:'https://www.tai888.in/newapp/#/BS'}:{}),...(withDocuments?{status:'complete',discarded:false}:{})}));
-  const idle={ok:true,readerVersion:version,unattended:true,canRenewBackground:true};
+  const idle={ok:true,readerVersion:version,unattended:true,canRenewBackground:true,...initialIdle};
+  const pings=[],respondToPing=new Set();
+  const onCommitted=workerEvent(),onActivated=workerEvent(),onHistoryStateUpdated=workerEvent();
+  function workerEvent(){
+    const listeners=[];
+    return {addListener:fn=>listeners.push(fn),fire:async data=>{
+      for(const listener of listeners)await listener(data);
+    }};
+  }
+  if(withNavigation)for(const tab of tabs)tab.windowId=3;
   const idleChecks=[],reloadOptions=[];
   // Missing a reply is not the same as the user closing the source tab.
   const silent=new Set(),partial=new Set(),session={};
@@ -78,6 +87,10 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
     reload:async (id,options)=>{reloadCalls.push(id);reloadOptions.push(structuredClone(options));},
     sendMessage:async (tabId,message,target)=>{
       const frame=framesFor(tabId).find(item=>target.documentId?item.documentId===target.documentId:item.frameId===target.frameId);
+      if(message.type==='TAI888_READER_PING'){
+        pings.push({tabId,target:structuredClone(target)});
+        return respondToPing.has(tabId)?{ok:true,readerVersion:version}:undefined;
+      }
       if(silent.has(tabId)||frame?.frameId!==0)return undefined;
       if(message.type==='TAI888_SOCCER_IDLE_CHECK'){
         idleChecks.push({tabId,target:structuredClone(target)});
@@ -85,15 +98,20 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
         const {onCheck,...reply}=idle;
         return reply;
       }
-      const capture=captures[tabId-1];
+      const pages=[captures[tabId-1]].flat().filter(Boolean);
       // A new scan updates only the observation time. Quote timestamps stay
       // fixed until the test injects a genuine load or per-period render.
-      return {ok:true,capture:{readerVersion:version,captures:capture?[{...capture,observedAt:new Clock().toISOString()}]:[]}};
+      return {ok:true,capture:{readerVersion:version,sectionDiagnostics:sections,
+        captures:pages.map(page=>({...page,observedAt:new Clock().toISOString()}))}};
     },
   },webNavigation:{getAllFrames:async({tabId})=>framesFor(tabId)},storage:{local:{get:async()=>structuredClone(state),set:async value=>Object.assign(state,value),remove:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])delete state[key];}}}};
+  if(withNavigation){
+    Object.assign(chrome.webNavigation,{onCommitted,onHistoryStateUpdated,onReferenceFragmentUpdated:workerEvent()});
+    Object.assign(chrome.tabs,{onActivated,onRemoved:workerEvent()});
+  }
   if(enableRecovery)chrome.storage.session={
     getKeys:async()=>Object.keys(session),
-    get:async keys=>structuredClone(Object.fromEntries((Array.isArray(keys)?keys:[keys]).filter(key=>Object.hasOwn(session,key)).map(key=>[key,session[key]]))),
+    get:async keys=>structuredClone(keys==null?session:Object.fromEntries((Array.isArray(keys)?keys:[keys]).filter(key=>Object.hasOwn(session,key)).map(key=>[key,session[key]]))),
     set:async value=>Object.assign(session,structuredClone(value)),
     remove:async keys=>{for(const key of Array.isArray(keys)?keys:[keys])delete session[key];},
   };
@@ -106,7 +124,7 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
       assert.equal(url,'https://mlb-positive-ev.vercel.app/api/soccer/reader');
       const body=JSON.parse(options.body);uploads.push(body);
       const checked=validateSoccerCapture(body,{now:clock,headerVersion:version});assert.equal(checked.ok,true,JSON.stringify(checked));
-      const original=captures.find(capture=>capture&&JSON.stringify(capture.tables)===JSON.stringify(body.sourceCapture.tables));
+      const original=captures.flat().find(capture=>capture&&JSON.stringify(capture.tables)===JSON.stringify(body.sourceCapture.tables));
       assert.ok(original,'uploaded sourceCapture must be an entire actual source, never an authority projection or recombined frames');
       if(shouldFail&&body.periodsCovered?.includes(shouldFail))return{ok:false,status:503,text:async()=>JSON.stringify({ok:false,error:'synthetic scope failure'})};
       return{ok:true,status:200,text:async()=>JSON.stringify(readerSaveReceiptFixture(body,{observedAt:checked.payload.observedAt,marketCount:body.games.reduce((sum,game)=>sum+game.markets.length,0),executable:false,...(invalidAck?{persisted:false}:{})}))};
@@ -121,7 +139,15 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
   return{state,session,uploads,archived,diagnosticReports,reloadCalls,run,first,silent,partial,replaceDocument,
-    tabs,idle,idleChecks,reloadOptions,alarms,
+    tabs,idle,idleChecks,reloadOptions,alarms,pings,respondToPing,
+    async commit(tabId,overrides={}){
+      replaceDocument(tabId);
+      const top=framesFor(tabId)[0];
+      await onCommitted.fire({frameId:0,tabId,documentId:top.documentId,url:top.url,timeStamp:clock,
+        transitionType:'reload',transitionQualifiers:[],...overrides});
+    },
+    activate:tabId=>onActivated.fire({tabId,windowId:3}),
+    history:tabId=>onHistoryStateUpdated.fire({tabId,frameId:0,timeStamp:clock}),
     async wake(){
       const alarm=alarms.shift();
       for(const handler of handlers)handler(alarm);
@@ -712,3 +738,177 @@ for(const failure of [{failPeriod:'FT'},{invalidAck:true}]){
   assert.equal(flow.uploads.length,1);
 }
 console.log('PASS soccer worker automatic source renewal: session receipts, idle/identity checks, original expiry, partial FT/HT and genuine reload');
+
+// A silent page contributes no candidate rows. Exercise the worker through
+// normal scans and Chrome events, including the case where the first reload
+// never starts its new content listener. Never invent a quote for a retry.
+const watchOptions={...renewalOptions,withNavigation:true};
+async function poll(flow,ms){
+  flow.advance(ms);
+  await flow.run('alarm');
+}
+function checkSilentReport(flow,leagues,expected){
+  const report=flow.diagnosticReports.at(-1);
+  for(const rows of [report.leagues,sanitizeDiagnosticReport(report).leagues]){
+    assert.equal(rows.NBA.recoveryLeague,undefined,'a soccer watch cannot attribute the missing board to NBA');
+    for(const league of ['EPL','UCL']){
+      const row=rows[league];
+      if(!leagues.includes(league)){
+        assert.equal(row.recoveryLeague,undefined,'a missing league without a verified source is not a recovery');
+        assert.equal(row.sourceRecovery,undefined);
+        continue;
+      }
+      assert.deepEqual([row.state,row.recoveryLeague,row.sourceRecovery,row.rawGameCount,row.marketCount],
+        ['disconnected',league,expected,0,0]);
+      assert.deepEqual(row.boards,[]);
+    }
+  }
+}
+for(const leagues of [['EPL'],['UCL'],['EPL','UCL']]){
+  const boards=source=>leagues.map(league=>renderedBoard(league,source));
+  for(const path of ['original','replacement']){
+    const label=leagues.join('+')+' '+path;
+    const pages=[boards(now)];
+    const flow=await execute(pages,watchOptions);
+    assert.deepEqual(flow.uploads.map(body=>body.league).sort(),leagues,label);
+    if(path==='replacement'){
+      flow.advance(105000);
+      await flow.wake();
+      assert.deepEqual(flow.reloadCalls,[1],label+' verified first renewal');
+      flow.advance(2000);
+      await flow.commit(1);
+    }
+    const initial=flow.reloadCalls.length;
+    const posts=flow.uploads.length;
+    const receipts=plain(flow.state.lastSuccessfulSyncAts);
+    flow.silent.add(1);
+    await poll(flow,initial?30000:106000);
+    checkSilentReport(flow,leagues,'WAITING');
+    await poll(flow,89999);
+    assert.equal(flow.reloadCalls.length,initial,label+' must wait for a second separated miss');
+    await poll(flow,1001);
+    assert.equal(flow.reloadCalls.length,initial+1,label+' one document-scoped reload');
+    checkSilentReport(flow,leagues,initial?'RETRY_REQUESTED':'REQUESTED');
+    assert.equal(flow.reloadOptions.at(-1).bypassCache,true);
+    assert.deepEqual(flow.pings.at(-1),{tabId:1,target:{documentId:'fixture-top-1'+(initial?'-new1':'')}},label+' final ping');
+    assert.equal(flow.pings.length,1,label+' no double ping or per-league duplication');
+    assert.equal(flow.uploads.length,posts,label+' silence must not upload a price');
+    assert.deepEqual(plain(flow.state.lastSuccessfulSyncAts),receipts,label+' no ACK clock renewal');
+    assert.doesNotMatch(JSON.stringify(flow.session),/fixture-top-|tai888\.in/);
+    assert.doesNotMatch(JSON.stringify(flow.diagnosticReports),/fixture-top-|tai888\.in/);
+    if(initial){
+      // The retry really navigated, but there is still no fresh receipt.
+      // Neither the new document ID nor elapsed cooldown re-arms it.
+      flow.advance(2000);
+      await flow.commit(1);
+      for(const delay of [30000,91000,91000])await poll(flow,delay);
+      assert.deepEqual(flow.reloadCalls,[1,1],label+' must not enter a reload loop');
+      assert.equal(flow.uploads.length,posts);
+      assert.deepEqual(plain(flow.state.lastSuccessfulSyncAts),receipts);
+    }else{
+      flow.advance(2000);
+      await flow.commit(1);
+    }
+    flow.silent.clear();
+    const refreshed=flow.advance(1000);
+    pages[0]=boards(Date.parse(refreshed));
+    await flow.run('tab-loaded');
+    assert.equal(flow.uploads.length,posts+leagues.length,label+' fresh upload for every covered league');
+    for(const league of leagues){
+      const status=flow.state.readerStatuses[league];
+      assert.equal(status.ok,true,label);
+      assert.equal(status.dateStatuses[0].saveReceipt.observedAt,refreshed,label);
+      const row=flow.diagnosticReports.at(-1).leagues[league];
+      assert.deepEqual([row.state,row.rawGameCount,row.marketCount],['synced',1,4]);
+      assert.equal(row.recoveryLeague,undefined);
+      assert.equal(row.sourceRecovery,undefined);
+    }
+    await poll(flow,105000);
+    assert.equal(flow.reloadCalls.length,initial+2,label+' only the verified new document can renew again');
+  }
+}
+
+// Two different football tabs can share the same hashed URL. Recovery must
+// follow the precise tab, and a UCL save cannot clear the EPL watch.
+{
+  const pages=[renderedBoard('EPL'),renderedBoard('UCL')];
+  const flow=await execute(pages,{...watchOptions,extraFrames:()=>[]});
+  flow.advance(105000);
+  await flow.wake();
+  assert.deepEqual(flow.reloadCalls,[1,2]);
+  flow.advance(2000);
+  await flow.commit(1);
+  await flow.commit(2);
+  flow.silent.add(1);
+  flow.silent.add(2);
+  await poll(flow,30000);
+  flow.silent.delete(2);
+  const fresh=flow.advance(60000);
+  pages[1]=renderedBoard('UCL',Date.parse(fresh));
+  await flow.run('tab-loaded');
+  assert.equal(flow.state.readerStatuses.UCL.ok,true);
+  assert.equal(flow.state.readerStatuses.EPL.ok,false);
+  await poll(flow,31000);
+  assert.deepEqual(flow.reloadCalls,[1,2,1]);
+  assert.deepEqual(flow.pings,[{tabId:1,target:{documentId:'fixture-top-1-new1'}}]);
+  assert.equal(flow.state.readerStatuses.UCL.dateStatuses[0].saveReceipt.observedAt,fresh);
+}
+
+for(const [name,override,intervene] of [
+  ['redirect',{transitionQualifiers:['server_redirect']}],
+  ['different URL',{url:'https://www.tai888.in/newapp/#/different'}],
+  ['new navigation',{transitionType:'link'}],
+  ['other tab',{tabId:22}],
+  ['subframe',{frameId:2}],
+  ['no commit',null],
+  ['activation',{},flow=>flow.activate(1)],
+  ['same-document navigation',{},flow=>flow.history(1)],
+  ['changed document',{},flow=>flow.replaceDocument(1)],
+  ['switch away and back',{},flow=>{flow.tabs[0].lastAccessed++;}],
+  ['window changed',{},flow=>{flow.tabs[0].windowId++;}],
+  ['selected tab',{},flow=>{flow.tabs[0].active=true;}],
+  ['new source child',{},flow=>{flow.partial.add(1);}],
+  ['frozen',{},flow=>{flow.tabs[0].frozen=true;}],
+  ['pending navigation',{},flow=>{flow.tabs[0].pendingUrl='https://www.tai888.in/newapp/#/moved';}],
+  ['late response',{},flow=>{flow.respondToPing.add(1);}],
+  ['auto disabled',{},flow=>{flow.state.autoEnabled=false;}],
+  ['expired watch',{},flow=>{flow.advance(240000);}],
+]){
+  const flow=await execute([renderedBoard('EPL')],watchOptions);
+  flow.advance(105000);
+  await flow.wake();
+  assert.deepEqual(flow.reloadCalls,[1],name);
+  const posts=flow.uploads.length;
+  flow.advance(2000);
+  if(override)await flow.commit(1,override);
+  else flow.replaceDocument(1);
+  flow.silent.add(1);
+  await poll(flow,30000);
+  await intervene?.(flow);
+  await poll(flow,91000);
+  assert.deepEqual(flow.reloadCalls,[1],name+' must veto the retry');
+  assert.equal(flow.uploads.length,posts,name);
+  if(name==='late response')assert.equal(flow.pings.length,1,'a revived content listener cancels the retry');
+}
+
+for(const [name,options,intervene] of [
+  ['invalid receipt',{invalidAck:true}],
+  ['failed POST',{failPeriod:'FT'}],
+  ['no positive idle consent',{initialIdle:{canRenewBackground:false,unattended:false}}],
+  ['mixed sport',{sections:[{league:'NBA',label:'聯盟：NBA',accepted:true}]}],
+  ['initially selected',{background:false}],
+  ['missing receipt',{},flow=>{for(const k of Object.keys(flow.session))delete flow.session[k];}],
+  ['another document',{},flow=>flow.replaceDocument(1)],
+  ['regained contact',{},flow=>{flow.respondToPing.add(1);}],
+  ['activation after ACK',{},flow=>flow.activate(1)],
+  ['UCL peer now owns the live board',{},(flow,pages)=>{pages[1]=renderedBoard('UCL',now+106000);}],
+]){
+  const pages=[renderedBoard('UCL'),null];
+  const flow=await execute(pages,{...watchOptions,...options});
+  flow.silent.add(1);
+  await poll(flow,106000);
+  await intervene?.(flow,pages);
+  await poll(flow,91000);
+  assert.deepEqual(flow.reloadCalls,[],name+' must veto recovery of a silent original');
+}
+console.log('PASS EPL / UCL / joint soccer document: bounded no-reply recovery, navigation and idle guards, no receipt replay');

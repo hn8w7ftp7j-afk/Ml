@@ -94,6 +94,18 @@ try {
   const ambiguous = (await read()).readerReport;
   assert.equal(ambiguous.parsedGameCount,null);
   assert.equal(ambiguous.sourceRecovery,null);
+  const silent = {state:'disconnected',recoveryLeague:'EPL',sourceRecovery:'RETRY_REQUESTED',rawGameCount:0,marketCount:0};
+  await report(-229000,{row:silent});
+  const retry = await read();
+  assert.deepEqual(retry.readerReport,{readerVersion:'2.1.90',receivedAt:stamp(-228900),state:'disconnected',
+    errorCode:null,sourceRecovery:'RETRY_REQUESTED',recoveryLeague:'EPL',autoEnabled:true,parsedGameCount:null});
+  assert.deepEqual({...retry,readerReport:null},initial,'recovery does not renew or authorize any quote');
+  await report(-228000,{row:{...silent,recoveryLeague:'UCL'}});
+  assert.equal((await read()).readerReport.sourceRecovery,null,'a different league cannot authorize a retry message');
+  await report(-227000,{row:{...silent,state:'missing',sourceRecovery:'RETRY_EXHAUSTED'}});
+  assert.equal((await read()).readerReport.sourceRecovery,'RETRY_EXHAUSTED');
+  await report(-226000,{row:{state:'synced'}});
+  assert.equal((await read()).readerReport.sourceRecovery,null,'a newer scan supersedes the failed retry');
   await save('上半','second-paired-device',-220000);
   await report(-200000);
   assert.equal((await read()).readerReport,null,'different uploaders across FT and HT');

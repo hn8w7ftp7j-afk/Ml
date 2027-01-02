@@ -10,6 +10,7 @@ import { transform } from 'next/dist/build/swc/index.js';
 import { DIAGNOSTIC_SCHEMA, diagnosticCode, sanitizeDiagnosticReport } from '../reader/diagnostic-schema.js';
 import { createDiagnosticOutbox, DIAGNOSTIC_ALARM } from '../reader/diagnostic-outbox.js';
 import { saveReaderDiagnostic, listReaderDiagnostics } from '../lib/reader-diagnostic-store.js';
+import { soccerRecoveryMessage } from '../lib/soccer/reader-recovery-message.js';
 import * as parser from '../reader/parser.js';
 import * as selector from '../reader/board-selector.js';
 
@@ -174,7 +175,7 @@ function renderReport(payload) {
   const record = { payload, report_id: payload.reportId, device_id: workerState.deviceId, received_at: payload.createdAt };
   const initialState = ['', '', '', 0, [record], '', false];
   const tree = vm.runInNewContext(page.code + '\nReaderDiagnosticsPage()', {
-    React, nbaRecoveryMessage, useEffect() {}, useState() { return [initialState.shift(), () => {}]; } });
+    React, nbaRecoveryMessage, soccerRecoveryMessage, useEffect() {}, useState() { return [initialState.shift(), () => {}]; } });
   return renderToStaticMarkup(tree);
 }
 const settingView = renderReport(settingReport);
@@ -196,5 +197,45 @@ const retry = renderReport({ ...clean, readerVersion: '2.1.95',
   leagues: { NBA: { ...emptyNba, state:'missing', sourceRecovery:'RETRY_REQUESTED' } } });
 assert.match(retry, /Reader 已再次要求重整，等待新盤確認/);
 assert.doesNotMatch(retry, /覆蓋原資料夾|已恢復同步/);
+for (const league of ['EPL','UCL']) {
+  const other = league === 'EPL' ? 'UCL' : 'EPL';
+  const soccer = { ...emptyNba, recoveryLeague: league, sourceRecovery:'WAITING' };
+  const checkSoccer = (row, extra = {}) => sanitizeDiagnosticReport(sanitizeDiagnosticReport({
+    ...makeReport(), autoEnabled:true, syncTrigger:'alarm', ...extra,
+    leagues: { [league]:row, [other]:row, NBA:row, MLB:row },
+  }));
+  for (const state of ['missing','disconnected']) for (const [sourceRecovery, message] of [
+    ['WAITING', /首次未回應/], ['RELOAD_PENDING', /等待回應/], ['REQUESTED', /已要求重整/],
+    ['RETRY_REQUESTED', /已要求再次重整/], ['RETRY_EXHAUSTED', /自動重試上限/],
+    ['PROTECTED', /是否閒置/], ['UNCONFIRMED', /無法確認原分頁/], ['FAILED', /自動重整失敗/],
+  ]) {
+    const report = checkSoccer({ ...soccer, state, sourceRecovery });
+    assert.equal(report.leagues[league].sourceRecovery, sourceRecovery);
+    assert.equal(report.leagues[league].recoveryLeague, league);
+    for (const id of [other,'NBA','MLB']) {
+      assert.equal(report.leagues[id].sourceRecovery, undefined);
+      assert.equal(report.leagues[id].recoveryLeague, undefined);
+    }
+    const view = renderReport({ ...report, leagues: { [league]:report.leagues[league] } });
+    assert.ok(view.includes(league + '｜未讀到場次'));
+    assert.match(view, message);
+    assert.doesNotMatch(view, /已恢復同步|盤口已同步|莊家未開盤/);
+  }
+  for (const patch of [{state:'idle'},{state:'synced'},{state:'error'},{errorCode:'TIMEOUT'},
+    {rawGameCount:undefined},{marketCount:-1},{rawGameCount:1},{marketCount:2},
+    {boards:[{parsedGameCount:2}]},{recoveryLeague:undefined},{recoveryLeague:poison},
+    {sourceRecovery:poison},{sourceRecovery:'VERSION_MISMATCH'},{sourceRecovery:'PROTECTED_RECENT'}]) {
+    const report = checkSoccer({ ...soccer, ...patch });
+    assert.equal(report.leagues[league].sourceRecovery, undefined);
+    assert.equal(report.leagues[league].recoveryLeague, undefined);
+    assert.ok(!JSON.stringify(report).includes(poison));
+  }
+  for (const patch of [{autoEnabled:false},{exceptionCode:'TIMEOUT'}])
+    assert.equal(checkSoccer(soccer, patch).leagues[league].sourceRecovery, undefined);
+  const stale = {state:'error', errorCode:'stale-soccer-source-update', sourceRecovery:'PROTECTED_FIELD'};
+  assert.match(renderReport({ ...clean, leagues:{[league]:stale} }), /足球原盤超過 3 分鐘.*輸入欄位/);
+  assert.equal(checkSoccer({ ...stale, sourceRecovery:'RETRY_REQUESTED' }).leagues[league].sourceRecovery, undefined);
+}
+console.log('PASS EPL/UCL silent-source recovery diagnostics, strict counts, league binding and display');
 assert.match(manualView, /自動同步已開啟/); assert.match(manualView, /Reader 視窗要求同步/);
 console.log('Automatic Reader diagnostics: redaction, rejection-to-report, no market bypass, offline/restart retry, bounded queue, receipts, idempotency and league/device isolation PASS');
