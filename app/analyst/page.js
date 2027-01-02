@@ -3,6 +3,9 @@
 import { useEffect, useState } from 'react';
 import AnalysisNotificationControl from '../analysis-notification-control.js';
 import s from './analyst.module.css';
+import MarketReviews from './MarketReviews.js';
+import ExtraQuotes from "./ExtraQuotes.js";
+import Timing from "./Timing.js";
 
 const statuses = { reviewed: '已復盤', partial: '部分結算', pending: '待結算' };
 const outcomes = { WIN: '贏', HALF_WIN: '部分贏', LOSS: '輸', HALF_LOSS: '部分輸', PUSH: '走水', VOID: '作廢', MIXED: '混合結算' };
@@ -101,7 +104,7 @@ function Freshness({ data }) {
 function Totals({ report: { summary: t, lastDay, lastWeek } }) {
   return <section className={s.totals} aria-label="紀錄總覽">
     <div className={s.row}>
-      <h2>近 30 天</h2>
+      <h2>下注與模擬分析 · 近 30 天</h2>
       <a href="#games">已復盤 {t.reviewed} / {t.games} 場 ↓</a>
     </div>
     <dl className={s.numbers}>
@@ -235,7 +238,7 @@ function Games({ data, busy, error, refresh, loadAll, expanded, focus }) {
   }
   return <section className={s.card} id="games">
     <div className={s.row}><h2>逐場復盤</h2><span role="status">{matches.length} 場</span></div>
-    <p className={s.meta}>只涵蓋已保存的下注與模擬分析，尚未接入 NHL。賽果核對可能延遲。比分依客隊、主隊排列，缺少資料以「—」標示。</p>
+    <p className={s.meta}>此區只顯示已保存的下注與模擬分析。未下注的原盤與 NHL 請查看上方<a href="#markets">全盤復盤</a>。賽果核對可能延遲。比分依客隊、主隊排列，缺少資料以「—」標示。</p>
     {expanded && <p className={s.meta}>瀏覽完整報告時暫停自動更新。重新整理可回到最新報告。</p>}
     {error && expanded && <p className={s.warning}>{error}</p>}
     <div className={s.row}>
@@ -265,6 +268,7 @@ export default function AnalystPage() {
   const state = useReport();
   const { data, busy, error, refresh } = state;
   const [focus, setFocus] = useState(null);
+  const [archiveRevision, setArchiveRevision] = useState(0);
   const report = data?.report;
   function showGame({ league, gameId }) {
     setFocus({ league, gameId });
@@ -274,13 +278,16 @@ export default function AnalystPage() {
     <header>
       <div className={s.row}>
         <a href="/">← 分析首頁</a>
-        <button onClick={refresh} disabled={busy}>{busy ? '更新中…' : '重新整理'}</button>
+        <button onClick={() => { refresh(); setArchiveRevision(n => n + 1); }} disabled={busy}>{busy ? '更新中…' : '重新整理'}</button>
       </div>
       <h1>AI 分析師中心</h1>
       {data && <Freshness data={data}/>}
     </header>
     {error && <p className={s.warning} role="alert">{error} {data && '下方保留上次取得的報告。'}</p>}
     {!data && busy && <p className={s.card} role="status">正在核對賽果和賽前紀錄…</p>}
+    <MarketReviews revision={archiveRevision}/>
+    <Timing/>
+    <ExtraQuotes/>
     {report && <>
       <Totals report={report}/>
       <Findings alerts={report.alerts} suggestions={report.suggestions} showGame={showGame} busy={busy}/>

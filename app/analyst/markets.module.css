@@ -1,0 +1,40 @@
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto;
+  align-items: end;
+  gap: 10px;
+  margin: 10px 0;
+}
+.filters label, .scope, .sources { color: var(--quiet); font-size: 13px; }
+.filters :is(input, select) { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; color-scheme: dark; }
+.scope { padding-inline: 12px; background: #102942; border-radius: 10px; }
+.scope summary { color: var(--blue); font-weight: 650; font-size: 14px; }
+.scope p { padding-bottom: 9px; }
+.sources { display: flex; gap: 6px 16px; flex-wrap: wrap; margin: 8px 0 14px; }
+.sources span { display: flex; gap: 6px; flex-wrap: wrap; }
+.more { margin-top: 10px; width: 100%; }
+.timeline { padding: 12px; margin-bottom: 14px; background: #061625; border-radius: 12px; }
+.timeline > p { padding: 3px 0; }
+.snapshot { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.snapshot > p { padding: 6px 10px; }
+.snapshot summary { padding: 5px 10px; background: #142f48; font-size: 14px; }
+.snapshot summary span { font-weight: 650; color: #deefff; }
+.columns, .quote { display: grid; grid-template-columns: 2fr 1fr 1fr 1.4fr; gap: 4px 10px; align-items: center; text-align: right; }
+.columns { padding: 8px 10px; color: var(--quiet); font-size: 13px; }
+.quote { border-top: 1px solid var(--line); font-size: 14px; padding: 9px 10px; }
+.columns > :first-child, .quote > :first-child { text-align: left; }
+.quote b { display: block; }
+.quote .move, .quote .note { grid-column: 1 / -1; text-align: left; }
+.quote .move { color: var(--blue); }
+@media (max-width: 560px) {
+  .filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 6px; }
+  .filters button { grid-column: 1/-1; }
+  .filters :is(input, select) { padding-inline: 6px; }
+  .timeline { margin-inline: -6px; padding: 8px; }
+  .columns, .quote { grid-template-columns: 1.55fr .94fr .88fr 1.12fr; gap: 4px; padding: 8px 6px; }
+  .columns { font-size: 12px; }
+  .quote { font-size: 13px; }
+  .snapshot summary { font-size: 13px; padding-inline: 8px; }
+  .sources { display: grid; gap: 3px; }
+  .sources span { justify-content: space-between; }
+}
