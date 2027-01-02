@@ -15,6 +15,7 @@ assert.match(betSettlementRoute, /Bearer \$\{secret\}/);
 assert.match(betSettlementRoute, /settleOpenCloudBets/);
 assert.deepEqual(vercel.crons, [
   { path: '/api/cron/analyst', schedule: '*/5 * * * *' },
+  { path: '/api/cron/market-reviews', schedule: '1,6,11,16,21,26,31,36,41,46,51,56 * * * *' },
   { path: '/api/cron/mlb-advanced-snapshots', schedule: '0 0 * * *' },
   { path: '/api/cron/analysis-direction-settlements', schedule: '*/15 * * * *' },
   { path: '/api/cron/bet-settlements', schedule: '3,13,23,33,43,53 * * * *' },
