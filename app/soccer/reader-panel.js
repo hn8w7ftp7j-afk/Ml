@@ -1,9 +1,10 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { soccerTeamLabel } from '../../lib/soccer/team-labels.js';
-const READER_VERSION='2.1.96';
+import { soccerRecoveryMessage } from '../../lib/soccer/reader-recovery-message.js';
+const READER_VERSION='2.1.97';
 const readerNeedsUpgrade=version=>String(version).localeCompare(READER_VERSION,'en',{numeric:true})<0;
-const DOWNLOAD='/downloads/Tai888-Reader-v2.1.96-EPL-UCL.zip';
+const DOWNLOAD='/downloads/Tai888-Reader-v2.1.97-EPL-UCL.zip';
 const taipeiTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 function observationTime(value,now){
   const observed=Date.parse(value||'');
@@ -132,29 +133,15 @@ export function soccerReaderPeriodBindingMessages(diagnostics){
 function reportMessage(report,league,now){
   const age=now-Date.parse(report?.receivedAt);
   if(!(age>=0&&age<300000)||!/^\d+\.\d+\.\d+$/.test(report?.readerVersion))return '';
-  const {readerVersion,state,errorCode,sourceRecovery,parsedGameCount}=report;
+  const {readerVersion,state,errorCode,parsedGameCount}=report;
   const prefix=`${league==='EPL'?'英超':'歐冠'}最近回報 ${taipeiTime.format(now-age).slice(-8)}｜R ${readerVersion}`;
   const repair='確認沒有未完成的操作後，在泰8足球頁按 R「修復讀取」。';
-  const blocks={
-    PROTECTED:'分頁受保護',
-    PROTECTED_EDITED:'分頁曾編輯表單',
-    PROTECTED_FIELD:'畫面有輸入欄位',
-    PROTECTED_FRAME:'子畫面仍開啟或有焦點',
-    PROTECTED_DIALOG:'對話框尚未關閉',
-    PROTECTED_BUSY:'分頁忙碌或正在載入',
-    PROTECTED_CHECK:'未確認分頁是否閒置',
-    SOURCE_CHANGED:'分頁或場次已變動，或上次確認已逾時',
-    ATTEMPTED:'已嘗試重整，尚未收到新盤',
-    NO_RECEIPT:'本頁尚無可核對的同步回條',
-    FAILED:'自動重整失敗',
-  };
   if(report.autoEnabled===false)return prefix+'｜自動同步已關閉，請在 R 重新開啟。';
+  const reason=soccerRecoveryMessage(league,report);
+  if(reason && (state==='disconnected'||state==='missing'))return prefix+'｜'+reason;
   if(state==='disconnected')return prefix+'｜有分頁未回應，本次未讀到此聯盟。'+repair;
   if(state==='missing')return prefix+'｜本次未辨識到此聯盟。請確認泰8已顯示足球讓分與大小盤。';
   if(errorCode!=='stale-soccer-source-update')return '';
-  const reason=sourceRecovery==='PROTECTED_RECENT'?'剛開啟或操作過分頁。請保持閒置，滿 3 分鐘後 R 會再檢查。':
-    sourceRecovery==='REQUESTED'?'已要求重整，等待新盤。':
-    Object.hasOwn(blocks,sourceRecovery)?blocks[sourceRecovery]+'。'+repair:'原盤已逾時。'+repair;
   const count=Number.isSafeInteger(parsedGameCount)&&parsedGameCount>0?`辨識 ${parsedGameCount} 場，`:'';
   const upgrade=readerNeedsUpgrade(readerVersion)?`請升級至 R ${READER_VERSION}。`:'';
   return prefix+'｜'+count+'原盤超過 3 分鐘，暫停使用。'+reason+upgrade;

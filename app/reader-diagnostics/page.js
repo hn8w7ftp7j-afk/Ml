@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { nbaRecoveryMessage } from '../../lib/nba/reader-sync-diagnostic.js';
+import { soccerRecoveryMessage } from '../../lib/soccer/reader-recovery-message.js';
 
 const leagues = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'EPL', 'UCL'];
 const states = { synced: '盤口已同步', error: '未通過', disconnected: '讀取程式未連線', missing: '未偵測盤面', idle: '等待重新讀取' };
@@ -9,6 +10,7 @@ const reasons = { 'no-complete-tab': '盤面檢查未通過', 'no-parsed-games':
   'conflicting-duplicate-frames': '同頁框架盤口衝突', 'soccer-conflict-peer-pending': '原本衝突的足球分頁尚未全部回應',
   'conflicting-duplicate-tabs': '不同分頁盤口衝突',
   'stale-nba-source-update': 'NBA 原盤超過 3 分鐘未確認更新',
+  'stale-soccer-source-update': '足球原盤超過 3 分鐘未確認更新',
   'missing-nba-source-update': '缺少 NBA 原盤更新時間',
   'future-nba-source-update': 'NBA 原盤更新時間超前',
   NBA_READER_REPLAY: 'NBA 盤口時間倒退或重播',
@@ -73,7 +75,7 @@ export default function ReaderDiagnosticsPage() {
       </div>
       {record.payload.exceptionCode && <p>同步例外：{reasons[record.payload.exceptionCode] || record.payload.exceptionCode}</p>}
       {Object.entries(record.payload.leagues || {}).filter(([id]) => !league || id === league).map(([id, row]) => <section key={id} style={{ borderTop: '1px solid #33465c', paddingTop: 10, marginTop: 10 }}>
-        <strong>{id}｜{id === 'NBA' && row.state === 'disconnected' && row.rawGameCount === 0 && row.marketCount === 0
+        <strong>{id}｜{(id === 'NBA' && row.state === 'disconnected' || row.recoveryLeague === id) && row.rawGameCount === 0 && row.marketCount === 0
           ? '未讀到場次' : row.state === 'synced' && record.computedCoverage?.[id]?.status === 'PARTIAL' ? '已同步部分盤口｜缺漏待查' : states[row.state] || row.state}</strong>
         {record.computedCoverage?.[id]?.status === 'PARTIAL' && <div role="note">
           <p>自動回報已收到，但盤面有未讀到的場次或市場，不能視為完整同步。</p>
@@ -83,6 +85,8 @@ export default function ReaderDiagnosticsPage() {
         {row.errorCode && <p>{reasons[row.errorCode] || row.errorCode}</p>}
         {id === 'NBA' && (row.sourceRecovery || row.state === 'disconnected')
           && <p>{nbaRecoveryMessage(row, undefined, record.payload)}</p>}
+        {['EPL','UCL'].includes(id) && row.sourceRecovery && !record.payload.exceptionCode
+          && <p>{soccerRecoveryMessage(id, row)}</p>}
         {row.conflictRecovery?.state === 'WAITING_FOR_MATCH'
           ? <p>保留原頁並等待重新核對｜涉及 {row.conflictRecovery.attemptedTabCount} 個分頁。若仍未同步，請只保留一個正確的同日同時段分頁，再按「立即同步」。</p>
           : row.conflictRecovery && <p>自動修復：{row.conflictRecovery.state === 'REQUESTED' ? '已要求重新整理，等待新盤面核對' : row.conflictRecovery.state === 'ALREADY_ATTEMPTED' ? '本次衝突已嘗試修復，仍待來源一致' : row.conflictRecovery.state === 'EXHAUSTED' ? '已達自動重整上限，仍待來源一致' : '來源重新整理請求未成功'}{id === 'NBA' && <>｜已嘗試 {row.conflictRecovery.attemptCount} 次，自動重整上限 {row.conflictRecovery.maxAutomaticAttempts} 次</>}｜已接受重新整理請求 {row.conflictRecovery.refreshedTabCount}／{row.conflictRecovery.attemptedTabCount} 個分頁｜{new Date(row.conflictRecovery.attemptedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</p>}

@@ -5,6 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transform } from 'next/dist/build/swc/index.js';
 import { soccerTeamLabel } from '../lib/soccer/team-labels.js';
+import { soccerRecoveryMessage } from '../lib/soccer/reader-recovery-message.js';
 import { readerArtifactNames } from '../lib/reader-artifact-names.js';
 
 const manifest=JSON.parse(fs.readFileSync(new URL('../reader/manifest.json',import.meta.url),'utf8'));
@@ -16,7 +17,7 @@ class Clock extends Date{constructor(...args){super(...(args.length?args:[now]))
 const source=fs.readFileSync('app/soccer/reader-panel.js','utf8').replace(/^import .*?;\n/gm,'').replace(/export default function/g,'function').replace(/export function/g,'function');
 const {code}=await transform(source,{filename:'soccer-reader-period-ui.jsx',jsc:{parser:{syntax:'ecmascript',jsx:true},transform:{react:{runtime:'classic'}}}});
 const plain=value=>JSON.parse(JSON.stringify(value));
-const inspect=vm.createContext({React,Date:Clock});vm.runInContext(code,inspect);
+const inspect=vm.createContext({React,soccerRecoveryMessage,Date:Clock});vm.runInContext(code,inspect);
 const freshAt=offset=>new Date(now+offset).toISOString();
 const sources=[{period:'FT',observedAt:freshAt(-180001)},{period:'HT',observedAt:freshAt(-60000)},{period:'UNKNOWN',sourceObservedAt:freshAt(-1000)}];
 const original=structuredClone(sources),periods=plain(inspect.soccerReaderPeriods({sourceObservations:sources},now));
@@ -32,7 +33,7 @@ const game={league,boardDate:date,boardTime:'22:00',homeRaw:'白禮頓[主]',awa
 const body={ok:true,league:'epl',date,contentHash:'a'.repeat(64),isPeriodAggregate:true,observedAt:freshAt(-180001),sourceObservations:sources.slice(0,2),periodsCovered:['FT','HT'],games:[game],executable:false};
 function harness(){
   const state=[],effects=[],refs=[],events=[];let index=0,refIndex=0,response=body;
-  const ctx=vm.createContext({React,soccerTeamLabel,Date:Clock,URLSearchParams,AbortController,setTimeout,clearTimeout,
+  const ctx=vm.createContext({React,soccerTeamLabel,soccerRecoveryMessage,Date:Clock,URLSearchParams,AbortController,setTimeout,clearTimeout,
     window:{dispatchEvent:event=>events.push(event)},CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail;}},
     useState:initial=>{const slot=index++;if(!(slot in state))state[slot]=initial;return[state[slot],value=>{state[slot]=typeof value==='function'?value(state[slot]):value;}];},
     useRef:value=>refs[refIndex++]||(refs[refIndex-1]={current:value}),useEffect:fn=>effects.push(fn),fetch:async()=>{if(response instanceof Error)throw response;return Response.json(response);}});
@@ -207,6 +208,16 @@ for(const [change,warning] of [[{sourceRecovery:'PROTECTED_RECENT'},/保持閒�
 for(const receivedAt of [freshAt(-300000),freshAt(1000),'bad']){
   await recovery.load({...prior,readerReport:{...expiredReport,receivedAt}},props);
   assert.doesNotMatch(visible(),/最近回報/);
+}
+for(const recoveryLeague of ['EPL','UCL']) for(const state of ['missing','disconnected']){
+  const report={...expiredReport,state,errorCode:null,recoveryLeague,sourceRecovery:'RETRY_REQUESTED',parsedGameCount:null};
+  const text=inspect.reportMessage(report,recoveryLeague,now);
+  assert.ok(text.startsWith(recoveryLeague==='EPL'?'英超':'歐冠'));
+  assert.match(text,/已要求再次重整，等待新盤/);
+  assert.doesNotMatch(text,/已恢復|修復讀取|已同步/);
+  assert.doesNotMatch(inspect.reportMessage(report,recoveryLeague==='EPL'?'UCL':'EPL',now),/再次重整/);
+  assert.match(inspect.reportMessage({...report,sourceRecovery:'RETRY_EXHAUSTED'},recoveryLeague,now),/自動重試上限.*修復讀取/);
+  assert.equal(inspect.reportMessage({...report,receivedAt:freshAt(-300001)},recoveryLeague,now),'');
 }
 const currentReceipt={...checked,games:[{...checked.games[0],fresh:true,markets:[priced(newFull,.84)]}]};
 await recovery.load({...currentReceipt,sourceClocks:scanOnly.sourceClocks},props);
