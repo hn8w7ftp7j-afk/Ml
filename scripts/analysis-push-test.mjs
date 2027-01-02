@@ -61,11 +61,11 @@ let pending;
 handlers.push({ data: { json: () => completionMessage('run-test', success) }, waitUntil: p => { pending = p; } });
 await pending;
 assert.equal(shown[0][0], '分析完成');
-for (const target of ['/?analysisRun=run-test', 'https://evil.test/', '/api/bets']) {
+for (const target of ['/?analysisRun=run-test', '/analyst', 'https://evil.test/', '/api/bets']) {
   handlers.notificationclick({ notification: { close() {}, data: { url: target } }, waitUntil: p => { pending = p; } });
   await pending;
 }
-assert.deepEqual(opened, ['https://example.test/?analysisRun=run-test', 'https://example.test/', 'https://example.test/']);
+assert.deepEqual(opened, ['https://example.test/?analysisRun=run-test', 'https://example.test/analyst', 'https://example.test/', 'https://example.test/']);
 const page = fs.readFileSync('app/page.js', 'utf8');
 assert.match(page, /get\('analysisRun'\)/);
 assert.match(page, /materializeAllLeagueResult\(batch, \[\], compactAnalysisData\)/);

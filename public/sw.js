@@ -20,7 +20,7 @@ self.addEventListener('notificationclick', event => {
     let url = new URL('/', self.location.origin);
     try {
       const candidate = new URL(event.notification.data?.url || '/', self.location.origin);
-      if (candidate.origin === self.location.origin && candidate.pathname === '/') url = candidate;
+      if (candidate.origin === self.location.origin && (candidate.pathname === '/' || candidate.pathname === '/analyst' || candidate.pathname === '/reader-diagnostics')) url = candidate;
     } catch {}
     // Open the saved result separately; never navigate away from an active task.
     await self.clients.openWindow(url.href);

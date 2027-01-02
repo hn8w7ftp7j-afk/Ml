@@ -20,6 +20,9 @@ PUBLIC_PATHS.add('/api/cron/soccer-minutes-forward');
 // Independent raw-history indexing has its own CRON_SECRET and bounded budget.
 PUBLIC_PATHS.add('/api/cron/soccer-raw-history-index');
 
+// Browser sessions cannot run the analyst worker. It checks CRON_SECRET itself.
+PUBLIC_PATHS.add('/api/cron/analyst');
+
 export async function middleware(request) {
   const { pathname, search } = request.nextUrl;
   if (pathname === '/login' && await requestIsAuthenticated(request)) {

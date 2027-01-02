@@ -140,3 +140,6 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}.appShell,.shell,.gameCard
 .leagueDot.batch-insufficient_data,.leagueDot.batch-result_pending{background:#f5bd54;box-shadow:0 0 0 3px rgba(245,189,84,.15)}
 
 .allLeaguePills .batch-waiting_reader{background:#493718;color:#ffd27e}.leagueDot.batch-waiting_reader{background:#f5bd54;box-shadow:0 0 0 3px rgba(245,189,84,.15)}
+
+.headerBadges .analystLink {display:inline-flex;align-items:center;min-height:40px;padding:8px 12px;background:#0b3538;color:#91f5da;border:1px solid #257266;border-radius:10px;font-size:14px;font-weight:700;text-decoration:none;white-space:nowrap}
+.headerBadges .analystLink:hover,.headerBadges .analystLink:focus-visible{background:#16524e;color:white}

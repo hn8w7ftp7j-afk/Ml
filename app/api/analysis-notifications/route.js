@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { requireApiAuth, readCookie, readJsonBody, validateSameOrigin, originErrorResponse, checkRateLimit, rateLimitResponse } from '../../../lib/security.js';
-import { PUSH_COOKIE, deviceHash, pushStatus, savePushDevice, removePushDevice, sendPush } from '../../../lib/analysis-push.js';
+import { PUSH_COOKIE, deviceHash, pushStatus, savePushDevice, removePushDevice, disableAnalyst, sendPush } from '../../../lib/analysis-push.js';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export async function GET(request) {
@@ -21,18 +21,22 @@ export async function POST(request) {
     let id = deviceHash(token);
     if (body.action === 'subscribe') {
       if (!id) { token = randomBytes(32).toString('hex'); id = deviceHash(token); }
-      await savePushDevice(id, body.subscription);
+      await savePushDevice(id, body.subscription, body.analyst === true);
       const response = NextResponse.json({ ok: true });
       response.cookies.set(PUSH_COOKIE, token, { httpOnly: true, secure: true, sameSite: 'strict', path: '/', maxAge: 31536000 });
       return response;
     }
     if (!id) return NextResponse.json({ ok: false, error: '請先啟用通知' }, { status: 400 });
+    if (body.action === 'analyst-off') {
+      await disableAnalyst(id);
+      return NextResponse.json({ ok: true });
+    }
     if (body.action === 'unsubscribe') {
       await removePushDevice(id);
       return NextResponse.json({ ok: true });
     }
     if (body.action === 'test') {
-      const result = await sendPush(id, { title: '測試通知', body: '分析通知已連線；點此返回網站。', url: '/', tag: 'analysis-push-test' }, `test-${id}-${randomUUID()}`);
+      const result = await sendPush(id, { title: '測試通知', body: '分析通知已連線；點此返回網站。', url: body.analyst === true ? '/analyst' : '/', tag: 'analysis-push-test' }, `test-${id}-${randomUUID()}`);
       return NextResponse.json({ ok: result.status === 'sent', ...result });
     }
     return NextResponse.json({ ok: false, error: '不支援的通知操作' }, { status: 400 });

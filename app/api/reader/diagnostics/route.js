@@ -1,3 +1,5 @@
+import { waitUntil } from '@vercel/functions';
+import { alertReader } from '../../../../lib/analyst-reader-alert.js';
 import { bearerToken, verifyReaderToken, readerOriginAllowed, readerCorsHeaders } from '../../../../lib/reader-auth-v2.js';
 import { requireApiAuth, readJsonBody, checkRateLimit } from '../../../../lib/security.js';
 import { saveReaderDiagnostic, listReaderDiagnostics, parseReaderDiagnosticQuery } from '../../../../lib/reader-diagnostic-store.js';
@@ -20,6 +22,12 @@ export async function POST(request) {
     const report = await readJsonBody(request, 49152);
     const receipt = await saveReaderDiagnostic(report, identity.deviceId);
     logReaderDiagnosticReceipt(report, receipt);
+    // Delivery must never block or roll back a durable diagnostic receipt.
+    try {
+      if (receipt.durable) waitUntil(alertReader(report).then(result => {
+        if (result.failed) console.warn('[ANALYST_PUSH_FAILED]');
+      }).catch(() => console.warn('[ANALYST_PUSH_FAILED]')));
+    } catch { /* Scheduled scan retries recent errors. */ }
     return reply(request, receipt);
   }
   catch (error) { return reply(request, { ok: false, error: error.status === 400 || error.status === 413 || error.status === 409 ? error.message : '診斷尚未保存，Reader 將自動補傳' }, error.status || 503); }
