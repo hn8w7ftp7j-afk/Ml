@@ -94,6 +94,17 @@ try {
     const at = iso(Date.now()); value.observedAt = at; value.sources = value.sources.map(source => ({ ...source, fetchedAt: at }));
     return value;
   };
+  // The review worker uses the initial baseline instead of queueing all
+  // eight repricings before advancing to another fixture. No live writes.
+  const sampler = [];
+  await collectSoccerForwardResults(scope, { query, fetchResult, receiptLimit: 25, analystFirst:true,
+    archive: async capture => { sampler.push(capture); } });
+  assert.equal(sampler.filter(c=>c.gameId===first.gameId && c.period===first.period).length,1);
+  assert.ok(sampler.some(c=>c.captureId===first.captureId));
+  assert.ok(sampler.every(c=>c.league==='epl' && c.variant==='BASELINE'));
+  assert.ok(sampler.some(c=>c.gameId.endsWith(':101')));
+  assert.ok(!sampler.some(c=>c.gameId.endsWith(':108')));
+  sourceCalls.length=0;
   // Reproduce the old all-originals-before-first-check failure without a slow
   // host/network dependency. The same original payload transfer cost is charged
   // per revision in both paths; the game contains 8 valid reanalyses.
