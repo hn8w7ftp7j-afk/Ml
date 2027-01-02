@@ -5,7 +5,8 @@ import { GET as dashboard } from '../app/api/analyst/route.js';
 import { createSessionToken } from '../lib/security.js';
 import { buildAnalystReport } from '../lib/analyst-report.js';
 import { alertReader } from '../lib/analyst-reader-alert.js';
-import { runMonitor, readMonitor, readerSignals, notify, reportPage } from '../lib/analyst-monitor.js';
+import { diagnosticSchema } from '../lib/reader-diagnostic-store.js';
+import { readSignals, runMonitor, readMonitor, readerSignals, notify, reportPage } from '../lib/analyst-monitor.js';
 
 process.env.APP_PASSWORD = 'local-analyst-fixture';
 process.env.SESSION_SECRET = 'local-analyst-fixture-not-a-site-secret';
@@ -25,6 +26,37 @@ const reader = readerSignals([{created,leagues:error}],now);
 assert.equal(reader.length,1);
 assert.deepEqual(readerSignals([{created,leagues:{NBA:{state:'synced'}}},{created,leagues:error}],now),[]);
 assert.deepEqual(readerSignals([{created,leagues:error}],now+900001),[]);
+const reportAt = (seconds, state, league='EPL', device_id='isolated-source-1') => ({
+  device_id, created:new Date(now - 1000 * seconds).toISOString(), enabled:true,
+  leagues:{[league]:{state,rawGameCount:state === 'synced'?7:0,marketCount:state === 'synced'?91:0}},
+});
+for (const league of ['EPL','UCL']) {
+  const row = (s, state='missing')=>reportAt(s,state,league);
+  const gap = [row(2350,'synced'),row(220),row(150),row(40)];
+  const alert = readerSignals(gap,now);
+  assert.equal(alert[0].id,'READER:'+league+':MISSING_AFTER_SYNC');
+  assert.equal(alert[0].severity,'P1');
+  assert.ok(!JSON.stringify(alert).includes('isolated-source-1'));
+  assert.deepEqual(readerSignals(gap.slice(1),now),[],'no baseline for league');
+  assert.deepEqual(readerSignals([row(3601,'synced'),...gap.slice(1)],now),[],'expired baseline');
+  assert.deepEqual(readerSignals([...gap.slice(0,3),row(41)],now),[],'short gap');
+  assert.deepEqual(readerSignals([gap[0],gap[1],gap[1],gap[3]],now),[],'duplicate report');
+  assert.deepEqual(readerSignals([{...gap[0],device_id:'other'},...gap.slice(1)],now),[]);
+  assert.deepEqual(readerSignals([reportAt(2350,'synced',league==='EPL'?'UCL':'EPL'),...gap.slice(1)],now),[]);
+  assert.deepEqual(readerSignals([...gap,{...row(9),enabled:false}],now),[]);
+  assert.deepEqual(readerSignals([gap[2],gap[3],row(30,'synced'),gap[1],gap[0]],now),[],'one gap cleared, late delivery');
+  const unstable = [row(460,'synced'),row(430,'error'),row(420),row(330,'synced'),row(120,'disconnected'),row(59,'synced')];
+  const [signal] = readerSignals(unstable.reverse(),now);
+  assert.equal(signal.id,'READER:'+league+':REPEATED_GAPS');
+  assert.equal(signal.severity,'P2');
+  assert.equal(signal.observedAt,row(120).created);
+  assert.match(signal.detail,/2 次中斷/);
+  assert.match(signal.title,/已再同步/);
+  assert.deepEqual(readerSignals(unstable,now+901000),[],'no alert based on silence');
+  assert.equal(readerSignals([...unstable,reportAt(15,'error',league,'other')],now)[0].severity,'P1');
+  assert.equal(readerSignals([...gap,row(29,'error'),row(10,'error')],now).length,1);
+}
+assert.deepEqual(readerSignals([reportAt(450,'synced','NBA'),...[330,180,14].map(s=>reportAt(s,'missing','NBA'))],now),[]);
 const devices = async()=>[{id:'device1'}];
 const delivered = new Set();
 const send = async(id,message,key)=>{
@@ -55,6 +87,17 @@ sql.transaction = queries => pg.transaction(async tx=>{
   return out;
 });
 try {
+  await diagnosticSchema(async (...args)=>sql(...args));
+  for (const [n, kind] of [[360,'synced'],[245,'missing'],[100,'missing'],[5,'missing']]) {
+    const row = reportAt(n,kind);
+    const payload = {createdAt:row.created, autoEnabled:true, leagues:{...row.leagues,UCL:{state:'missing'}}};
+    await sql`INSERT INTO sports_reader_diagnostics_v1 (report_id, device_id, checksum, payload)
+      VALUES (gen_random_uuid(),${row.device_id}, 'test', ${JSON.stringify(payload)}::jsonb)`;
+  }
+  const signals = await readSignals(sql,now);
+  assert.deepEqual(signals.map(s=>s.id),['READER:EPL:MISSING_AFTER_SYNC']);
+  assert.equal((await notify({},signals,devices,send)).failed,0);
+  assert.equal((await notify({},signals,devices,send)).sent,0,'dedup repeated scan');
   const start = Date.parse(new Date().toISOString().slice(0,10)+'T02:00:00Z');
   const tick = (n,issues=['fixture'])=>runMonitor({sql,now:start+n*300000,
     compute:async(_,time)=>buildAnalystReport({rows:[],issues},{now:time}),

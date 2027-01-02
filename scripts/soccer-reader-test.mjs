@@ -83,6 +83,14 @@ if(process.argv.includes('--api')){
       {pageActivityAt:new Date(now-180000).toISOString()},{pageActivityAt:new Date(now+1).toISOString()}]){
       assert.equal((await post({...currentWire,...edit})).status,422);
     }
+    const warn=console.warn,rejected=[];
+    try {
+      console.warn=(label,data)=>{ if(label==='[SOCCER_READER_REJECTED]')rejected.push(JSON.parse(data)); };
+      assert.equal((await post({...currentWire,pageActivityAt:new Date(now-180000).toISOString()})).status,422);
+      assert.equal((await post({...currentWire,league:'private-device-or-market'})).status,422);
+      assert.equal((await post(wire,{Authorization:''})).status,401);
+    } finally { console.warn=warn; }
+    assert.deepEqual(rejected,[{league:'EPL',issues:['SOURCE_EXPIRED']},{league:'UNKNOWN',issues:['IDENTITY_INVALID']}]);
     const saved=await post();assert.equal(saved.status,200,JSON.stringify(await saved.clone().json()));assert.equal((await saved.json()).persisted,true);assert.equal(await rowCount(),1);
     assert.equal((await post()).status,200);assert.equal(await rowCount(),1,'exact transport retries do not duplicate observations');
     const get=(query='league=EPL&date=2026-10-18',auth=true)=>GET(new Request(`https://fixture.invalid/api/soccer/reader?${query}`,{headers:auth?{cookie:`mlb_session=${session}`}:{}}));

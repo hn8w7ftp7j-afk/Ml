@@ -318,6 +318,64 @@ await test('default markets ignores stale URL dates and shows both sides of midn
     h.unmount();
   }
 });
+await test('open rankings retain only the scheduled identity across a Reader outage spanning Taipei midnight', async () => {
+  for (const league of ['EPL', 'UCL']) {
+    const date = '2026-11-22', nextDate = '2026-11-23';
+    const props = { embedded: true, selectedLeague: league, openScope: { dates: [nextDate], revision: 0, busy: false } };
+    const h = harness(props, `?sport=${league}`, Date.parse('2026-11-22T15:59:00Z'));
+    const board = { ...response(league, date), view: 'markets', readerDates: [nextDate] };
+    const game = { ...board.games[0], date: nextDate, startTime: '2026-11-22T17:30:00Z',
+      readerMarketFresh: true, readerPrices: [{ observedAt: '2026-11-22T15:59:00Z' }] };
+    h.render();
+    h.requests[0].respond({ ...board, games: [game] }); await h.settle();
+    assert.deepEqual(h.provider().props.games, [game]);
+    const providerKey = h.provider().key;
+    function assertHeld() {
+      assert.equal(h.provider().key, providerKey);
+      assert.deepEqual(h.provider().props.games, []);
+      assert.deepEqual(Array.from(h.provider().props.rankingGames, g => g.id), [game.id], `${league} retains the upcoming fixture through midnight`);
+      const [held] = h.provider().props.rankingGames;
+      assert.equal(held.readerMarketFresh, false);
+      assert.equal(held.readerPrices.length, 0);
+      assert.match(h.html(), /場盤口待更新，排名保留/);
+    }
+    for (const day of [date, nextDate]) {
+      h.advance(30000); h.fireTimer(30000); h.render();
+      assert.equal(h.scopes.at(-1).date, day);
+      if (day === nextDate) assertHeld();
+      h.requests.at(-1).respond({ ...board, date: day, games: [], readerDates: [] }); await h.settle();
+      assertHeld();
+    }
+    h.advance(30000); h.fireTimer(30000); h.render();
+    const reopened = { ...game, readerPrices: [{ observedAt: '2026-11-22T16:00:30Z' }] };
+    h.requests.at(-1).respond({ ...board, date: nextDate, games: [reopened] }); await h.settle();
+    assert.deepEqual(h.provider().props.games, [reopened]);
+    assert.deepEqual(Array.from(h.provider().props.rankingGames), [reopened]);
+    h.advance(Date.parse(game.startTime) - Date.parse(reopened.readerPrices[0].observedAt));
+    h.fireTimer(30000); h.render();
+    h.requests.at(-1).respond({ ...board, date: nextDate, games: [] }); await h.settle();
+    assert.equal(h.provider().props.rankingGames.length, 0, 'drop the retained fixture at kickoff');
+    h.unmount();
+  }
+});
+await test('open workspaces exclude future and expired quotes from live games at the same boundaries as the ranking', async () => {
+  for (const league of ['EPL', 'UCL']) {
+    const date = '2026-11-22', now = Date.parse('2026-11-22T15:00:00Z');
+    const props = { embedded: true, selectedLeague: league, openScope: { dates: [date], revision: 0, busy: false } };
+    const h = harness(props, `?sport=${league}`, now);
+    const board = { ...response(league, date), view: 'markets', readerDates: [date] };
+    const games = [-60000, 0, 179999, 180000].map((age, index) => ({
+      ...board.games[0], id: `soccer:${league.toLowerCase()}:${101 + index}`, sourceId: String(101 + index),
+      readerMarketFresh: true, readerPrices: [{ observedAt: new Date(now - age).toISOString() }],
+      startTime: '2026-11-22T15:30:00Z',
+    }));
+    h.render();
+    h.requests[0].respond({ ...board, games }); await h.settle();
+    assert.deepEqual(h.provider().props.games, games.slice(1, 3));
+    assert.deepEqual(Array.from(h.provider().props.rankingGames), games);
+    h.unmount();
+  }
+});
 await test('both open-only buttons ignore a selected historical date and reload market heads after the batch', async () => {
   for (const league of ['EPL', 'UCL']) {
     const calls = [];

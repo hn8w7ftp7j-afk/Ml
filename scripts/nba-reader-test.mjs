@@ -314,7 +314,7 @@ try {
   });
   await test('2.1.79+ requires an exact, recent NBA source update and an allowed kind', () => {
     const pageActivityAt = new Date(now - 3000).toISOString();
-    for (const readerVersion of ['2.1.79', '2.1.80', '2.1.81', '2.1.82', '2.1.83', '2.1.84', '2.1.85', '2.1.86', '2.1.87', '2.1.88', '2.1.89', '2.1.90', '2.1.91', '2.1.92', '2.1.93', '2.1.94', '2.1.95', '2.1.96', '2.1.97', '2.2.0', '3.0.0']) {
+    for (const readerVersion of ['2.1.79', '2.1.80', '2.1.81', '2.1.82', '2.1.83', '2.1.84', '2.1.85', '2.1.86', '2.1.87', '2.1.88', '2.1.89', '2.1.90', '2.1.91', '2.1.92', '2.1.93', '2.1.94', '2.1.95', '2.1.96', '2.1.97', '2.1.98', '2.2.0', '3.0.0']) {
       const live = { readerVersion, pageActivityAt, nbaSourceUpdatedAt: pageActivityAt };
       for (const nbaSourceUpdateKind of ['DOCUMENT_LOAD', 'NBA_MARKET_CHANGE', 'NBA_QUOTE_RENDER']) {
         const normalized = normalize(payload({ ...live, nbaSourceUpdateKind }));
