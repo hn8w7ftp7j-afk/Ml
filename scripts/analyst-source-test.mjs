@@ -32,6 +32,7 @@ try {
     CREATE TABLE baseball_analysis_direction_settlements (direction_result_id text,settlement_id text,settled_at timestamptz,created_at timestamptz,
       status text,outcome text,selected_period text,net_profit numeric,selected_home_runs numeric,selected_away_runs numeric);
     CREATE TABLE nba_analysis_forward_v1 (game_id text,revision text,board_date text,captured_at timestamptz,payload jsonb);
+    CREATE TABLE nba_forward_attempts_v1 (game_id text,attempted_at timestamptz,payload jsonb);
     CREATE TABLE nba_forward_evaluations_v1 (game_id text,revision text,market_key text,observation_key text,contract_hash text,payload jsonb);
     CREATE TABLE sports_soccer_forward_captures_v1 (capture_id text,league text,game_id text,period text,model_hash text,analysis_revision text,
       captured_at timestamptz,board_date date,variant text,protocol_version text,capture_sequence bigint);
@@ -73,6 +74,9 @@ try {
   await insert('sports_soccer_forward_captures_v1',{capture_id:'soc1',league:b.league,game_id:b.gameId,period:'REGULATION_FT',
     model_hash:'baseline',analysis_revision:'sc1',captured_at:recordedAt,board_date:b.date,variant:'BASELINE',protocol_version:SOCCER_FORWARD_VERSION,capture_sequence:1});
   await insert('sports_soccer_analysis_v1',{league:b.league,game_id:b.gameId,analysis_hash:'sc1',payload:{evidence:{game:sg}}});
+  assert.equal((await load()).rows.find(r=>r.id==='soccer-forward:soc1').reason,'NO_CHECK');
+  await insert('sports_soccer_forward_result_checks_v1',{capture_id:'soc1',checked_at:settledAt,check_id:'waiting',payload:{status:'PENDING',reason:'RESULT_ENDPOINTS_DISAGREE'}});
+  assert.equal((await load()).rows.find(r=>r.id==='soccer-forward:soc1').reason,'RESULT_ENDPOINTS_DISAGREE');
   const evalSoccer = { version:SOCCER_FORWARD_VERSION,status:'EVALUATED',league:b.league,gameId:b.gameId,period:'REGULATION_FT',
     captureId:'soc1',captureSequence:'1',revision:'sc1',variant:'BASELINE',modelHash:'baseline',startTime,capturedAt:recordedAt,evaluatedAt:settledAt,
     actualScore:{away:2,home:1},actualOutcome:'away',probabilities:{home:.3,draw:.2,away:.5},brier:.38,resultHash:'one' };

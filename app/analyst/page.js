@@ -186,6 +186,7 @@ function Record({ row: r }) {
       <h3><span className={bet ? s.action : s.meta}>{bet ? '下注' : '模擬'}</span> {r.market} {r.pick} {r.line != null && !String(r.pick).includes(r.line) && r.line}</h3>
       <strong className={bet ? color(r.net) : ''}>{result} {bet && r.status === 'SETTLED' && money(r.net)}</strong>
     </div>
+    {r.reason && <p className={s.meta}>{r.reason === 'NO_CHECK' ? '尚無核對紀錄' : '上次核對 ' + date(r.checkedAt) + ' · ' + r.reason}</p>}
     <p>水位 {r.water ?? '—'}　S {num(r.score)}　EV {pct(r.ev)}　R {pct(r.robustEv)}</p>
     {!bet && typeof r.selected === 'boolean' && <p className={s.meta}>{r.selected ? '賽前入選' : '賽前未入選'}</p>}
     <p className={s.meta}>紀錄 {date(r.recordedAt)}　{bet && '本金 ' + num(r.stake) + '　'}期間比分 {r.periodScore || '—'} {r.selfReported && '（自行回報）'}</p>
