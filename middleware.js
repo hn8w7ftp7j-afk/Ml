@@ -22,6 +22,7 @@ PUBLIC_PATHS.add('/api/cron/soccer-raw-history-index');
 
 // Browser sessions cannot run the analyst worker. It checks CRON_SECRET itself.
 PUBLIC_PATHS.add('/api/cron/analyst');
+PUBLIC_PATHS.add('/api/cron/market-reviews');
 
 export async function middleware(request) {
   const { pathname, search } = request.nextUrl;
