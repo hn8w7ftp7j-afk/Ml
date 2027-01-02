@@ -108,7 +108,29 @@ def check_soccer_idle(browser, scripts):
         check_idle(False, False, "RECENT")
         page.evaluate("window.hiddenTab = true")
         check_idle(False, True)
-        page.evaluate("window.testNow += 181000")
+        # An untouched selected document becomes eligible at the actual
+        # navigation deadline, independent of when the script was injected.
+        page.evaluate("window.hiddenTab = false; window.testNow = Math.floor(performance.timeOrigin) + 104999")
+        check_idle(False, False, "RECENT")
+        page.evaluate("window.testNow += 1")
+        check_idle(True, False)
+        for markup, reason in [('<input>', 'FIELD'), ('<dialog open>Confirm</dialog>', 'DIALOG'),
+                               ('<iframe></iframe>', 'FRAME')]:
+            page.evaluate("""html => {
+              const wrapper = document.body.appendChild(document.createElement('aside'));
+              wrapper.attachShadow({mode:'open'}).innerHTML = html;
+            }""", markup)
+            check_idle(False, False, reason)
+            page.evaluate("document.querySelector('aside').remove()")
+        check_idle(True, False)
+        page.mouse.click(8, 8)
+        page.evaluate("window.testNow += 105000")
+        check_idle(False, False, "RECENT")
+        page.evaluate("window.testNow += 74999")
+        check_idle(False, False, "RECENT")
+        page.evaluate("window.testNow += 1")
+        check_idle(True, False)
+        page.evaluate("window.hiddenTab = true")
         check_idle(True, True)
         page.evaluate("window.hiddenTab = false")
         check_idle(True, False)

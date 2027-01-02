@@ -49,7 +49,7 @@ function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function harness({ games = [game()], openMode = false, openRevision = 0, runId = '', date = games[0]?.date || '', saved = null, onState = null, onLeagueSettled } = {}) {
+function harness({ games = [game()], rankingGames, openMode = false, openRevision = 0, runId = '', date = games[0]?.date || rankingGames?.[0]?.date || '', saved = null, onState = null, onLeagueSettled } = {}) {
   const state = [], refs = [], effects = [], changedEffects=[], calls = [], timers = new Map(), listeners = new Map();
   let si = 0, ri = 0, ei = 0, nextTimer = 0, mounted = false, clientNow = now, holdUpdates = false;const deferredUpdates=[];
   class ClientDate extends Date { static now() { return clientNow; } }
@@ -77,7 +77,17 @@ function harness({ games = [game()], openMode = false, openRevision = 0, runId =
     },
   });
   vm.runInContext(code, ctx);
-  function render(next={}) { if(next.openRevision!==undefined)openRevision=next.openRevision;if(next.games)games=next.games;if(next.date)date=next.date;si = 0; ri = 0; ei = 0; const tree=ctx.SoccerAnalysisProvider({ games, openMode, openRevision, runId, date, onLeagueSettled, children: [] });if(mounted)for(const apply of changedEffects.splice(0))apply();return tree; }
+  function render(next={}) {
+    if(next.openRevision!==undefined)openRevision=next.openRevision;
+    if(next.games)games=next.games;
+    if('rankingGames' in next)rankingGames=next.rankingGames;
+    if(next.date)date=next.date;
+    si = 0; ri = 0; ei = 0;
+    const tree=ctx.SoccerAnalysisProvider({ games, rankingGames, league:rankingGames?.[0]?.league,
+      openMode, openRevision, runId, date, onLeagueSettled, children: [] });
+    if(mounted)for(const apply of changedEffects.splice(0))apply();
+    return tree;
+  }
   function mount() { assert.equal(mounted, false); mounted = true; const tree = render(); for (const effect of effects) effect.cleanup = effect.effect(); return tree; }
   function unmount() { if (!mounted) return; mounted = false; for (const effect of effects) effect.cleanup?.(); }
   return {
@@ -117,6 +127,64 @@ await test('mount restores saved current analysis with GET only and at most two 
     assert.equal(h.posts.length, 0); assert.equal(h.polls.length, 0);
     assert.match(renderToStaticMarkup(h.render()), /載入已保存分析/);
     for (const call of h.reads) { assert.equal(call.options.cache, 'no-store'); assert.ok(call.options.signal); }
+  } finally { h.unmount(); await flush(); }
+});
+
+await test('a cold Reader gap restores saved heads as read-only and keeps league changes isolated', async () => {
+  // Identical provider event IDs in two leagues must never share a saved head.
+  const epl = game(), ucl = game(epl.sourceId, epl.date, 'ucl');
+  const h = harness({ games: [], rankingGames: [epl], openMode: true });
+  const workspace = next => React.Children.toArray(h.render(next).props.children)
+    .find(node => node.type === h.ctx.SoccerWorkspace).props;
+  function checkHead(index, row) {
+    const call = h.reads[index];
+    assert.ok(call, `expected a saved head for ${row.id}`);
+    assert.equal(call.options.method ?? 'GET', 'GET');
+    assert.equal(call.options.cache, 'no-store');
+    const query = new URL(call.url, 'https://fixture.invalid').searchParams;
+    assert.equal(query.get('view'), 'head');
+    assert.equal(query.get('league'), row.league);
+    assert.equal(query.get('date'), row.date);
+    assert.equal(query.get('eventId'), row.sourceId);
+    return call;
+  }
+  try {
+    h.mount();
+    assert.equal(h.calls.length, 1);
+    checkHead(0, epl).respond(head(epl));
+    await flush();
+    const held = workspace();
+    assert.equal(held.games.length, 0);
+    assert.equal(held.rankingGames[0].id, epl.id);
+    assert.equal(held.readProgress.total, 0);
+    assert.equal(held.states[epl.id].data.gameId, epl.id);
+    assert.equal(held.states[epl.id].data.publishedCurrent, false);
+    assert.equal(held.states[epl.id].currentResearch, null);
+    assert.equal(h.calls.length, 1, 'no live analysis or status request for a held game');
+
+    workspace({ games: [epl] });
+    const restoring = checkHead(1, epl);
+    const switched = workspace({ games: [], rankingGames: [ucl] });
+    assert.equal(restoring.options.signal.aborted, true);
+    assert.equal(switched.league, 'ucl');
+    assert.equal(switched.rankingGames[0].id, ucl.id);
+    assert.equal(switched.states[ucl.id]?.data, undefined);
+    restoring.respond(head(epl));
+    checkHead(2, ucl).respond(head(ucl));
+    await flush();
+    const saved = workspace();
+    assert.equal(saved.states[ucl.id].data.gameId, ucl.id);
+    assert.equal(saved.states[ucl.id].data.publishedCurrent, false);
+    workspace({ games: [ucl] });
+    checkHead(3, ucl).respond(head(ucl, analysis(ucl, { revision: 'restored-ucl' })));
+    await flush();
+    const live = workspace();
+    assert.equal(live.games.length, 1);
+    assert.equal(live.games[0].id, ucl.id);
+    assert.equal(live.states[ucl.id].data.revision, 'restored-ucl');
+    assert.equal(live.states[ucl.id].data.publishedCurrent, true);
+    assert.equal(h.posts.length, 0);
+    assert.equal(h.polls.length, 0);
   } finally { h.unmount(); await flush(); }
 });
 

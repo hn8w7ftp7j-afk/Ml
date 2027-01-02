@@ -57,10 +57,11 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   const idleChecks=[],reloadOptions=[];
   // Missing a reply is not the same as the user closing the source tab.
   const silent=new Set(),partial=new Set(),session={};
-  const replaced=new Set();
+  const generations=new Map();
+  const replaceDocument=tabId=>generations.set(tabId,(generations.get(tabId) || 0)+1);
   const framesFor=tabId=>{
     if(!withDocuments)return partial.has(tabId)?[{frameId:0},{frameId:2,url:'https://www.tai888.in/newapp/'}]:[{frameId:0}];
-    const top={frameId:0,parentFrameId:-1,documentId:'fixture-top-'+tabId+(replaced.has(tabId)?'-new':''),documentLifecycle:'active',url:tabs.find(tab=>tab.id===tabId).url};
+    const top={frameId:0,parentFrameId:-1,documentId:'fixture-top-'+tabId+(generations.has(tabId)?'-new'+generations.get(tabId):''),documentLifecycle:'active',url:tabs.find(tab=>tab.id===tabId).url};
     const frames=[top,...(extraFrames?.(tabId)||[])];
     if(tabId===2&&!extraFrames)frames.push({frameId:1,parentFrameId:0,documentId:'fixture-blank',documentLifecycle:'active',url:'about:blank'});
     if(partial.has(tabId))frames.push({frameId:2,parentFrameId:0,documentId:'fixture-child-'+tabId,documentLifecycle:'active',url:'https://www.tai888.in/newapp/'});
@@ -119,7 +120,7 @@ async function execute(captures,{failPeriod=null,withDiagnostics=false,enableRec
   vm.runInContext(backgroundSource.replace(/^import .*?;\n/gm,''),worker);
   const run=reason=>vm.runInContext(`performSync('${reason}')`,worker);
   const first=await run('manual');
-  return{state,session,uploads,archived,diagnosticReports,reloadCalls,run,first,silent,partial,replaced,
+  return{state,session,uploads,archived,diagnosticReports,reloadCalls,run,first,silent,partial,replaceDocument,
     tabs,idle,idleChecks,reloadOptions,alarms,
     async wake(){
       const alarm=alarms.shift();
@@ -300,7 +301,7 @@ assert.deepEqual(switchedWorker.reloadCalls,[]);
 const navigatedPeers=[ft,changed];
 const navigatedWorker=await execute(navigatedPeers,peerOptions);
 navigatedPeers[0]=null;
-navigatedWorker.replaced.add(1);
+navigatedWorker.replaceDocument(1);
 navigatedWorker.silent.add(1);
 await navigatedWorker.run('alarm');
 assert.equal(navigatedWorker.uploads.length,0,'a new but silent document is not a resolved source');
@@ -494,7 +495,7 @@ for (const league of ['EPL','UCL']) {
   await flow.wake();
   assert.deepEqual(flow.reloadCalls,[1]);
   assert.ok(flow.uploads.every(payload=>payload.pageActivityAt===at));
-  flow.replaced.add(1);
+  flow.replaceDocument(1);
   const loaded=flow.advance(4000);
   pages[0]=renderedBoard(league,Date.parse(loaded));
   await flow.run('tab-loaded');
@@ -552,7 +553,7 @@ for (const league of ['EPL','UCL']) {
   assert.equal(flow.uploads.length,count,'a document awaiting replacement cannot circulate stale prices');
   assert.equal(flow.state.readerStatuses.EPL.diagnosticCode,'stale-soccer-source-update');
   assert.equal(flow.diagnosticReports.at(-1).leagues.EPL.sourceRecovery,'ATTEMPTED');
-  flow.replaced.add(1);
+  flow.replaceDocument(1);
   const renewed=flow.advance(1000);
   pages[0]=renderedBoard('EPL',Date.parse(renewed));
   await flow.run('tab-loaded');
@@ -566,15 +567,80 @@ for (const league of ['EPL','UCL']) {
   await flow.run('alarm');
   assert.deepEqual(flow.reloadCalls,[1,1],'only a confirmed replacement document receives a new budget');
 }
+// Chrome marks the selected tab of each window active, including unattended
+// display windows. Recreate repeated unchanged quotes on such a document.
+for(const league of ['EPL','UCL']){
+  const pages=[renderedBoard(league),null,null,null,null,null,null];
+  const extraFrames=tabId=>Array.from({length:tabId<=5?6:5},(_,index)=>({
+    frameId:index+1,parentFrameId:0,documentId:'widget-'+tabId+'-'+index,
+    documentLifecycle:'active',url:index===5?'about:blank':'https://example.invalid/widget',
+  }));
+  const flow=await execute(pages,{...peerOptions,extraFrames});
+  const receipt=()=>flow.state.readerStatuses[league].dateStatuses[0].saveReceipt.observedAt;
+  assert.equal(flow.tabs[0].active,true);
+  assert.equal(flow.diagnosticReports.at(-1).frameScan.attempted,47);
+  flow.idle.canRenewBackground=false;
+  let source=now,elapsed=0;
+  const step=ms=>{flow.advance(ms-elapsed);elapsed=ms};
+  for(const [index,lag] of [24000,19000,34000,15000].entries()){
+    assert.equal(flow.alarms.length,1);
+    assert.equal(flow.alarms[0].scheduledTime,source+105000);
+    step(source-now+104999);
+    await flow.run('alarm');
+    assert.equal(flow.reloadCalls.length,index);
+    step(elapsed+1);
+    await flow.wake();
+    assert.equal(flow.reloadCalls.length,index+1);
+    assert.equal(receipt(),new Date(source).toISOString(),'a reload request is not price evidence');
+    const oldSource=source;
+    source=now+elapsed;
+    step(elapsed+lag);
+    flow.replaceDocument(1);
+    pages[0]=renderedBoard(league,source);
+    await flow.run('tab-loaded');
+    assert.ok(now+elapsed<oldSource+180000);
+    assert.equal(receipt(),new Date(source).toISOString(),'same prices need their own fresh document receipt');
+    assert.equal(flow.state.readerStatuses[league].ok,true);
+    assert.equal(flow.reloadCalls.length,index+1);
+  }
+}
+for(const [name,configure] of [
+  ['recent interaction',flow=>{flow.idle.unattended=false;}],
+  ['selected to hidden',flow=>{flow.idle.onCheck=()=>{flow.tabs[0].active=false;};}],
+  ['hidden to selected',flow=>{flow.tabs[0].active=false;flow.idle.onCheck=()=>{flow.tabs[0].active=true;};}],
+  ['switched away and back',flow=>{flow.idle.onCheck=()=>{flow.tabs[0].lastAccessed++;};}],
+  ['navigated',flow=>{flow.idle.onCheck=()=>flow.replaceDocument(1);}],
+  ['navigation after first probe',flow=>{flow.idle.onCheck=()=>{
+    if(flow.idleChecks.length===2)flow.replaceDocument(1);
+  };}],
+  ['input after first probe',flow=>{flow.idle.onCheck=()=>{
+    if(flow.idleChecks.length===2)flow.idle.unattended=false;
+  };}],
+]){
+  const flow=await execute([renderedBoard('EPL')],peerOptions);
+  configure(flow);
+  flow.advance(105000);
+  await flow.wake();
+  assert.equal(flow.idleChecks.length,name.endsWith('after first probe')?2:1,name);
+  assert.deepEqual(flow.reloadCalls,[],name);
+  assert.equal(flow.state.readerStatuses.EPL.dateStatuses[0].saveReceipt.observedAt,at,name);
+  if(name==='input after first probe'){
+    flow.idle.unattended=true;
+    flow.advance(180000);
+    await flow.run('alarm');
+    assert.deepEqual(flow.reloadCalls,[1],'vetoing a reload must not exhaust document recovery');
+  }
+}
 {
   const flow=await execute([renderedBoard('UCL')],peerOptions);
-  assert.equal(flow.state.readerStatuses.UCL.ok,true);
-  assert.equal(flow.alarms.length,0,'selected tabs do not arm an early check');
-  flow.idle.canRenewBackground=false;
-  flow.advance(179999);
+  Object.assign(flow.idle,{unattended:false,canRenewBackground:false,protectedReason:'RECENT'});
+  flow.advance(105000);
+  await flow.wake();
+  flow.advance(74999);
   await flow.run('alarm');
-  assert.deepEqual(flow.reloadCalls,[],'a selected tab must not renew early');
+  assert.deepEqual(flow.reloadCalls,[],'a selected tab with recent input must not renew early');
   const count=flow.uploads.length;
+  Object.assign(flow.idle,{unattended:true,protectedReason:undefined});
   flow.advance(1);
   await flow.run('alarm');
   assert.deepEqual(flow.reloadCalls,[1],'a selected, verified idle UCL tab can renew on expiry');
@@ -598,11 +664,11 @@ for(const [name,configure] of [
   ['background in use',flow=>{flow.idle.canRenewBackground=false;flow.idle.unattended=false;}],
   ['selected in use',flow=>{flow.tabs[0].active=true;flow.idle.unattended=false;flow.idle.canRenewBackground=false;}],
   ['obsolete content',flow=>{flow.idle.readerVersion='2.1.87';}],
-  ['navigation',flow=>flow.replaced.add(1)],
+  ['navigation',flow=>flow.replaceDocument(1)],
   ['new missing source',flow=>flow.partial.add(1)],
   ['user switched tabs',flow=>{flow.idle.onCheck=()=>{flow.tabs[0].active=true;};}],
   ['URL changed',flow=>{flow.idle.onCheck=()=>{flow.tabs[0].url+='?page=changed';};}],
-  ['document changed',flow=>{flow.idle.onCheck=()=>flow.replaced.add(1);}],
+  ['document changed',flow=>{flow.idle.onCheck=()=>flow.replaceDocument(1);}],
   ['disabled',flow=>{flow.state.autoEnabled=false;}],
   ['old receipt',flow=>{flow.advance(30*60000);}],
   ['lost receipt',flow=>{for(const key of Object.keys(flow.session))delete flow.session[key];}],

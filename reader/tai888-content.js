@@ -6,7 +6,7 @@
   const normalizer = globalThis.Tai888RowNormalizer;
   const liveNormalizerAvailable = Boolean(policy?.shouldKeepRecord && normalizer?.normalizeRowRecords);
   const clean = policy?.clean || (value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim());
-  const READER_VERSION = '2.1.95';
+  const READER_VERSION = '2.1.96';
   const pendingSeenCaptures = new Map();
   const lastSeenFingerprint = new Map();
   let seenSequence = 0;
@@ -1326,22 +1326,37 @@
       noVisibleChild };
   }
 
+  // Opening the page and interacting with its controls are different. An
+  // unattended display gets a new document on each automatic renewal. Do
+  // not restart a full three-minute user interaction guard on every load.
+  const soccerUntouchedMs = 105_000;
+  let soccerShownAt = 0;
+  addEventListener('visibilitychange', event => {
+    if (event.isTrusted && document.visibilityState === 'visible') soccerShownAt = Date.now();
+  }, { capture: true, passive: true });
+
   function soccerIdleCheck() {
     const blocked = protectedReason => ({ unattended: false, canRenewBackground: false, protectedReason });
     if (edited) return blocked('EDITED');
     if (document.readyState !== 'complete' || document.fullscreenElement || document.pictureInPictureElement)
       return blocked('BUSY');
-    const recent = Date.now() - lastInteraction < 180_000;
+    const now = Date.now();
+    const recent = interacted || soccerShownAt
+      ? now - Math.max(lastInteraction, soccerShownAt) < 180_000
+      : !loadedAt || now - loadedAt < soccerUntouchedMs;
     const hidden = document.visibilityState === 'hidden';
-    if (recent && (interacted || !hidden)) return blocked('RECENT');
-    const displayed = selector => Array.from(document.querySelectorAll(selector))
-      .some(el => visible(el) && paintedTextParent(el));
-    if (document.activeElement?.matches?.('iframe,frame') || displayed('iframe,frame')) return blocked('FRAME');
-    if (displayed('dialog[open],[aria-modal="true"],[role="dialog"],[role="alertdialog"]')) return blocked('DIALOG');
+    if (recent && (interacted || soccerShownAt || !hidden)) return blocked('RECENT');
+    const roots = openRoots();
+    const displayed = el => visible(el) && paintedTextParent(el);
+    const focused = selector => roots.some(root => root.activeElement?.matches?.(selector));
+    const children = queryAcrossRoots(roots, 'iframe,frame');
+    if (focused('iframe,frame') || children.some(displayed)
+      || (globalThis.frames && globalThis.frames.length > children.length)) return blocked('FRAME');
+    if (queryAcrossRoots(roots, 'dialog[open],[aria-modal="true"],[role="dialog"],[role="alertdialog"]').some(displayed)) return blocked('DIALOG');
     // Equivalent button markup must behave identically. A visible input
     // submit/reset button is no more editable than a regular button.
     const fields = 'textarea:not(:disabled):not([readonly]),input:not(:disabled):not([readonly]):not([type="hidden"]):not([type="button"]):not([type="reset"]):not([type="submit"]):not([type="image"]):not([type="radio"]):not([type="checkbox"]),[contenteditable="true"],[role="textbox"]';
-    if (displayed(fields) || document.activeElement?.matches?.(fields + ',form select,form input[type="radio"],form input[type="checkbox"]'))
+    if (queryAcrossRoots(roots, fields).some(displayed) || focused(fields + ',form select,form input[type="radio"],form input[type="checkbox"]'))
       return blocked('FIELD');
     return { unattended: !recent, canRenewBackground: hidden };
   }

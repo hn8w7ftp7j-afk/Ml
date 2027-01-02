@@ -6,7 +6,7 @@ import { createMarketOutbox, MARKET_ARCHIVE_ALARM } from './market-outbox.js';
 import { createSeenCaptureOutbox, SEEN_CAPTURE_ALARM } from './seen-outbox.js';
 import { recoverNbaConflict, NBA_CONFLICT_RECOVERY_KEY } from './nba-conflict-recovery.js';
 
-const VERSION = '2.1.95';
+const VERSION = '2.1.96';
 const ORIGIN = 'https://mlb-positive-ev.vercel.app';
 const PATTERNS = ['https://*.tai888.in/*', 'https://tai888.in/*'];
 const LEAGUES = ['MLB', 'NPB', 'KBO', 'CPBL', 'NBA', 'NHL', 'EPL', 'UCL'];
@@ -1320,7 +1320,7 @@ async function repairSilentNbaDocument(tabs, scan, now = Date.now(), early = fal
 function standaloneSoccerPage(tab, scan) {
   const doc = scan.documents?.get(tab.id);
   if (!doc?.topReplied || doc.scanFailed || doc.otherSourceMiss || !doc.frames?.length
-    || tab.status !== 'complete' || tab.discarded || tab.pendingUrl || tab.soccerDocuments || tab.embeddedDocument
+    || tab.status !== 'complete' || tab.discarded || tab.frozen || tab.pendingUrl || tab.soccerDocuments || tab.embeddedDocument
     || typeof tab.active !== 'boolean' || frameSourceKind(tab.url) !== 'tai888') return false;
   if (doc.frames.some(frame => !frame.documentId || frame.documentLifecycle && frame.documentLifecycle !== 'active'
     || frame.frameId !== 0 && frameSourceKind(frame.url) !== 'other' && frame.url !== 'about:blank')) return false;
@@ -1330,7 +1330,8 @@ function standaloneSoccerPage(tab, scan) {
 }
 
 // The ordinary heartbeat can arrive almost a minute past the first safe
-// check. Wake once at the earliest confirmed background board's due time.
+// check. Wake once at the earliest confirmed board's due time. Chrome's
+// selected tab may also be an unattended display in a separate window.
 // An alarm only asks for a scan. All document, idle and receipt checks run
 // again, even if the browser slept or the user has since switched tabs.
 async function planSoccerCheck(when) {
@@ -1381,24 +1382,36 @@ async function renewSoccerPage(tab, scan, rows, statuses, confirmed, automatic, 
     return 'SOURCE_CHANGED';
   if (saved.attempted) return 'ATTEMPTED';
   const oldest = Math.min(...rows.map(row => Date.parse(row.capture.soccerSourceUpdatedAt || '')));
-  if (!tab.active && Number.isFinite(oldest) && oldest <= now && now - oldest < SOCCER_RELOAD_AFTER_MS)
+  if (Number.isFinite(oldest) && oldest <= now && now - oldest < SOCCER_RELOAD_AFTER_MS)
     await planSoccerCheck(oldest + SOCCER_RELOAD_AFTER_MS).catch(() => {});
-  if (!automatic) return 'NOT_ELIGIBLE';
-  if (!Number.isFinite(oldest) || now - oldest < (tab.active ? 180_000 : SOCCER_RELOAD_AFTER_MS)) return 'NOT_ELIGIBLE';
-  const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId).catch(() => null);
-  if (idle?.ok !== true || idle.readerVersion !== VERSION
-    || (tab.active ? idle.unattended !== true : idle.canRenewBackground !== true)) {
+  if (!automatic || !Number.isFinite(oldest) || now - oldest < SOCCER_RELOAD_AFTER_MS) return 'NOT_ELIGIBLE';
+  const protection = async () => {
+    const idle = await messageFrame(tab.id, 0, 'TAI888_SOCCER_IDLE_CHECK', top.documentId).catch(() => null);
     if (idle?.ok !== true || idle.readerVersion !== VERSION) return 'PROTECTED_CHECK';
+    if (tab.active ? idle.unattended === true : idle.canRenewBackground === true) return null;
     const code = 'PROTECTED_' + idle.protectedReason;
     return Object.hasOwn(SOCCER_BLOCK_LABELS, code) ? code : 'PROTECTED';
-  }
-  const unchanged = current => current?.id === tab.id && current.url === tab.url
-    && current.active === tab.active && current.status === 'complete' && !current.discarded && !current.pendingUrl;
-  if (!unchanged(await chrome.tabs.get(tab.id))) return 'SOURCE_CHANGED';
-  const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
-  if (await readerDocumentKey(tab, frames, 0) !== key) return 'SOURCE_CHANGED';
+  };
+  const unchanged = async () => {
+    const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id });
+    if (await readerDocumentKey(tab, frames, 0) !== key) return false;
+    const current = await chrome.tabs.get(tab.id);
+    return current?.id === tab.id && current.url === tab.url && current.active === tab.active
+      && current.windowId === tab.windowId && current.lastAccessed === tab.lastAccessed
+      && current.status === 'complete' && !current.discarded && !current.frozen && !current.pendingUrl;
+  };
+  const initialBlock = await protection();
+  if (initialBlock) return initialBlock;
+  if (!await unchanged()) return 'SOURCE_CHANGED';
+  // The user can return to a tab or open a form while Chrome checks the
+  // document tree. Recheck the same document after the session write, and
+  // don't spend its one attempt if the navigation was vetoed.
   await store.set({ [name]: { ...saved, attempted: true } });
-  if (!unchanged(await chrome.tabs.get(tab.id))) return 'SOURCE_CHANGED';
+  const finalBlock = await protection();
+  if (finalBlock || !await unchanged().catch(() => false)) {
+    await store.set({ [name]: saved });
+    return finalBlock || 'SOURCE_CHANGED';
+  }
   await chrome.tabs.reload(tab.id, { bypassCache: true });
   return 'REQUESTED';
 }

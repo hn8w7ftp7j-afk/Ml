@@ -5,6 +5,7 @@ import { openBoardScopes, openMapLimit } from '../lib/open-board-plan.js';
 import { launchOpenBoards, readOpenJob } from '../lib/open-board-run.js';
 
 const key = 'reader-open-jobs-v1';
+const noSoccerPrices = '這次沒核對到可用新盤，未啟動分析。已保存的達標結果可在排名查看。';
 const message = error => String(error?.message || error).slice(0,240);
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
 function savedJobs() {
@@ -58,7 +59,11 @@ export function useOpenBoards(options) {
       const deps = {...latest.current, issue, notify, remember};
       if (resume) resume.forEach(remember);
       const jobs = resume || await launchOpenBoards(await discover(),requested,selected,deps);
-      if (!jobs.length) { notify(issues.length ? '未送出分析，請查看下方原因' : '目前沒有可分析的賽前盤口'); return false; }
+      if (!jobs.length) {
+        const soccer = requested.length > 0 && requested.every(id => id === 'EPL' || id === 'UCL');
+        notify(issues.length ? '未送出分析，請查看下方原因' : soccer ? noSoccerPrices : '目前沒有可分析的賽前盤口');
+        return false;
+      }
       const count = jobs.flatMap(j=>j.scopes).reduce((n,s)=>n+s.count,0);
       const report = () => notify('伺服器分析中，已回傳 ' + results.reduce((n,s)=>n+s.count,0) + ' / ' + count + ' 場');
       report();
@@ -102,6 +107,12 @@ export function useOpenBoards(options) {
     document.addEventListener('visibilitychange',poll);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange',poll); };
   },[enabled,discover,run]);
+  // This notice describes one completed lookup, not the next Reader snapshot.
+  useEffect(() => {
+    if (busy || progress?.label !== noSoccerPrices || progress.issues.length) return;
+    const timer = setTimeout(() => setProgress(value => value === progress ? null : value), 8000);
+    return () => clearTimeout(timer);
+  }, [busy, progress]);
   const callbacks = useMemo(()=>Object.fromEntries(ids.map(id=>[id,{
     refresh:()=>refresh(id),analyze:()=>run([id]),
   }])),[run,refresh]);
